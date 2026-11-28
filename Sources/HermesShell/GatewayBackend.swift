@@ -400,6 +400,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         runStore.terminalOutput(sessionID: sessionID, runID: runID)
     }
 
+    func retireTerminalOutput(sessionID: String, runID: String) {
+        runStore.retireTerminalOutput(sessionID: sessionID, runID: runID)
+    }
+
     func settledTerminalRunID(sessionID: String) -> String? {
         runStore.settledRunID(sessionID: sessionID)
     }
@@ -931,10 +935,9 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             }
             let rawName = GatewayEventMap.rawEventName(of: frame)
             let mapped = GatewayEventMap.map(frame)
-            // Deliver the exact typed terminal evidence to the owner first.
-            // A malformed event or transport-level error never proves absence.
+            // Commit exact status and output before handing the terminal to
+            // the model. Its protected archive can then retire that body.
             for item in mapped {
-                let ended = try await onFrame(item)
                 if terminalRawNames.contains(rawName),
                    let outcome = RunTerminalEvidence.outcome(of: item),
                    let sessionID = self.runStore.sessionID(owning: streamID),
@@ -943,7 +946,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                                                output: rawBody.flatMap { Self.terminalOutput(from: $0) }) {
                     self.clearFailedRunProbes(runID: streamID)
                 }
-                if ended { return true }
+                if try await onFrame(item) { return true }
             }
             if mapped.isEmpty, terminalRawNames.contains(rawName) || rawName == "error" {
                 let synthetic = SSEFrame(event: "apperror",

@@ -77,14 +77,15 @@ enum GatewayEventMap {
         case "run.completed":
             return completed(body, id: frame.id)
 
-        case "run.interrupted":
-            return emit("cancel", ["message": "interrupted"], id: frame.id)
-
-        case "run.cancelled":
-            return emit("cancel", ["message": "cancelled"], id: frame.id)
+        case "run.interrupted", "run.cancelled":
+            var payload: [String: Any] = ["message": name == "run.interrupted" ? "interrupted" : "cancelled"]
+            if let output = body["output"] as? String { payload["output"] = output }
+            return emit("cancel", payload, id: frame.id)
 
         case "run.failed":
-            return emit("apperror", ["message": text(body["error"]) ?? "回复任务失败", "status": "failed"], id: frame.id)
+            var payload: [String: Any] = ["message": text(body["error"]) ?? "回复任务失败", "status": "failed"]
+            if let output = body["output"] as? String { payload["output"] = output }
+            return emit("apperror", payload, id: frame.id)
 
         case "approval.responded":
             var payload: [String: Any] = [:]

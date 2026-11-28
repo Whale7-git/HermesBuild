@@ -246,7 +246,8 @@ final class GatewayRunStore {
     /// The Run this session already settled against a validated terminal status.
     /// A later history refresh that reports `unknown` must not re-lock it.
     func settledRunID(sessionID: String) -> String? {
-        guard isValid, let receipt = currentTerminals()[sessionID] else { return nil }
+        guard isValid, current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
+              let receipt = currentTerminals()[sessionID] else { return nil }
         return receipt.runID
     }
 
@@ -256,6 +257,14 @@ final class GatewayRunStore {
         if let store = outputStore(sessionID: sessionID),
            let text = store.loadGatewayOutput(runID: runID).value { return text }
         return receipt.output.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The model calls this only after a durable archive owns the body.
+    /// Terminal metadata remains; cleanup is not execution authority.
+    func retireTerminalOutput(sessionID: String, runID: String) {
+        guard isValid, currentTerminals()[sessionID]?.runID == runID,
+              let store = outputStore(sessionID: sessionID) else { return }
+        _ = store.removeGatewayOutput(runID: runID)
     }
 
     func discardTerminal(sessionID: String) {

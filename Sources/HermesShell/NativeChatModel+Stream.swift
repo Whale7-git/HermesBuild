@@ -154,6 +154,8 @@ extension NativeChatModel {
             }
             // 相位已由 applySnapshot 按 active_stream_id 落定；attach 会再确认一次。
             if case .active(let active) = snap.activeRunEvidence {
+                if api.separatesRunAndHistory, let receipt = activeTurnRecovery,
+                   receipt.runID != active { return }
                 if reapedTransportRunID == active ||
                     (activeTurnRecovery?.runID == active && activeTurnRecovery?.terminalStatus != nil) {
                     // A：服务端仍报这个 Run 存活。
@@ -496,6 +498,7 @@ extension NativeChatModel {
             return false
         }
         guard clearAcceptedTurnRecovery() else { return false }
+        api.retireTerminalOutput(sessionID: sessionID, runID: runID)
         if verifiedStop {
             stopStatusPollTask?.cancel()
             stopStatusPollTask = nil
@@ -695,6 +698,15 @@ extension NativeChatModel {
     func applySnapshot(_ snap:ChatSnapshot, preserveLoadedOlder: Bool = false,
                        verifiedTerminalRunID: String? = nil) throws {
         guard snap.sessionID == sessionID else { throw ChatCoreError.malformed("history session mismatch") }
+        if api.separatesRunAndHistory, let receipt = activeTurnRecovery,
+           case .active(let other) = snap.activeRunEvidence, other != receipt.runID {
+            // Another Run is not the owner of this local transaction or its
+            // stream projection. Do not attach it or replace local evidence.
+            pauseQueueForRecovery()
+            notice = "服务端还有其他任务在执行，已保留原消息。"
+            probeAcceptedRun(receipt)
+            return
+        }
         if snap.activeRunEvidence != .absent {
             acceptedHistoryWalk = nil
             pendingHistoryWalk = nil

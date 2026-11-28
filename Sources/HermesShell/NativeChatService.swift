@@ -60,6 +60,7 @@ protocol NativeChatService:AnyObject {
     /// The final reply text the Run reported with its terminal status, if any.
     /// Content evidence that does not depend on history having caught up.
     func runTerminalOutput(sessionID: String, runID: String) -> String?
+    func retireTerminalOutput(sessionID: String, runID: String)
     /// The Run this session already settled against a validated terminal status.
     func settledTerminalRunID(sessionID: String) -> String?
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus)
@@ -118,6 +119,7 @@ extension NativeChatService {
     /// alive must never turn the receipt into permission to send again.
     func probeActiveRun(sessionID:String,runID:String) async throws -> ActiveRunProbe { .unknown }
     func runTerminalOutput(sessionID: String, runID: String) -> String? { nil }
+    func retireTerminalOutput(sessionID: String, runID: String) {}
     func settledTerminalRunID(sessionID: String) -> String? { nil }
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {}
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {}
