@@ -127,16 +127,18 @@ struct ChatTaskPanel: View {
                             .font(.caption).foregroundStyle(.secondary)
                         ForEach(visible) { tool in
                             Button { onLocateTool(tool.id) } label: {
+                                let statusTitle: String = tool.status == .failed ? "执行失败" :
+                                    (tool.status == .finished ? "已完成" :
+                                    (tool.status == .active ? "执行中" : "状态未确认"))
+                                let statusIcon: String = tool.status == .failed ? "exclamationmark.circle" :
+                                    (tool.status == .finished ? "checkmark.circle" : "clock")
+                                let statusColor: Color = tool.status == .failed ? AppTheme.warning : .secondary
                                 HStack(alignment: .top, spacing: 10) {
-                                    Image(systemName: tool.status == .failed ? "exclamationmark.circle"
-                                          : (tool.status == .finished ? "checkmark.circle" : "clock"))
-                                        .foregroundStyle(tool.status == .failed ? AppTheme.warning : Color.secondary)
+                                    Image(systemName: statusIcon)
+                                        .foregroundStyle(statusColor)
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(tool.name).font(.subheadline).foregroundStyle(.primary)
-                                        Text(tool.status == .failed ? "执行失败" :
-                                             (tool.status == .finished ? "已完成" :
-                                              (tool.status == .active ? "执行中" : "状态未确认")))
-                                            .font(.caption).foregroundStyle(.secondary)
+                                        Text(statusTitle).font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer(minLength: 4)
                                     Image(systemName: "arrow.up.right")
@@ -160,7 +162,7 @@ struct ChatTaskPanel: View {
                 }
             }
             .scrollContentBackground(.hidden).background(AppTheme.canvas)
-            .onReceive(model.$transcript.combineLatest(model.$phase, model.$uncertain, model.$suspended)) { values in
+            .onReceive(model.$transcript.combineLatest(model.$phase, model.$gate.map(\.blocksNewTurn).removeDuplicates(), model.$suspended)) { values in
                 let (transcript, phase, uncertain, suspended) = values
                 let live = phase.isRunning && phase.isConnected && !uncertain && !suspended && !transcript.terminal
                 if let identity = transcript.transcriptStructureID,

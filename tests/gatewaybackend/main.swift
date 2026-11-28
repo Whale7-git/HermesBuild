@@ -171,6 +171,12 @@ actor ConcurrencyProbe {
         let pageRun = try await pageBackend.startNativeTurn(sessionID: "s", text: "display history")
         transport.status = "completed"
         let beforeDisplay = transport.requests.count
+        let requestCountBeforeStatus = transport.requests.count
+        let independentRun = try await pageBackend.fetchSessionRunEvidence(sessionID: "s")
+        check(independentRun.sessionID == "s" &&
+              transport.requests.dropFirst(requestCountBeforeStatus).allSatisfy {
+                  $0.url?.path.contains("/v1/runs/") == true
+              }, "execution observation performs no message reads")
         let displayedPage = try await pageBackend.readHistoryPage(sessionID: "s", before: 60)
         check(displayedPage.sessionID == "s" && displayedPage.activeRunEvidence == .unknown,
               "display page never fabricates execution absence")

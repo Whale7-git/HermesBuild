@@ -112,9 +112,10 @@ extension NativeChatModel {
                       run.sessionID == sessionID else { return }
                 // A verified terminal must be handed off even if the
                 // following messages request fails or stalls indefinitely.
+                // A different explicitly active Run is never cleared here.
                 if let receipt = activeTurnRecovery,
-                   run.evidence != .active(receipt.runID),
-                   run.evidence != .unknown {
+                   run.evidence == .absent ||
+                       (run.evidence == .unknown && receipt.terminalStatus != nil) {
                     let proof: ActiveRunProbe
                     if let outcome = receipt.terminalStatus { proof = .terminal(outcome) }
                     else { proof = try await recoveryProbe(sessionID: sessionID, runID: receipt.runID) }

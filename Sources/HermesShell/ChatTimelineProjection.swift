@@ -59,7 +59,7 @@ final class ChatTimelineProjection: ObservableObject {
         // 这一处，但因为相位互斥，不会出现「running 与 reconnecting 同时为真」
         // 这种原先会让 live 判断失真的组合。
         let live = model.$phase
-            .combineLatest(model.$uncertain, model.$suspended)
+            .combineLatest(model.$gate.map(\.blocksNewTurn).removeDuplicates(), model.$suspended)
             .map { phase, uncertain, suspended in
                 phase.isRunning && phase.isConnected && !uncertain && !suspended
             }
