@@ -237,7 +237,7 @@ final class NativeChatModel: ObservableObject {
         // 停在 `.running` / `.sending` 永不结束——那比现在的毛病更糟。让
         // 「gate 已结清 ⇒ turn 归零」成立，就保证 turn 的锁绝不比 gate 活得久。
         // `.absent` 也算结清：服务端权威证明这一笔没送到，此时不该停在 `.sending`。
-        if case .none = gate.run, gate.store == .ok {
+        if case .none = gate.run, gate.store == .ok, pendingSend == nil {
             switch gate.pending {
             case .none, .absent:
                 if case .sending = turn { turn = .idle }
