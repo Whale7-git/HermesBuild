@@ -272,7 +272,7 @@ extension NativeChatModel {
             if handleAuthenticationFailure(error) { return }
             self.error = error.localizedDescription
             recordRuntimeLog(.error, "approval",
-                                             "choice=\(choice) failed err=\(error.localizedDescription)")
+                                             "choice=\(choice) failed category=\(Self.runtimeErrorCategory(error))")
         }
     }
 
@@ -347,7 +347,7 @@ extension NativeChatModel {
             if handleAuthenticationFailure(error) { return }
             self.error = error.localizedDescription
             recordRuntimeLog(.error, "clarify",
-                                             "answer failed err=\(error.localizedDescription)")
+                                             "answer failed category=\(Self.runtimeErrorCategory(error))")
         }
     }
 
@@ -593,7 +593,7 @@ extension NativeChatModel {
     /// and do not spend the reconnect budget on an unauthenticated stream.
     @discardableResult func handleAuthenticationFailure(_ error: Error) -> Bool {
         guard api.requiresAuthentication(after: error) else { return false }
-        recordRuntimeLog(.error, "auth", "session expired err=\(error.localizedDescription)")
+        recordRuntimeLog(.error, "auth", "session expired category=\(Self.runtimeErrorCategory(error))")
         revision &+= 1
         publishTask?.cancel()
         publishTask = nil

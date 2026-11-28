@@ -110,6 +110,7 @@ extension NativeChatModel {
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended,
                       run.sessionID == sessionID else { return }
+                recordRuntimeLog(.info, "run-status", "source=GET status=\(run.serverStatus ?? "no-verified-status")")
                 // Recover a crash between explicit missing-Run release and
                 // protected receipt retirement, without another mutation.
                 if let receipt = activeTurnRecovery, run.evidence == .absent,
@@ -173,7 +174,7 @@ extension NativeChatModel {
                 if handleAuthenticationFailure(error) { return }
                 let failure = HistoryLoadFailure.classify(error)
                 self.recordRuntimeLog(failure == .transient ? .info : .error,
-                    "history", "load fail kind=\(failure) err=\(error.localizedDescription)")
+                    "history", "load fail kind=\(failure) category=\(Self.runtimeErrorCategory(error))")
                 if failure == .transient {
                     // 错误本身仍然要暴露：网络不可用正是用户该看到的信息。
                     self.error = error.localizedDescription
@@ -285,7 +286,7 @@ extension NativeChatModel {
             if error is CancellationError { return }
             if handleAuthenticationFailure(error) { return }
             self.error = error.localizedDescription
-            self.recordRuntimeLog(.error, "paging", "page fail err=\(error.localizedDescription)")
+            self.recordRuntimeLog(.error, "paging", "page fail category=\(Self.runtimeErrorCategory(error))")
         }
     }
 
@@ -549,6 +550,7 @@ extension NativeChatModel {
             : (outcome == .completed ? nil : outcome?.notice)
         flush()
         scheduleArchiveBackfill()
+        recordRuntimeLog(.info, "run-settlement", "outcome=\(outcome?.rawValue ?? "user-confirmed") run=\(gate.run.label) pending=\(gate.pending.label) store=\(gate.store.label) historyFresh=\(gate.historyFresh)")
         return !uncertain
     }
 
@@ -1673,7 +1675,7 @@ extension NativeChatModel {
                             let failure = self.buffer.failure
                             self.recordRuntimeLog(
                                 failure == nil ? .info : .error, "stream",
-                                "terminal event=\(frame.event)\(failure.map { " err=\($0)" } ?? "")")
+                                "terminal outcome=\(terminalOutcome?.rawValue ?? "unverified") failure=\(failure != nil)")
                             self.flush()
                             // A concurrent STOP owns terminal authorization.
                             // Even an SSE done frame cannot unlock sending or
@@ -1699,7 +1701,7 @@ extension NativeChatModel {
                         await settleReapedRunTransport(active: active, generation: generation)
                         return
                     }
-                    self.recordRuntimeLog(.warning, "stream", "interrupted err=\(error.localizedDescription)")
+                    self.recordRuntimeLog(.warning, "stream", "interrupted category=\(Self.runtimeErrorCategory(error))")
                     self.error = error.localizedDescription
                 }
                 guard generation == revision, !Task.isCancelled else { return }

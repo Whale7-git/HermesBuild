@@ -107,7 +107,7 @@ extension NativeChatModel {
             guard generation == revision, !suspended, !Task.isCancelled else { return false }
             if let fallback {
                 recordRuntimeLog(.warning, "send",
-                    "steer refused fallback=\(fallback) -> queued")
+                    "steer refused -> queued")
                 return enqueue(text: text, attachments: [], composerText: composerText,
                                origin: .userInput, notice: Self.steerFallbackNotice(fallback))
             }
@@ -124,7 +124,7 @@ extension NativeChatModel {
             let failure = error.localizedDescription
             self.error = failure
             notice = "暂时无法确认补充消息是否送达，已保留草稿。"
-            recordRuntimeLog(.error, "send", "steer fail err=\(failure)")
+            recordRuntimeLog(.error, "send", "steer fail category=\(Self.runtimeErrorCategory(error))")
             return false
         }
     }
@@ -893,7 +893,7 @@ extension NativeChatModel {
             // 证明服务端明确拒绝」：4xx 是明确拒绝（本文件下方刻意不为之分流），
             // 把它记成「结果未知」就是伪造事实。
             self.error = error.localizedDescription
-            recordRuntimeLog(.error, "send", "post fail err=\(error.localizedDescription)")
+            recordRuntimeLog(.error, "send", "post fail category=\(Self.runtimeErrorCategory(error))")
             // A key alone is not proof of durable server-side idempotency.
             // Keep the original durable transaction for read-only recovery.
             // The old retry path also bypassed the accepted-receipt handoff.

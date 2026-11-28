@@ -439,6 +439,8 @@ struct SessionRunEvidence: Sendable {
     let evidence: ActiveRunEvidence
     let pendingControls: GatewayPendingControlSnapshot?
     var unavailableRunID: String? = nil
+    /// Whitelisted endpoint status, not inferred from history or transport errors.
+    var serverStatus: String? = nil
 }
 
 struct ChatSnapshot: Sendable {

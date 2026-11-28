@@ -238,12 +238,12 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 var iterator = known.makeIterator()
                 for _ in 0..<4 {
                     if let id = iterator.next() {
-                        group.addTask { _ = try? await self.activeRun(sessionID: id) }
+                        group.addTask { _ = try? await self.fetchSessionRunEvidence(sessionID: id) }
                     }
                 }
                 while await group.next() != nil {
                     if !Task.isCancelled, let id = iterator.next() {
-                        group.addTask { _ = try? await self.activeRun(sessionID: id) }
+                        group.addTask { _ = try? await self.fetchSessionRunEvidence(sessionID: id) }
                     }
                 }
             }
@@ -595,55 +595,6 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return .terminal(outcome)
     }
 
-    private func activeRun(sessionID: String, allowBackoff: Bool = true) async throws -> String? {
-        guard let runID = runStore.runID(for: sessionID) else { return nil }
-        let now = Date().timeIntervalSince1970
-        if allowBackoff, let retryAt = nextRunProbeAt[runID], now < retryAt {
-            throw GatewayDecodeError.malformed(
-                "暂时无法确认回复状态，已暂停频繁同步。不会重复发送。")
-        }
-        let data: Data
-        do {
-            data = try await perform(requests.runStatus(runID: runID))
-        } catch let error as APIError {
-            if case .http(let code, _) = error {
-                if code == 401 || code == 403 { throw error }
-                if code == 404, recordRunNotFound(runID: runID, sessionID: sessionID) {
-                    return nil // Local running indicator retired; receipt remains unresolved.
-                }
-            }
-            return try unresolvedRun(runID: runID)
-        } catch {
-            if error is CancellationError { throw error }
-            return try unresolvedRun(runID: runID)
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              root["run_id"] as? String == runID,
-              root["session_id"] as? String == sessionID,
-              let status = root["status"] as? String else {
-            return try unresolvedRun(runID: runID)
-        }
-        guard runStore.runID(for: sessionID) == runID else {
-            throw GatewayDecodeError.malformed("任务状态已变化，请重新同步")
-        }
-        switch status {
-        case "queued", "started", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
-            clearFailedRunProbes(runID: runID)
-            return runID
-        case "completed", "failed", "cancelled", "interrupted":
-            // Only an explicit terminal status can retire the recovery record.
-            clearFailedRunProbes(runID: runID)
-            guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
-                                          output: Self.terminalOutput(from: root)) else {
-                return try unresolvedRun(runID: runID)
-            }
-            return nil
-        default:
-            return try unresolvedRun(runID: runID)
-        }
-    }
-
     /// Scoped execution-index lookup. No messages GET is performed here.
     /// An absent local index is not completion evidence for an accepted Run.
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
@@ -711,7 +662,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         case "unknown" where Self.canonicalUnknown(root):
             clearFailedRunProbes(runID: runID)
             return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
+                unavailableRunID: runID, serverStatus: status)
         case "queued", "started", "running", "waiting_for_approval",
              "waiting_for_clarification", "stopping":
             clearFailedRunProbes(runID: runID)
@@ -719,7 +670,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 status == "waiting_for_approval" || status == "waiting_for_clarification"
                     ? GatewayPendingControlSnapshot(frames: [], hasIncompleteControl: true)
                     : nil)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .active(runID), pendingControls: controls)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .active(runID), pendingControls: controls, serverStatus: status)
         case "completed", "failed", "cancelled", "interrupted":
             clearFailedRunProbes(runID: runID)
             guard let terminal = RunTerminalStatus(rawValue: status),
@@ -727,7 +678,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                                           output: Self.terminalOutput(from: root)) else {
                 return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
             }
-            return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
         default:
             _ = recordProbeFailure(runID: runID)
             return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
@@ -772,19 +723,6 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 + Double(min(60, 2 << exponent))
         }
         return .unknown
-    }
-
-    /// Never erase runStore for a guessed terminal state. Bounded exponential
-    /// backoff stops a dead gateway from polling forever at full frequency.
-    private func unresolvedRun(runID: String) throws -> String {
-        let failures = min(32, (failedRunProbes[runID] ?? 0) + 1)
-        failedRunProbes[runID] = failures
-        guard failures >= Self.maxFailedRunProbes else { return runID }
-        let exponent = min(5, failures - Self.maxFailedRunProbes)
-        nextRunProbeAt[runID] = Date().timeIntervalSince1970
-            + Double(min(60, 2 << exponent))
-        throw GatewayDecodeError.malformed(
-            "暂时无法确认回复状态。记录已保留，请稍后同步，不会重复发送。")
     }
 
     func startNativeTurn(sessionID: String, text: String) async throws -> String {
