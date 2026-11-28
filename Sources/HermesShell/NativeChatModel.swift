@@ -606,7 +606,29 @@ final class NativeChatModel: ObservableObject {
     /// Boundary captured BEFORE the latest POST. Build166 restores it from
     /// ActiveTurnRecovery on relaunch; missing evidence remains inconclusive.
     var activeTurnHistoryBoundary: Int?
-    var activeTurnRecovery: ActiveTurnRecovery?
+    /// 已受理但尚未结算的一轮。**它是 `turn` 的持久化投影。**
+    ///
+    /// P3：`turn` 是发送判定的唯一来源，因此「磁盘上有一轮已受理」这个事实
+    /// 必须立刻反映到 `turn` 里——否则重启/恢复后 `turn` 停在 `.idle`，
+    /// `canSend` 就会放行一条可能重复的消息。
+    ///
+    /// 只补身份，不覆盖已有的终态/游标：那些由 `TurnReducer` 的事件维护。
+    var activeTurnRecovery: ActiveTurnRecovery? {
+        didSet {
+            guard activeTurnRecovery?.runID != oldValue?.runID else { return }
+            guard let receipt = activeTurnRecovery else {
+                // 结算完成：这一轮在协议上结束，交回 idle。
+                if case .running = turn { turn = .idle }
+                return
+            }
+            turn = .running(.init(runID: receipt.runID,
+                                  lastEventID: turn.lastEventID,
+                                  terminal: receipt.terminalStatus,
+                                  output: turn.output,
+                                  shutdownRequestedAt: nil,
+                                  unresolvedByOwnerRestart: false))
+        }
+    }
     /// Runtime-only proof for the current explicit send's visual anchor.
     var latestSubmissionFocus: ChatTurnFocusProof?
     /// Latest authoritative tail, retained only for bounded read-only recovery.

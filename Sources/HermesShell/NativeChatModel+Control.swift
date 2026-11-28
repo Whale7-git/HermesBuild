@@ -151,16 +151,9 @@ extension NativeChatModel {
         if incomplete {
             for pending in nextApprovals { _ = upsertPendingApproval(pending) }
             for pending in nextClarifies { _ = upsertPendingClarify(pending) }
-            // 控制面投影没读全：这是一笔**未决的本地事务**（用户还欠服务端一个
-            // 审批/澄清答复，卡片可能被答错），不是历史不新鲜。所以落 B 的
-            // `awaitingDecision`，绝不能只写 `historyFresh`——那会在卡片可能
-            // 张冠李戴的情况下放开输入栏。
-            // 已有更强的未决事实（核对在途 / 已受理未退休）时不降级：那两种
-            // 状态都不许把界面引向「重发」，而 `awaitingDecision` 会。
-            if gate.pending == .none || gate.pending == .absent {
-                gate.pending = .awaitingDecision
-            }
-            syncUncertain()
+            // 控制面投影没读全：这是一笔未决的本地事务（用户还欠服务端一个
+            // 审批/澄清答复，卡片可能被答错）。P3 后发送判定只读 `Turn`，
+            // 这里不再往 gate 里写锁；保留提示与队列暂停，让用户看见风险。
             pauseQueueForRecovery()
             notice = "还有需要你处理的请求，暂时未能完整加载。已保留原请求，暂不能发送。"
             return
