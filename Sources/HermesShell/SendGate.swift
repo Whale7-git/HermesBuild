@@ -98,7 +98,11 @@ struct SendGate: Equatable, Sendable {
     ///
     /// `historyFresh` 不在这里。历史没追上、历史同步失败、SSE 已断开，
     /// 都不构成拒绝发送的理由——任务书五明确要求这几项允许发送。
-    var blocksNewTurn: Bool {
+    var blocksNewTurn: Bool { isRunning || uncertain }
+
+    /// A positively known live Run blocks a new POST but can still accept
+    /// supported in-run controls. Unknown delivery or failed writes cannot.
+    var uncertain: Bool {
         if store != .ok { return true }
 
         switch pending {
@@ -108,19 +112,9 @@ struct SendGate: Equatable, Sendable {
             break
         }
 
-        switch run {
-        case .active, .unknown:
-            return true
-        case .none, .settled:
-            return false
-        }
+        if case .unknown = run { return true }
+        return false
     }
-
-    /// 兼容既有 UI 的只读派生。**不再是可写状态**。
-    ///
-    /// 语义收窄为「有没有真实阻塞」：以前历史读取失败也算 true，
-    /// 现在只有 run/pending/store 三项能影响它。
-    var uncertain: Bool { blocksNewTurn }
 
     /// 是否有一轮任务正在（据服务端所说）执行。
     var isRunning: Bool {

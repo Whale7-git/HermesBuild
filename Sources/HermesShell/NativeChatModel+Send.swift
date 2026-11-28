@@ -860,6 +860,7 @@ extension NativeChatModel {
             pendingAbsent = false
             flush()
             streamID = active
+            gate.observeRun(.active(runID: active))
 
             guard generation == revision else {
                 transition(to: .idle)

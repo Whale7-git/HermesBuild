@@ -854,18 +854,17 @@ extension NativeChatModel {
         // 权威历史已到达：D 由这一处清掉，A/B/C 各自的结论在下面按快照与本地
         // 事实重新具名（pending / receipt / 写盘），不再由同一个布尔互相覆盖。
         //
-        // Run 只在快照证明「没有活跃 Run」时清成 `.none`：`.active` 刻意不在这里
-        // 写。运行期是否算「活着」由相位表达，写进 `gate.run` 会让派生的
-        // `uncertain` 在流式期间也成立，连运行中的 steer 一起锁死。
-        //
-        // `.unknown` 是「有一个 Run，但现在确认不了它的死活」，一次权威快照就是
-        // 那个确认，所以在这里落定；否则 404 / 超时留下的 `.unknown` 会永久挡住
-        // 发送，正是这次重构要拆掉的锁。
+        // Execution evidence was obtained independently of the page.
+        // Record known live Runs in the same gate as terminal/unknown facts;
+        // the phase only describes transport and user-interface activity.
         gate.historyFresh = true
-        if snap.activeRunEvidence == .absent {
+        switch snap.activeRunEvidence {
+        case .absent:
             if activeTurnRecovery?.terminalStatus == nil { gate.observeRun(.none) }
-        } else if case .active = snap.activeRunEvidence, case .unknown = gate.run {
-            gate.observeRun(.none)
+        case .active(let runID):
+            gate.observeRun(.active(runID: runID))
+        case .unknown:
+            break
         }
         // 核对在途（`reconcilePending` 自己那次 GET）由 +Send 置的 `.reconciling`
         // 持有「窗口内禁止并发发送」，快照不能顺手清掉。
@@ -1310,13 +1309,7 @@ extension NativeChatModel {
                     self.streamID = receipt.runID
                     // Acceptance cannot resolve an unrelated pending transaction.
                     let settled = self.settleAcceptedReceipt(receipt)
-                    // 本地这笔 POST 与本地记录的可读性。`.alive` 这个 A 事实刻意
-                    // 不写进 `gate.run`：运行中由相位挡发送，写进去会连 steer 一起锁死。
-                    //
-                    // 但它是一次权威确认，之前 404 / 超时留下的 `.unknown` 到此为止。
-                    // 不清的话，那个「确认不了的 Run」会一直挡住发送——这正是
-                    // PendingRecoveryTests:641 抓到的那条。
-                    if case .unknown = self.gate.run { self.gate.observeRun(.none) }
+                    self.gate.observeRun(.active(runID: receipt.runID))
                     if self.pendingSend == nil {
                         self.gate.pending = .none
                     } else {
@@ -1328,11 +1321,11 @@ extension NativeChatModel {
                         self.gate.store = .degraded(reason: settled
                             ? "recovery records unreadable" : "accepted receipt not settled")
                     }
+                    self.attach(streamID: receipt.runID)
                     if !self.uncertain {
                         self.resumeQueueAfterRecovery()
                         self.notice = nil
                     } else { self.pauseQueueForRecovery() }
-                    self.attach(streamID: receipt.runID)
                 case .terminal(let outcome):
                     guard !self.running, self.streamTask == nil,
                           self.streamID == nil || self.streamID == receipt.runID else { return }
@@ -1527,6 +1520,7 @@ extension NativeChatModel {
         let generation = revision
         suspended = false
         transition(to: .streaming(connected: false))
+        gate.observeRun(.active(runID: streamID))
         streamTask = Task { [weak self] in
             guard let self else { return }
             defer {

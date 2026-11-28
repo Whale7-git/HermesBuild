@@ -162,7 +162,7 @@ struct ChatTaskPanel: View {
                 }
             }
             .scrollContentBackground(.hidden).background(AppTheme.canvas)
-            .onReceive(model.$transcript.combineLatest(model.$phase, model.$gate.map(\.blocksNewTurn).removeDuplicates(), model.$suspended)) { values in
+            .onReceive(model.$transcript.combineLatest(model.$phase, model.$gate.map(\.uncertain).removeDuplicates(), model.$suspended)) { values in
                 let (transcript, phase, uncertain, suspended) = values
                 let live = phase.isRunning && phase.isConnected && !uncertain && !suspended && !transcript.terminal
                 if let identity = transcript.transcriptStructureID,

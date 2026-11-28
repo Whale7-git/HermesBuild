@@ -135,7 +135,7 @@ final class NativeChatModel: ObservableObject {
     /// Admission is derived from a single set of execution and transaction
     /// facts. Publishing the gate invalidates views without a mirrored flag.
     @Published var gate = SendGate()
-    var uncertain: Bool { gate.blocksNewTurn }
+    var uncertain: Bool { gate.uncertain || (gate.isRunning && !phase.isRunning) }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
     /// 所以这是与相位正交的独立事实，不能塞进枚举。
     @Published var suspended = false
@@ -1397,14 +1397,14 @@ final class NativeChatModel: ObservableObject {
 
     /// 能发起新的一轮。运行中为 false —— 那时走 `canSendWhileRunning` 的三条追加路径。
     /// 派生逻辑集中在 `ChatPhase`，这里只负责把正交事实打包传进去。
-    var canSend: Bool { !recoveryOnly && phase.allowsNewTurn(facts) }
+    var canSend: Bool { !recoveryOnly && !gate.blocksNewTurn && phase.allowsNewTurn(facts) }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
     /// `running` 不再直接锁死输入栏：Hermes 支持运行中引导，客户端不该比服务端更保守。
     /// 但 `.reconnecting` 一律不放行——重连期间服务端没有活跃 agent 可注入。
     var canSendWhileRunning: Bool { !recoveryOnly && phase.allowsSteer(facts) }
 
     /// 只有在核对确认后台不存在这条之后才允许重发。
-    var canResendPending: Bool { phase.allowsResend(facts) }
+    var canResendPending: Bool { !gate.isRunning && phase.allowsResend(facts) }
 
     var hasPendingSend: Bool { pendingSend != nil }
 

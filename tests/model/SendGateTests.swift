@@ -24,6 +24,8 @@ extension ModelTests {
                "an active Run blocks sending")
         expect(SendGate(run: .active(runID: "r1")).isRunning,
                "an active Run reports running")
+        expect(!SendGate(run: .active(runID: "r1")).uncertain,
+               "a known live Run is not a recovery failure")
         expect(SendGate(run: .unknown(runID: "r1")).blocksNewTurn,
                "an unconfirmable Run blocks sending")
         expect(SendGate(run: .unknown(runID: nil)).blocksNewTurn,
