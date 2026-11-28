@@ -66,6 +66,8 @@ protocol NativeChatService:AnyObject {
     func restoreAcceptedRunIdentity(sessionID: String, runID: String)
     /// Explicit external user confirmation of a missing execution record.
     /// No remote mutation, no synthetic terminal result, no original POST.
+    /// A durable explicit release is distinct from a fabricated terminal.
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer?
     /// User-confirmed mutation only. Never automatically repeat it.
@@ -119,6 +121,7 @@ extension NativeChatService {
     func settledTerminalRunID(sessionID: String) -> String? { nil }
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {}
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {}
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool { false }
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool { false }
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer? { nil }
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe { .unknown }

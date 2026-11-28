@@ -357,6 +357,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         runStore.restoreAcceptedRunIdentity(sessionID: sessionID, runID: runID)
     }
 
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool {
+        runStore.wasUserReleased(sessionID: sessionID, runID: runID)
+    }
+
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool {
         guard runStore.canReleaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
         do {

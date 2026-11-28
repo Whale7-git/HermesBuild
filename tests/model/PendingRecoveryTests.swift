@@ -27,6 +27,10 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     func runTerminalOutput(sessionID: String, runID: String) -> String? { terminalReplyOutput }
     var unavailableRunID: String?
     var allowUserRelease = false
+    var releasedRunIDs = Set<String>()
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool {
+        sessionID == "test" && releasedRunIDs.contains(runID)
+    }
     var userReleaseCalls = 0
     var readOnly = false
     var failHistory = false
@@ -89,6 +93,7 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
               active == nil else { return false }
         statusUnknown = false
         unavailableRunID = nil
+        releasedRunIDs.insert(runID)
         return true
     }
     func probeActiveRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
@@ -737,6 +742,49 @@ extension ModelTests {
             precondition(store.loadRunArchives().value.count == 1)
             precondition(service.startCalls == 0, "terminal recovery is read-only")
             model.disconnect()
+        }
+
+        // Explicit legacy missing-status recovery must preserve a streamed
+        // answer that the server has not returned in history. No synthetic
+        // completed status and no replay of the original POST.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "missing-output", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "missing-output", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            let receipt = ActiveTurnRecovery(runID: "missing", historyEnd: 1,
+                knownIDs: ["old"], text: "original", attachmentPaths: [])
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.activeTurnRecovery = receipt
+            model.unavailableRunStatusID = receipt.runID
+            model.gate.observeRun(.unknown(runID: receipt.runID))
+            model.buffer.messages.append(ChatMessage(id: "streaming:missing", role: "assistant",
+                content: "locally retained reply"))
+            service.statusUnknown = true
+            service.unavailableRunID = receipt.runID
+            service.allowUserRelease = true
+            let released = await model.confirmEndedRunLocally()
+            precondition(released && model.canSend && model.queueUserPaused)
+            precondition(model.activeTurnRecovery == nil && service.startCalls == 0)
+            let archived = try JSONDecoder().decode(RunReplyArchive.self,
+                from: store.loadRunArchives().value[0].payload)
+            precondition(archived.outcome == nil && archived.userConfirmedEnded == true)
+            precondition(model.transcript.messages.contains { $0.content == "locally retained reply" })
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await restored.load()
+            precondition(restored.canSend && restored.transcript.messages.contains {
+                $0.content == "locally retained reply"
+            })
+            restored.disconnect()
         }
 
         // A lost status record is not authority to send, but must not hide

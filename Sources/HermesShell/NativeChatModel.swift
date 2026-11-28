@@ -1034,9 +1034,13 @@ final class NativeChatModel: ObservableObject {
 
     /// Handoff before retiring the active receipt or checkpoint. A later
     /// history read must never be the only remaining copy of the reply.
-    func archiveTerminalRun(_ receipt: ActiveTurnRecovery, output: String? = nil) -> Bool {
+    func archiveTerminalRun(_ receipt: ActiveTurnRecovery, output: String? = nil,
+                            userConfirmedEnded: Bool = false) -> Bool {
         guard !runtimeRetired, activeTurnRecovery == receipt,
-              let store = draftStore, let outcome = receipt.terminalStatus else { return false }
+              let store = draftStore else { return false }
+        let outcome = receipt.terminalStatus
+        guard outcome != nil || (userConfirmedEnded &&
+            api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID)) else { return false }
         // On a crash after the archive write but before receipt retirement,
         // reuse the immutable exact record rather than overwrite its content.
         if let existing = archivedRunReplies.first(where: { $0.receipt.runID == receipt.runID }) {
@@ -1066,7 +1070,8 @@ final class NativeChatModel: ObservableObject {
         projections.append(buffer)
         let record = RunReplyArchive.capture(scope: displayScope, sessionID: sessionID,
             receipt: receipt, outcome: outcome, projections: projections,
-            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID))
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
+            userConfirmedEnded: userConfirmedEnded)
         guard let payload = try? JSONEncoder().encode(record) else {
             recordLocalWrite(.failed(.encoding), record: .runArchive)
             return false
@@ -1270,6 +1275,20 @@ final class NativeChatModel: ObservableObject {
             if uncertain { scheduleAutomaticReconciliation() }
         }
         do {
+            if api.separatesRunAndHistory, let receipt, draftStore != nil {
+                // Explicit confirmation is about execution, not whether the
+                // last page already contains every rendered token.
+                if let outcome = receipt.terminalStatus {
+                    return finalizeArchivedRun(runID: runID, outcome: outcome)
+                }
+                guard try await api.releaseMissingRunAfterUserConfirmation(sessionID: sessionID, runID: runID),
+                      generation == revision, !runtimeRetired, !suspended,
+                      !Task.isCancelled, activeTurnRecovery == receipt else {
+                    notice = "服务端仍可能在运行，未恢复发送。"
+                    return false
+                }
+                return finalizeArchivedRun(runID: runID, outcome: nil, userConfirmedEnded: true)
+            }
             let history = try await recoveryHistory(sessionID: sessionID, before: nil)
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
                   activeTurnRecovery == receipt, history.sessionID == sessionID,
@@ -1911,7 +1930,9 @@ struct RunReplyArchive: Codable, Sendable {
     let scope: String
     let sessionID: String
     let receipt: ActiveTurnRecovery
-    let outcome: RunTerminalStatus
+    let outcome: RunTerminalStatus?
+    /// Optional for archives written before explicit missing-Run recovery.
+    var userConfirmedEnded: Bool? = nil
     let createdAt: Double
     let messages: [ChatMessage]
     let tools: [ChatTool]
@@ -1919,13 +1940,14 @@ struct RunReplyArchive: Codable, Sendable {
     func valid(scope: String, sessionID: String, runID: String) -> Bool {
         version == 1 && self.scope == scope && self.sessionID == sessionID &&
             receipt.runID == runID && !runID.isEmpty && receipt.terminalStatus == outcome &&
+            (outcome != nil || userConfirmedEnded == true) &&
             Set(messages.map(\.id)).count == messages.count &&
             Set(tools.map(\.id)).count == tools.count
     }
 
     static func capture(scope: String, sessionID: String, receipt: ActiveTurnRecovery,
-                        outcome: RunTerminalStatus, projections: [ChatTranscript],
-                        output: String?) -> Self {
+                        outcome: RunTerminalStatus?, projections: [ChatTranscript],
+                        output: String?, userConfirmedEnded: Bool = false) -> Self {
         var messages: [ChatMessage] = []
         var tools: [ChatTool] = []
         // Only locally projected rows belonging to this submission. Never
@@ -1981,7 +2003,8 @@ struct RunReplyArchive: Codable, Sendable {
             }
         }
         return Self(version: 1, scope: scope, sessionID: sessionID, receipt: receipt,
-            outcome: outcome, createdAt: createdAt, messages: messages, tools: tools)
+            outcome: outcome, userConfirmedEnded: userConfirmedEnded ? true : nil,
+            createdAt: createdAt, messages: messages, tools: tools)
     }
 
     /// Exact boundary plus ordered content and stable tool identities. A

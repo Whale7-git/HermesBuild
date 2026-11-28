@@ -110,6 +110,12 @@ extension NativeChatModel {
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended,
                       run.sessionID == sessionID else { return }
+                // Recover a crash between explicit missing-Run release and
+                // protected receipt retirement, without another mutation.
+                if let receipt = activeTurnRecovery, run.evidence == .absent,
+                   api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID),
+                   finalizeArchivedRun(runID: receipt.runID, outcome: receipt.terminalStatus,
+                       userConfirmedEnded: true), !readOnly { return }
                 // A verified terminal must be handed off even if the
                 // following messages request fails or stalls indefinitely.
                 // A different explicitly active Run is never cleared here.
@@ -459,17 +465,20 @@ extension NativeChatModel {
     /// enough to retire this exact accepted transaction. No history proof is
     /// required. Legacy backends keep their existing reconciliation path.
     @discardableResult
-    func finalizeArchivedRun(runID: String, outcome: RunTerminalStatus,
+    func finalizeArchivedRun(runID: String, outcome: RunTerminalStatus?,
                              history: ChatSnapshot? = nil,
                              output: String? = nil,
                              verifiedStop: Bool = false,
-                             restoreAutomaticQueue: Bool = false) -> Bool {
+                             restoreAutomaticQueue: Bool = false,
+                             userConfirmedEnded: Bool = false) -> Bool {
         guard api.carriesRunSubmissionIdentity, draftStore != nil,
               !runtimeRetired, !suspended, !submitting, stopping == verifiedStop,
               !authenticationRequired, !sendingWhileRunning, !recoveryRecordsUnreadable,
               let receipt = activeTurnRecovery, receipt.runID == runID,
               receipt.terminalStatus == outcome,
               streamID == nil || streamID == runID else { return false }
+        guard outcome != nil || (userConfirmedEnded &&
+            api.wasMissingRunReleased(sessionID: sessionID, runID: runID)) else { return false }
         if let history {
             guard history.sessionID == sessionID, !history.readOnly,
                   history.activeStreamID == nil,
@@ -481,7 +490,7 @@ extension NativeChatModel {
             guard pending.id == receipt.pendingSendID,
                   pending.submissionKey == receipt.submissionKey else { return false }
         }
-        guard archiveTerminalRun(receipt, output: output) else {
+        guard archiveTerminalRun(receipt, output: output, userConfirmedEnded: userConfirmedEnded) else {
             gate.store = .degraded(reason: "run archive not saved")
             pauseQueueForRecovery()
             return false
@@ -519,7 +528,8 @@ extension NativeChatModel {
         confirmedHistoryEnd = nil
         latestRecoverySnapshot = nil
         if history != nil { readOnly = false }
-        gate.observeRun(.settled(runID: runID, outcome: outcome))
+        if let outcome { gate.observeRun(.settled(runID: runID, outcome: outcome)) }
+        else { gate.resetRunForNewTransaction() }
         gate.pending = pendingSend == nil ? .none : .acceptedUnretired
         gate.store = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         gate.historyFresh = false
@@ -531,8 +541,9 @@ extension NativeChatModel {
             pauseQueueForRecovery()
         }
         historyLoadFailurePending = false
-        if outcome == .completed { error = nil }
-        notice = outcome == .completed ? nil : outcome.notice
+        if outcome == .completed || userConfirmedEnded { error = nil }
+        notice = userConfirmedEnded ? "已按你的确认恢复会话，旧消息未重发。"
+            : (outcome == .completed ? nil : outcome?.notice)
         flush()
         scheduleArchiveBackfill()
         return !uncertain
