@@ -621,8 +621,7 @@ extension NativeChatModel {
         suspended = false
         // 登录失效是相位本身，不是叠加在相位上的事实：直接落 `.needsLogin`。
         transition(to: .needsLogin)
-        readOnly = true
-        serverWritableConfirmed = true
+        confirmServerWritable(true)
         // 401 不能证明这笔在途 POST 没被受理，也不能证明服务端那条 Run 消失了
         // （见下方注释）：Run 的结局只能记 unknown。`.needsLogin` 相位本身已经
         // 挡住发送，这里的作用是防止别的路径误放行。

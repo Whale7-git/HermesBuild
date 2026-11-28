@@ -630,9 +630,8 @@ extension NativeChatModel {
                 // D：正文已在屏上，只是历史窗口不够翻页。
                 gate.historyFresh = false
                 syncUncertain()
-                readOnly = false
                 // 快照明确 `!snap.readOnly` 且无活跃 Run，这是服务端给的结论。
-                serverWritableConfirmed = true
+                confirmServerWritable(false)
                 pauseQueueForRecovery()
                 if receipt.terminalStatus != nil {
                     streamID = nil
@@ -697,9 +696,8 @@ extension NativeChatModel {
         // A fresh authoritative window can be smaller than the refused one, so
         // the local budget may have room again.
         if buffer.messages.count < Self.maxLoadedMessages { olderLimitReached = false }
-        readOnly = snap.readOnly
         // 这是权威快照给出的可写性结论，从这一刻起 `readOnly` 才可信。
-        serverWritableConfirmed = true
+        confirmServerWritable(snap.readOnly)
         sessionModel = snap.model
         sessionProvider = snap.modelProvider
         streamID = snap.activeStreamID

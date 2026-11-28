@@ -143,6 +143,12 @@ final class NativeChatModel: ObservableObject {
     /// - `false`：还没拿到过权威快照。`readOnly` 只是默认值，不参与发送判定。
     /// - `true`：`applySnapshot` 或登录态变更已经写过一次真实结论，`readOnly` 可信。
     private(set) var serverWritableConfirmed = false
+
+    /// 服务端给出了可写性结论（权威快照或认证变更）。跨文件调用它，不要直接写字段。
+    func confirmServerWritable(_ value: Bool) {
+        readOnly = value
+        serverWritableConfirmed = true
+    }
     /// POST 结果待核对。与相位正交：可以一边跑新一轮一边留着上一笔待核对。
     ///
     /// S1 过渡期仍然是可写属性，但它最终的语义是 `gate.blocksNewTurn` 的只读派生。
