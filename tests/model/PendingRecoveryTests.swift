@@ -900,7 +900,7 @@ extension ModelTests {
             model.buffer.messages = [ChatMessage(id: "streaming:long-terminal", role: "assistant",
                 content: "complete streamed answer")]
             model.buffer.terminal = true
-            model.uncertain = true
+            model.gate.run = .settled(runID: "long-terminal", outcome: .completed)
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
             model.automaticDeepRecoveryRetryNanoseconds = 8_000_000

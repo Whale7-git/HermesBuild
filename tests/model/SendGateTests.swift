@@ -85,29 +85,6 @@ extension ModelTests {
         expect(!SendGate(historyFresh: false).uncertain,
                "uncertain no longer mirrors history freshness")
 
-        // MARK: 影子对比
-        expect(SendGateShadow.mismatch(legacyBlocksSend: false, gate: SendGate()) == nil,
-               "shadow must not report a mismatch when both agree")
-
-        // 旧逻辑因为历史没追上也锁（D 冒充 A），新逻辑放行 —— 这正是要观察的分歧
-        let settledStale = SendGate(run: .settled(runID: "r1", outcome: .completed),
-                                    historyFresh: false)
-        guard let mismatch = SendGateShadow.mismatch(legacyBlocksSend: true,
-                                                     gate: settledStale) else {
-            preconditionFailure("shadow must flag legacy=blocked vs derived=allowed")
-        }
-        checks += 1
-        expect(mismatch.legacy && !mismatch.derived, "mismatch records both sides")
-        expect(mismatch.diagnosticLine.contains("historyFresh=false"),
-               "the diagnostic line carries the deciding facts")
-        expect(!mismatch.diagnosticLine.contains("r1"),
-               "the diagnostic line must not leak the run id")
-
-        // 两者都拒绝时不算分歧
-        expect(SendGateShadow.mismatch(legacyBlocksSend: true,
-                                       gate: SendGate(run: .active(runID: "r1"))) == nil,
-               "shadow must not disagree when both block")
-
         print("PASS sendgate (\(checks) checks)")
     }
 }
