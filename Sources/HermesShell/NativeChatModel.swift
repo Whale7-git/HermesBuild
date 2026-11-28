@@ -173,16 +173,17 @@ final class NativeChatModel: ObservableObject {
     /// 影子分歧计数，供诊断页与运行时日志读取。
     private(set) var turnShadowMismatchCount = 0
 
-    /// 把一个**已经发生的事实**喂给新状态机。
+    /// 把一个**已经发生的事实**喂给新状态机。**只观测，不参与判定。**
     ///
-    /// 不执行返回的 effects（P3 才接管），只记录分歧。事件必须是既成事实，
-    /// 不能是意图——否则影子对比就失去意义。
+    /// 接管（让 `turn` 决定能不能发）是独立的变更集：它要重写 `TurnShadowTests`
+    /// 整套断言，因为那套断言验证的正是「影子不改变旧判定」。两件事混在一起，
+    /// 出问题时无法归因。
     func observeTurnEvent(_ event: TurnEvent, _ note: @autoclosure () -> String = "") {
         let before = turn
         let transition = TurnReducer.reduce(before, event)
         turn = transition.turn
 
-        // 影子对比：新状态机认为「这一轮结束了」时，旧判定是否也放行了？
+        // 影子对比：新判定放行、旧判定仍锁，就是要收集的那种时刻。
         // 只在不一致时记一行，且只含状态名，不含正文与会话标识。
         let nextAllows = turn.allowsNewMessage
         let legacyAllows = canSend
@@ -225,29 +226,9 @@ final class NativeChatModel: ObservableObject {
         }
     }
 
-    /// 把 `gate` 与 `turn` 的判定投影到兼容属性。
+    /// 把 `gate` 的判定投影到兼容属性。过渡期每个改动 `gate` 的地方都要调一次。
     func syncUncertain() {
-        // 兜底：`gate` 已经判完的事实，`turn` 必须跟上。
-        //
-        // 这是接管期的安全网。`turn` 的事件来自若干关键路径，漏掉一个清理点
-        // 就可能停在 `.running` / `.sending` 永不结束——那会比现在的毛病更糟。
-        // 让「gate 已结清 ⇒ turn 归零」成立，就保证 turn 的锁绝不比 gate 活得久，
-        // 最坏只是判定偏保守，不会永久卡住。
-        //
-        // `.absent` 也要算「结清」：那是服务端权威证明这一笔没送到，
-        // 此时仍停在 `.sending` 会把「可以重发」误判成「正在发送」。
-        if case .none = gate.run, gate.store == .ok {
-            switch gate.pending {
-            case .none, .absent:
-                if case .sending = turn { turn = .idle }
-                if case .running(let running) = turn, running.terminal == nil { turn = .idle }
-            case .reconciling, .awaitingDecision, .acceptedUnretired:
-                break
-            }
-        }
-        // 并集，不取交集：任一边认为不能发就不能发。
-        // 接管期只会多锁、不会误放行——这是敢在真机上跑它的前提。
-        let next = gate.blocksNewTurn || !turn.allowsNewMessage
+        let next = gate.blocksNewTurn
         if uncertain != next { uncertain = next }
     }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
@@ -1413,6 +1394,10 @@ final class NativeChatModel: ObservableObject {
               !authenticationRequired, !reconciling else { return false }
         guard turn.allowsNewMessage else { return false }
         guard pendingSend == nil else { return false }
+        // `Turn` 只回答「这一轮结束了没有」。会话此刻能不能承载一轮新对话，
+        // 是相位的事：`.syncing` / `.cached` / `.loading` 都还没有可用的会话身份。
+        // 早期版本把这条丢了，于是「显示缓存历史 + 正在联网核对」时输入框反而解锁。
+        guard phase.allowsNewTurn(facts) else { return false }
         return true
     }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
