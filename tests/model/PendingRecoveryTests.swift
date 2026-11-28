@@ -661,6 +661,39 @@ extension ModelTests {
         }
         print("PENDING_PASS receipt-only run probe attaches alive and fails closed otherwise")
 
+        // A verified Gateway terminal must unlock the next actual POST even
+        // while history is missing. Preserve the protected archive on restart.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "terminal-archive", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "terminal-archive", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let receipt = ActiveTurnRecovery(runID: "old-terminal", historyEnd: 1,
+                knownIDs: ["old"], text: "first prompt", attachmentPaths: [],
+                terminalStatus: .completed)
+            precondition(store.saveActiveRun(try JSONEncoder().encode(receipt)).succeeded)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            try await eventually { model.activeTurnRecovery == nil && model.canSend }
+            precondition(store.loadRunArchives().value.map(\.runID) == ["old-terminal"])
+            precondition(model.transcript.messages.contains { $0.content == "first prompt" })
+            model.draft = "next message"
+            let sentNext = await model.send()
+            precondition(sentNext)
+            precondition(service.startCalls == 1, "terminal handoff permits exactly one new POST")
+            precondition(store.loadRunArchives().value.map(\.runID) == ["old-terminal"])
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            precondition(restored.transcript.messages.contains { $0.content == "first prompt" },
+                         "old archived user remains visible across cold start")
+            restored.disconnect()
+        }
+
         // A lost status record is not authority to send, but must not hide
         // the canonical transcript when opening an otherwise empty model.
         do {

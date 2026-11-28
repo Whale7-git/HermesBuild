@@ -421,6 +421,72 @@ extension NativeChatModel {
         return true
     }
 
+    /// A verified Gateway terminal and durable independent reply archive are
+    /// enough to retire this exact accepted transaction. No history proof is
+    /// required. Legacy backends keep their existing reconciliation path.
+    @discardableResult
+    func finalizeArchivedRun(runID: String, outcome: RunTerminalStatus,
+                             history: ChatSnapshot? = nil) -> Bool {
+        guard api.carriesRunSubmissionIdentity, draftStore != nil,
+              !runtimeRetired, !suspended, !submitting, !stopping,
+              !authenticationRequired, !sendingWhileRunning, !recoveryRecordsUnreadable,
+              let receipt = activeTurnRecovery, receipt.runID == runID,
+              receipt.terminalStatus == outcome,
+              streamID == nil || streamID == runID else { return false }
+        if let history {
+            guard history.sessionID == sessionID, !history.readOnly,
+                  history.activeStreamID == nil else { return false }
+        } else if readOnly { return false }
+        if let pending = pendingSend {
+            guard pending.id == receipt.pendingSendID,
+                  pending.submissionKey == receipt.submissionKey else { return false }
+        }
+        guard archiveTerminalRun(receipt) else {
+            gate.store = .degraded(reason: "run archive not saved")
+            syncUncertain()
+            pauseQueueForRecovery()
+            return false
+        }
+        guard clearAcceptedTurnRecovery() else { return false }
+        // The archive now owns local rows and tool evidence. Keep the base
+        // accumulator canonical so the next Run cannot adopt old stream IDs.
+        if let archived = archivedRunReplies.first(where: { $0.receipt.runID == runID }) {
+            let ids = Set(archived.messages.map(\.id))
+            let toolIDs = Set(archived.tools.map(\.id))
+            buffer.messages.removeAll { $0.sourceIndex == nil && ids.contains($0.id) }
+            buffer.tools.removeAll { toolIDs.contains($0.id) }
+        }
+        lastEventID = nil
+        streamID = nil
+        buffer.lastEventID = nil
+        buffer.terminal = true
+        unavailableRunStatusID = nil
+        reapedTransportRunID = nil
+        clearApproval()
+        clearClarify()
+        // The old pre-POST index cannot prove delivery of the next POST
+        // while history is stale. Wait for a fresh read before using it.
+        confirmedHistoryEnd = nil
+        latestRecoverySnapshot = nil
+        if history != nil { readOnly = false }
+        gate.run = .settled(runID: runID, outcome: outcome)
+        gate.pending = pendingSend == nil ? .none : .acceptedUnretired
+        gate.store = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
+        gate.historyFresh = false
+        syncUncertain()
+        reconciling = false
+        transition(to: .idle)
+        // This safety pause is not user intent. Never auto-dispatch an
+        // unresolved queue from an incomplete local history handoff.
+        pauseQueueForRecovery()
+        historyLoadFailurePending = true
+        notice = outcome == .completed ? nil : outcome.notice
+        if outcome == .completed { completedReplies &+= 1 }
+        flush()
+        scheduleAutomaticReconciliation()
+        return !uncertain
+    }
+
     func finalizeVerifiedRun(_ snap: ChatSnapshot, runID: String,
                              outcome: RunTerminalStatus,
                              proofPages: [ChatSnapshot]? = nil,
@@ -442,11 +508,21 @@ extension NativeChatModel {
         // history has not matched yet this is still content evidence, so an
         // ended turn does not keep the composer locked.
         let recoveredOutput = api.runTerminalOutput(sessionID: sessionID, runID: runID)
-        guard (snap.sessionID == sessionID && walked) ||
+        let historyProven = (snap.sessionID == sessionID && walked) ||
               RunFinalizer.canSettle(pages, sessionID: sessionID, runID: runID,
                 receipt: receipt, outcome: outcome, requireReply: streamedReply,
+                allowAdditionalUsers: allowAdditionalUsers)
+        // A status output is valuable content, not a reason to replace the
+        // visible reply with an unmatched history window. Archive it instead.
+        if !historyProven && finalizeArchivedRun(runID: runID, outcome: outcome, history: snap) {
+            return true
+        }
+        guard historyProven ||
+              (!api.carriesRunSubmissionIdentity &&
+               RunFinalizer.canSettle(pages, sessionID: sessionID, runID: runID,
+                receipt: receipt, outcome: outcome, requireReply: streamedReply,
                 allowAdditionalUsers: allowAdditionalUsers,
-                recoveredOutput: recoveredOutput) else {
+                recoveredOutput: recoveredOutput)) else {
             latestRecoverySnapshot = snap
             // D：终态已是权威事实，缺的只是历史内容；不能因此写 gate.run。
             gate.historyFresh = false
@@ -1212,6 +1288,9 @@ extension NativeChatModel {
                         let finalHistory = try await self.recoveryHistory(sessionID: self.sessionID, before: nil)
                         guard generation == self.revision, !Task.isCancelled, !self.suspended,
                               self.activeTurnRecovery == terminalReceipt else { return }
+                        if self.finalizeArchivedRun(runID: receipt.runID, outcome: outcome, history: finalHistory) {
+                            return
+                        }
                         guard finalHistory.sessionID == self.sessionID,
                               finalHistory.activeRunEvidence == .absent, !finalHistory.readOnly else {
                             // D：终态已确认，缺的是历史内容 / 只读。
@@ -1226,6 +1305,7 @@ extension NativeChatModel {
                         guard generation == self.revision, !Task.isCancelled,
                               self.activeTurnRecovery == terminalReceipt else { return }
                         if self.handleAuthenticationFailure(error) { return }
+                        if self.finalizeArchivedRun(runID: receipt.runID, outcome: outcome) { return }
                         // D：终态已确认，只是这次历史 GET 失败。
                         self.gate.historyFresh = false
                         self.syncUncertain()
@@ -1275,7 +1355,7 @@ extension NativeChatModel {
     func flush() {
         publishTask?.cancel()
         publishTask = nil
-        transcript = buffer
+        transcript = RunReplyArchive.project(buffer, archives: archivedRunReplies)
         reasoning = buffer.reasoning
     }
 
@@ -1520,6 +1600,7 @@ extension NativeChatModel {
                                 requireReply: streamedAssistantPresent,
                                 recoveredOutput: recoveredOutput) { break }
                             if attempt == 2 {
+                                if finalizeArchivedRun(runID: active, outcome: outcome, history: snap) { return }
                                 // Only this Run being reported alive contradicts
                                 // its own terminal result; a missing or
                                 // tombstoned status does not.
@@ -1555,6 +1636,7 @@ extension NativeChatModel {
                     } catch {
                         guard generation == revision, !Task.isCancelled else { return }
                         if handleAuthenticationFailure(error) { return }
+                        if finalizeArchivedRun(runID: active, outcome: outcome) { return }
                         self.error = error.localizedDescription
                         // 核对失败：本轮结局仍无证据，退回静止态。
                         // D：只说明这次历史没读到，不据此改判 Run 的死活。
@@ -1796,6 +1878,7 @@ extension NativeChatModel {
                     "reaped terminal")
                 let snap = try await recoveryHistory(sessionID: sessionID, before: nil)
                 guard accepts(runContext(for: active, generation: generation)), !Task.isCancelled else { return }
+                if finalizeArchivedRun(runID: active, outcome: outcome, history: snap) { return }
                 guard !stopping, snap.sessionID == sessionID, !snap.readOnly,
                       snap.activeRunEvidence == .absent else {
                     lockDownRunStatus(unconfirmed, because: .historyPending)
@@ -1819,6 +1902,9 @@ extension NativeChatModel {
         } catch {
             guard accepts(runContext(for: active, generation: generation)), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
+            if let receipt = activeTurnRecovery, receipt.runID == active,
+               let outcome = receipt.terminalStatus,
+               finalizeArchivedRun(runID: active, outcome: outcome) { return }
             self.error = error.localizedDescription
             lockDownRunStatus(unconfirmed, because: .run(.unknown(runID: active)))
         }

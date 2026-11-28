@@ -36,12 +36,12 @@ enum LocalDataKind: String, CaseIterable, Hashable, Sendable {
 /// Independently persisted records must not acknowledge each other's failures.
 /// These identifiers describe local record types, not user content or IDs.
 enum LocalDataRecord: String, CaseIterable, Hashable, Sendable {
-    case activeRun, runOutcome, pendingSend, queuePause, queuedTurns
+    case activeRun, runOutcome, runArchive, pendingSend, queuePause, queuedTurns
     case draft, attachmentDraft, historyCache
 
     var kind: LocalDataKind {
         switch self {
-        case .activeRun, .runOutcome: return .runRecovery
+        case .activeRun, .runOutcome, .runArchive: return .runRecovery
         case .pendingSend, .queuePause, .queuedTurns: return .queue
         case .draft, .attachmentDraft: return .draft
         case .historyCache: return .historyCache
