@@ -431,6 +431,16 @@ enum ActiveRunEvidence: Equatable, Sendable {
     case unknown
 }
 
+/// Execution evidence comes from the authenticated Run endpoint, never
+/// from a message page. Absence describes the scoped client index only;
+/// an accepted receipt always requires its own exact terminal proof.
+struct SessionRunEvidence: Sendable {
+    let sessionID: String
+    let evidence: ActiveRunEvidence
+    let pendingControls: GatewayPendingControlSnapshot?
+    var unavailableRunID: String? = nil
+}
+
 struct ChatSnapshot: Sendable {
     let sessionID: String
     let messages: [ChatMessage]
@@ -451,6 +461,28 @@ struct ChatSnapshot: Sendable {
     let gatewayPendingControls: GatewayPendingControlSnapshot?
     /// A retired local run index is a recovery limitation, never absence.
     let unavailableRunID: String?
+
+    /// Compatibility projection for legacy recovery consumers. The page
+    /// cannot supply or override execution identity, even if its JSON has
+    /// an active_stream_id field.
+    init(page: ChatSnapshot, run: SessionRunEvidence) throws {
+        guard page.sessionID == run.sessionID else { throw ChatCoreError.malformed("run scope mismatch") }
+        sessionID = page.sessionID
+        messages = page.messages
+        tools = page.tools
+        activeRunEvidence = run.evidence
+        if case .active(let id) = run.evidence { activeStreamID = id }
+        else { activeStreamID = nil }
+        olderOffset = page.olderOffset
+        readOnly = page.readOnly
+        messagesTruncated = page.messagesTruncated
+        rawMessageEndIndex = page.rawMessageEndIndex
+        model = page.model
+        modelProvider = page.modelProvider
+        usage = page.usage
+        gatewayPendingControls = run.pendingControls
+        unavailableRunID = run.evidence == .unknown ? run.unavailableRunID : nil
+    }
 
     init(data: Data, runStatusUnknown: Bool = false,
          gatewayPendingControls: GatewayPendingControlSnapshot? = nil,

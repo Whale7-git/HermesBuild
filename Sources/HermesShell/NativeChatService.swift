@@ -45,6 +45,10 @@ protocol NativeChatService:AnyObject {
     /// This is not a claim about the remote deployment's durability.
     var carriesRunSubmissionIdentity: Bool { get }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities?
+    /// True only for a backend whose authenticated execution and content
+    /// reads are genuinely independent. Legacy WebUI keeps its own contract.
+    var separatesRunAndHistory: Bool { get }
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence
     func history(sessionID:String,before:Int?) async throws -> ChatSnapshot
     /// Display-only history. It must not be used as proof of Run absence or
     /// completion. Gateway overrides this without any Run-status lookup.
@@ -98,6 +102,10 @@ extension NativeChatService {
     var runRecoveryUnavailable: Bool { false }
     var supportsReasoningEffort: Bool { false }
     var carriesRunSubmissionIdentity: Bool { false }
+    var separatesRunAndHistory: Bool { false }
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+    }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? { nil }
     // Legacy service implementations may still return a combined snapshot;
     // display callers must never consume its execution evidence.

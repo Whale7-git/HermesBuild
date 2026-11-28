@@ -441,7 +441,27 @@ final class NativeChatModel: ObservableObject {
                     api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
                 }
             }
+            if api.separatesRunAndHistory {
+                let evidence = try await api.fetchSessionRunEvidence(sessionID: sessionID)
+                let page = try await api.readHistoryPage(sessionID: sessionID, before: before)
+                return try ChatSnapshot(page: page, run: evidence)
+            }
             return try await api.history(sessionID: sessionID, before: before)
+        }
+    }
+
+    /// Load a scoped execution observation without waiting for message data.
+    /// Existing accepted receipts are the only source for index repair.
+    func recoveryRunEvidence() async throws -> SessionRunEvidence {
+        try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
+            if let receipt = activeTurnRecovery {
+                if let outcome = receipt.terminalStatus {
+                    api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
+                } else {
+                    api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                }
+            }
+            return try await api.fetchSessionRunEvidence(sessionID: sessionID)
         }
     }
 

@@ -105,7 +105,35 @@ extension NativeChatModel {
         await warmupCachedHistory()
         guard generation == revision, !Task.isCancelled else { return }
         do {
-            let snap = try await recoveryHistory(sessionID:sessionID,before:nil)
+            let snap: ChatSnapshot
+            if api.separatesRunAndHistory {
+                let run = try await recoveryRunEvidence()
+                guard generation == revision, !Task.isCancelled, !suspended,
+                      run.sessionID == sessionID else { return }
+                // A verified terminal must be handed off even if the
+                // following messages request fails or stalls indefinitely.
+                if let receipt = activeTurnRecovery,
+                   run.evidence != .active(receipt.runID),
+                   run.evidence != .unknown {
+                    let proof: ActiveRunProbe
+                    if let outcome = receipt.terminalStatus { proof = .terminal(outcome) }
+                    else { proof = try await recoveryProbe(sessionID: sessionID, runID: receipt.runID) }
+                    guard generation == revision, !Task.isCancelled, !suspended,
+                          activeTurnRecovery == receipt else { return }
+                    if case .terminal(let outcome) = proof,
+                       rememberTerminalStatus(runID: receipt.runID, outcome: outcome),
+                       finalizeArchivedRun(runID: receipt.runID, outcome: outcome) {
+                        // The display-only owner will continue backfill.
+                        // Never keep the composer waiting on a final GET.
+                        if !readOnly { return }
+                    }
+                }
+                let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+                guard generation == revision, !Task.isCancelled, !suspended else { return }
+                snap = try ChatSnapshot(page: page, run: run)
+            } else {
+                snap = try await recoveryHistory(sessionID: sessionID, before: nil)
+            }
             guard generation == revision, !Task.isCancelled else { return }
             self.recordRuntimeLog(.info, "history",
                 "load ok messages=\(snap.messages.count) tools=\(snap.tools.count) active=\(snap.activeStreamID != nil)")
