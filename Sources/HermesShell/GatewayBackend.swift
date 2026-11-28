@@ -52,7 +52,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         self.webuiBaseURL = webuiBaseURL
         self.requests = GatewayRequests(baseURL: gatewayBaseURL, apiKey: apiKey)
         self.transport = transport ?? GatewayURLTransport()
-        self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope)
+        self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope,
+            protectedOutputRoot: LocalDataFileStore.defaultRoot)
         self.fallback = webuiBaseURL.map { HermesAPI(baseURL: $0.absoluteString) }
         self.gatewayDataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -447,6 +448,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             return recordProbeFailure(runID: runID)
         }
         guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID) else { return .unknown }
+        // A terminal may have arrived on SSE while this GET was in flight.
+        if let settled = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
+            return .terminal(settled)
+        }
         switch status {
         case "unknown" where Self.canonicalUnknown(root):
             // A canonical lost execution is a real state, not a transport

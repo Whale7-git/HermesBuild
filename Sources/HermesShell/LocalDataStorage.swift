@@ -333,6 +333,36 @@ struct LocalDataFileStore: Sendable {
         }
     }
 
+    /// Exact final output is held in a protected per-Run envelope until the
+    /// chat model completes its archive handoff. Never place it in defaults.
+    private var gatewayOutputPrefix: String { "gateway-output-\(namespaceHash)-" }
+    func gatewayOutputURL(runID: String) -> URL {
+        root.appendingPathComponent(gatewayOutputPrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
+    }
+
+    func loadGatewayOutput(runID: String) -> (value: String?, result: LocalStoreWriteResult) {
+        switch loadString(gatewayOutputURL(runID: runID), maxBytes: Self.maxRunArchiveBytes) {
+        case .missing: return (nil, .ok)
+        case .value(let text): return (text, .ok)
+        case .invalid: return (nil, .failed(.corruptFile))
+        }
+    }
+
+    func saveGatewayOutput(runID: String, text: String) -> LocalStoreWriteResult {
+        guard !runID.isEmpty, !text.isEmpty else { return .failed(.encoding) }
+        let old = loadGatewayOutput(runID: runID)
+        guard old.result.succeeded else { return old.result }
+        if let previous = old.value {
+            return previous == text ? .ok : .failed(.corruptFile)
+        }
+        return save(Data(text.utf8), to: gatewayOutputURL(runID: runID),
+                    maxBytes: Self.maxRunArchiveBytes)
+    }
+
+    func removeGatewayOutput(runID: String) -> LocalStoreWriteResult {
+        remove(gatewayOutputURL(runID: runID))
+    }
+
     var attachmentDraftURL: URL {
         root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
     }
@@ -459,6 +489,16 @@ struct LocalDataFileStore: Sendable {
             let result = remove(url)
             if !result.succeeded { return result }
         }
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: root.path) }
+        catch {
+            return Self.isMissingFile(error) ? .ok : .failed(.diskWrite)
+        }
+        for name in names where name.hasPrefix(gatewayOutputPrefix) &&
+            name.hasSuffix("-" + scopeHash + ".json") {
+            let result = remove(root.appendingPathComponent(name))
+            if !result.succeeded { return result }
+        }
         return .ok
     }
 
@@ -526,7 +566,8 @@ struct LocalDataFileStore: Sendable {
             ("draft", maxDraftBytes), ("queue", maxQueueBytes), ("pending", maxQueueBytes),
             ("active-run", maxActiveRunBytes), ("attachments", maxAttachmentDraftBytes),
             ("checkpoint", maxCheckpointBytes), ("recovery-index", 16 * 1024),
-            ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes)
+            ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes),
+            ("gateway-output", maxRunArchiveBytes)
         ]
         return types.first { name.hasPrefix($0.0 + "-" + namespace + "-") }?.1
     }
@@ -786,6 +827,7 @@ struct LocalDataFileStore: Sendable {
             || name.hasPrefix("recovery-index-\(namespaceHash)-")
             || name.hasPrefix("run-outcome-\(namespaceHash)-")
             || name.hasPrefix("run-archive-\(namespaceHash)-")
+            || name.hasPrefix("gateway-output-\(namespaceHash)-")
     }
 
     private static func digest(_ components: [String]) -> String {

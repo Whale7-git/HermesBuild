@@ -437,6 +437,31 @@ actor ConcurrencyProbe {
         check(orderedStore.terminalOutput(sessionID: "s", runID: "new-run") == "new reply",
               "late callback leaves newer reply intact")
 
+        // Migrate old default-backed terminal bodies into protected storage.
+        // The metadata remains readable across recreation, but no body is
+        // written back to the preference store.
+        let outputRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: outputRoot) }
+        let outputScope = "protected-output|account"
+        let legacyOutput = GatewayRunStore(scope: outputScope, defaults: defaults)
+        legacyOutput.remember(runID: "output-run", sessionID: "s")
+        check(legacyOutput.recordTerminal(runID: "output-run", sessionID: "s",
+            outcome: .completed, output: "private terminal reply"), "legacy output fixture")
+        let protected = GatewayRunStore(scope: outputScope, defaults: defaults, protectedOutputRoot: outputRoot)
+        check(protected.terminalOutput(sessionID: "s", runID: "output-run") == "private terminal reply",
+              "migration preserves the exact terminal body")
+        let terminalMetadata = defaults.data(forKey: "HermesNative.gatewayRuns.v1." + outputScope + ".terminals")!
+        check(!String(decoding: terminalMetadata, as: UTF8.self).contains("private terminal reply"),
+              "production metadata contains no reply body")
+        let reopenedOutput = GatewayRunStore(scope: outputScope, defaults: defaults, protectedOutputRoot: outputRoot)
+        check(reopenedOutput.terminalOutput(sessionID: "s", runID: "output-run") == "private terminal reply",
+              "protected output survives restart")
+        let outputFile = LocalDataFileStore(instanceID: "protected-output", accountScope: "account",
+            sessionID: "s", rootDirectory: outputRoot)
+        check(outputFile.remove().succeeded &&
+              reopenedOutput.terminalOutput(sessionID: "s", runID: "output-run") == nil,
+              "session removal clears protected terminal content")
+
         // Legacy missing status requires explicit external confirmation;
         // a fresh live/unknown response may never clear the local identity.
         let userScope = "instance|user-released"
