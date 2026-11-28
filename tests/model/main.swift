@@ -222,6 +222,7 @@ var transcriptPublications = 0
         turnReducerTests()
         officialContractTests()
         try await turnShadowTests()
+        try await readOnlyGateTests()
         try await automaticReconciliationTests()
         try await runPagingBudgetTests()
         runQueuePresentationTests()

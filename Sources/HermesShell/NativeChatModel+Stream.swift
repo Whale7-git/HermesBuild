@@ -631,6 +631,8 @@ extension NativeChatModel {
                 gate.historyFresh = false
                 syncUncertain()
                 readOnly = false
+                // 快照明确 `!snap.readOnly` 且无活跃 Run，这是服务端给的结论。
+                serverWritableConfirmed = true
                 pauseQueueForRecovery()
                 if receipt.terminalStatus != nil {
                     streamID = nil
@@ -696,6 +698,8 @@ extension NativeChatModel {
         // the local budget may have room again.
         if buffer.messages.count < Self.maxLoadedMessages { olderLimitReached = false }
         readOnly = snap.readOnly
+        // 这是权威快照给出的可写性结论，从这一刻起 `readOnly` 才可信。
+        serverWritableConfirmed = true
         sessionModel = snap.model
         sessionProvider = snap.modelProvider
         streamID = snap.activeStreamID

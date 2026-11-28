@@ -131,7 +131,18 @@ final class NativeChatModel: ObservableObject {
     /// recoverable after relaunch.
     @Published var runRecoveryNoticeShown = false
     /// 后端声明这段历史只读（联网核对完成前也一律只读）。与相位正交。
+    ///
+    /// ⚠️ 初始值 `true` 只是**防御性默认**，不代表服务端说过这句话。
+    /// 真正的判定要配合 `serverWritableConfirmed`：只有「服务端确认过，且它说只读」
+    /// 才允许它挡住发送。否则「缓存已显示、联网刷新失败」会变成永久禁写——
+    /// 这是长回合结束后发不出消息的另一半原因，和 `uncertain` 无关。
     @Published var readOnly = true
+
+    /// 是否已经从服务端确认过这段历史的可写性。
+    ///
+    /// - `false`：还没拿到过权威快照。`readOnly` 只是默认值，不参与发送判定。
+    /// - `true`：`applySnapshot` 或登录态变更已经写过一次真实结论，`readOnly` 可信。
+    private(set) var serverWritableConfirmed = false
     /// POST 结果待核对。与相位正交：可以一边跑新一轮一边留着上一笔待核对。
     ///
     /// S1 过渡期仍然是可写属性，但它最终的语义是 `gate.blocksNewTurn` 的只读派生。
@@ -239,7 +250,10 @@ final class NativeChatModel: ObservableObject {
 
     /// 正交事实的打包视图，供 `ChatPhase` 的谓词统一消费。
     var facts: ChatFacts {
-        ChatFacts(readOnly: readOnly, uncertain: uncertain || recoveryRecordsUnreadable
+        // `readOnly` 只有在服务端确认过之后才可信；未确认时它是初始默认值 true，
+        // 不能拿来禁写（否则缓存可见 + 刷新失败 = 永久发不出消息）。
+        let effectiveReadOnly = readOnly && serverWritableConfirmed
+        return ChatFacts(readOnly: effectiveReadOnly, uncertain: uncertain || recoveryRecordsUnreadable
                   || queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil })
                   || (activeTurnRecovery != nil && !phase.isRunning), suspended: suspended || runtimeRetired,
                   reconciling: reconciling, hasPendingSend: pendingSend != nil,
