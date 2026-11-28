@@ -1441,6 +1441,7 @@ extension NativeChatModel {
             }
             let delays: [UInt64] = [1, 2, 4, 8, 15, 30, 60]
             var attempt = 0
+            var historyCoverage = HistorySyncCoordinator.Progress()
             // This foreground owner is bounded. Ambiguous legacy records
             // remain durable; opening/refreshing the session retries them.
             while attempt < 12 && !Task.isCancelled && self.archiveBackfillTicket == ticket {
@@ -1454,8 +1455,12 @@ extension NativeChatModel {
                     let head = try await self.api.readHistoryPage(sessionID: self.sessionID, before: nil)
                     guard self.archiveBackfillTicket == ticket, self.revision == generation,
                           !Task.isCancelled, head.sessionID == self.sessionID, !head.readOnly else { return }
-                    let earliest = self.archivedRunReplies.compactMap { $0.receipt.historyEnd }.min()
-                    let snap = try await HistorySyncCoordinator.cover(head: head, earliest: earliest) {
+                    // Boundary-free archives may still be identified by an
+                    // exact tool call in older history. Do not stop lookback
+                    // merely because the original boundary was unavailable.
+                    let earliest = self.archivedRunReplies.map { $0.receipt.historyEnd ?? 0 }.min()
+                    let snap = try await HistorySyncCoordinator.cover(head: head, earliest: earliest,
+                        progress: &historyCoverage) {
                         id, before in
                         try await self.api.readHistoryPage(sessionID: id, before: before)
                     }

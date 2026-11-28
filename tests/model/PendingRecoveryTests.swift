@@ -916,6 +916,37 @@ extension ModelTests {
             precondition(service.startCalls == 0)
         }
 
+        // Lookback progresses beyond a single request budget, and retries
+        // the failed page without fetching all previously covered pages again.
+        do {
+            let service = PendingRecoveryService()
+            service.historyPageLimit = 10
+            service.rows = (0..<95).map {
+                ["id": "page-\($0)", "role": "user", "content": "message \($0)"]
+            }
+            let head = try await service.history(sessionID: "test", before: nil)
+            var progress = HistorySyncCoordinator.Progress()
+            let partial = try await HistorySyncCoordinator.cover(head: head, earliest: 0,
+                progress: &progress, maxPages: 3) { id, before in
+                    try await service.history(sessionID: id, before: before)
+                }
+            precondition(partial.olderOffset == 65 && service.historyPageCalls == 2)
+            service.failOlderPageOnce = true
+            do {
+                _ = try await HistorySyncCoordinator.cover(head: head, earliest: 0,
+                    progress: &progress, maxPages: 3) { id, before in
+                        try await service.history(sessionID: id, before: before)
+                    }
+                preconditionFailure("transient page failure expected")
+            } catch {}
+            let resumed = try await HistorySyncCoordinator.cover(head: head, earliest: 0,
+                progress: &progress, maxPages: 3) { id, before in
+                    try await service.history(sessionID: id, before: before)
+                }
+            precondition(resumed.olderOffset == 45 && service.historyPageCalls == 5)
+            precondition(resumed.rawMessageEndIndex == 95 && service.startCalls == 0)
+        }
+
         // A lost status record is not authority to send, but must not hide
         // the canonical transcript when opening an otherwise empty model.
         do {
