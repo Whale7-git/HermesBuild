@@ -185,8 +185,9 @@ final class NativeChatModel: ObservableObject {
 
         // 影子对比：新判定放行、旧判定仍锁，就是要收集的那种时刻。
         // 只在不一致时记一行，且只含状态名，不含正文与会话标识。
+        // 分歧对比用 `gate`：`canSend` 现在也读 `turn`，两边同源就永远相等。
         let nextAllows = turn.allowsNewMessage
-        let legacyAllows = canSend
+        let legacyAllows = !gate.blocksNewTurn
         if nextAllows != legacyAllows {
             turnShadowMismatchCount += 1
             recordRuntimeLog(.warning, "turn-shadow",
@@ -194,6 +195,8 @@ final class NativeChatModel: ObservableObject {
                 + "from=\(Self.turnLabel(before)) to=\(Self.turnLabel(turn)) "
                 + "event=\(Self.eventLabel(event)) \(note())")
         }
+        // 接管：`turn` 从这一刻起参与发送判定。
+        syncUncertain()
     }
 
     /// 日志里只写状态名，不写 runID / 正文（避免跨会话串味）。
@@ -226,9 +229,25 @@ final class NativeChatModel: ObservableObject {
         }
     }
 
-    /// 把 `gate` 的判定投影到兼容属性。过渡期每个改动 `gate` 的地方都要调一次。
+    /// 把 `gate` 与 `turn` 的判定投影到兼容属性。
     func syncUncertain() {
-        let next = gate.blocksNewTurn
+        // 兜底：`gate` 已经判完的事实，`turn` 必须跟上。
+        //
+        // 接管期的安全网。`turn` 的事件来自若干关键路径，漏掉一个清理点就可能
+        // 停在 `.running` / `.sending` 永不结束——那比现在的毛病更糟。让
+        // 「gate 已结清 ⇒ turn 归零」成立，就保证 turn 的锁绝不比 gate 活得久。
+        // `.absent` 也算结清：服务端权威证明这一笔没送到，此时不该停在 `.sending`。
+        if case .none = gate.run, gate.store == .ok {
+            switch gate.pending {
+            case .none, .absent:
+                if case .sending = turn { turn = .idle }
+                if case .running(let running) = turn, running.terminal == nil { turn = .idle }
+            case .reconciling, .awaitingDecision, .acceptedUnretired:
+                break
+            }
+        }
+        // 并集，不取交集：任一边认为不能发就不能发。接管期只会多锁、不会误放行。
+        let next = gate.blocksNewTurn || !turn.allowsNewMessage
         if uncertain != next { uncertain = next }
     }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
@@ -1394,16 +1413,19 @@ final class NativeChatModel: ObservableObject {
               !authenticationRequired, !reconciling else { return false }
         guard turn.allowsNewMessage else { return false }
         guard pendingSend == nil else { return false }
-        // `Turn` 只回答「这一轮结束了没有」。会话此刻能不能承载一轮新对话是另一回事：
-        // 从没跟服务端对上话的会话（只有磁盘缓存、还在核对）没有可用身份，
-        // 发出去也无处可落。
+        // 相位门。三个测试把它逼成了一个必须分相位判断的事实：
         //
-        // 判据用 `confirmedHistoryEnd` 而不是相位：相位的 `.syncing` 在
-        // `reconcilePending` 成功返回后仍可能停留一瞬，那时数据其实已经是权威的；
-        // 而「从未确认过」是稳定且准确的区分——它同时覆盖
-        // 「缓存历史 + 离线失败」和「刚核对成功」两种情形。
-        guard confirmedHistoryEnd != nil else { return false }
-        guard !loading else { return false }
+        //   .cached/.syncing + 从未确认过  → 拒绝（只有磁盘缓存，没有会话身份）
+        //   .syncing       + 确认过        → 允许（核对刚成功，数据已是权威的）
+        //   .streaming / .loading / ...    → 按相位拒绝（此刻承载不了新一轮）
+        //
+        // 用一个 `confirmedHistoryEnd` 标志区分前两者，比看相位更稳：
+        // `.syncing` 在 `reconcilePending` 返回后还会停留一瞬。
+        if phase.isSyncing {
+            guard confirmedHistoryEnd != nil else { return false }
+        } else {
+            guard phase.allowsNewTurn(facts) else { return false }
+        }
         return true
     }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。

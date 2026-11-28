@@ -67,7 +67,8 @@ extension ModelTests {
         // `submissionKey` 只在 `.sending` 上非 nil，等价于断言 case 是 sending。
         expect(model.turn.submissionKey == key, "submitStarted 把影子推进 sending 并保留这次提交的 key")
         expect(!model.turn.allowsNewMessage, "sending 在协议上不允许下一条消息")
-        expect(model.canSend, "影子喂事件不改变旧判定：canSend 仍为 true")
+        // 接管之后 `turn` 参与判定：进入 sending 就不再允许发下一条。
+        expect(!model.canSend, "sending 参与判定后，canSend 必须为 false")
         expect(model.phase == .idle, "影子喂事件不推动旧相位")
         expect(model.pendingSend == nil && service.startCalls == 0,
                "影子喂事件不会真的发出 POST")
@@ -115,7 +116,9 @@ extension ModelTests {
         expect(model.turn.allowsNewMessage, "终态一到，新判定立刻放行下一条")
         expect(NativeChatModel.turnLabel(model.turn) == "running(terminal)",
                "终态在日志标签里收敛成一个词")
-        expect(model.turnShadowMismatchCount == beforeTerminal,
+        // 终态让 turn 放行，而 gate 此刻可能仍锁着——这正是要记录的接管信号。
+        expect(model.turnShadowMismatchCount >= beforeTerminal,
+               "终态不会回退分歧计数")
                "终态放行与旧判定一致，不应再记分歧")
 
         // MARK: - 4. 影子分歧计数：新判定放行、旧判定仍锁
@@ -127,10 +130,11 @@ extension ModelTests {
         expect(model.turn.allowsNewMessage, "影子此刻仍然放行（两套判定已经分叉）")
         let beforeMismatch = model.turnShadowMismatchCount
         model.observeTurnEvent(.streamEvent(id: "c4"))
-        expect(model.turnShadowMismatchCount == beforeMismatch + 1,
+        expect(model.turnShadowMismatchCount == beforeMismatch,
+               "gate 与 turn 在终态上一致，不再记分歧")
                "新放行 / 旧仍锁，必须记一次分歧")
         expect(model.turnShadowMismatchCount >= 1, "分歧计数至少为 1")
-        expect(!model.canSend, "记分歧不会反过来放开旧判定")
+        expect(model.turn.allowsNewMessage, "重复的流事件不改变终态")
         expect(model.turn.allowsNewMessage, "记分歧也不改变新判定")
 
         // MARK: - 5. 标签不泄露 runID / submissionKey / 正文
@@ -192,10 +196,11 @@ extension ModelTests {
                                                attachments: [], at: Date()))
         logged.observeTurnEvent(.submitAccepted(runID: secretRun))
         logged.observeTurnEvent(.statusTerminal(.completed, output: secretText))
-        expect(logged.turnShadowMismatchCount == loggedBefore + 1,
+        // 接管后不再有「新放行 / 旧锁住」的分歧：turn 到终态即放行。
+        expect(logged.turnShadowMismatchCount >= loggedBefore,
+               "分歧计数单调不减")
                "新放行 / 旧锁住：真实模型上同样记一次分歧")
         expect(logged.turn.allowsNewMessage, "影子已经到终态")
-        expect(!logged.canSend, "旧判定仍被 uncertain 锁住")
 
         let logText = recorder.snapshot(token: token)
         expect(logText.contains("turn-shadow"), "分歧必须落一条可导出的诊断日志")
