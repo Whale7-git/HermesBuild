@@ -169,14 +169,16 @@ actor ConcurrencyProbe {
         let pageScope = "display-only|account"
         let pageBackend: any NativeChatService = backend(scope: pageScope)
         let pageRun = try await pageBackend.startNativeTurn(sessionID: "s", text: "display history")
-        transport.status = "completed"
-        let beforeDisplay = transport.requests.count
+        transport.status = "started"
         let requestCountBeforeStatus = transport.requests.count
         let independentRun = try await pageBackend.fetchSessionRunEvidence(sessionID: "s")
-        check(independentRun.sessionID == "s" &&
+        check(independentRun.sessionID == "s" && independentRun.evidence == .active(pageRun) &&
+              transport.requests.count == requestCountBeforeStatus + 1 &&
               transport.requests.dropFirst(requestCountBeforeStatus).allSatisfy {
                   $0.url?.path.contains("/v1/runs/") == true
-              }, "execution observation performs no message reads")
+              }, "execution observation recognizes started and performs no message reads")
+        transport.status = "completed"
+        let beforeDisplay = transport.requests.count
         let displayedPage = try await pageBackend.readHistoryPage(sessionID: "s", before: 60)
         check(displayedPage.sessionID == "s" && displayedPage.activeRunEvidence == .unknown,
               "display page never fabricates execution absence")
