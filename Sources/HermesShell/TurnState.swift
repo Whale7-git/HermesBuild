@@ -134,6 +134,13 @@ enum Turn: Equatable, Sendable {
         return nil
     }
 
+    /// SSE 断点续传游标（G6）。重建 running 时必须把它带回去，
+    /// 否则一次状态重投影就会把重连位置丢掉。
+    var lastEventID: String? {
+        if case .running(let running) = self { return running.lastEventID }
+        return nil
+    }
+
     /// 服务端报的最终回复。历史滞后时这是唯一的内容证据（G4）。
     var output: String? {
         if case .running(let running) = self { return running.output }
