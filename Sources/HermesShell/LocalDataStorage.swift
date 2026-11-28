@@ -64,6 +64,13 @@ struct LocalDataIssue: Equatable, Sendable {
     let observedAt: Date
 }
 
+/// One independently durable Run archive. The payload is the model's
+/// encoded receipt and transcript projection, not a second execution state.
+struct StoredRunArchive: Codable, Equatable, Sendable {
+    let runID: String
+    let payload: Data
+}
+
 /// Atomic, protected storage for data that must survive process termination.
 ///
 /// The envelope carries opaque scope digests so a copied or renamed file cannot
@@ -99,6 +106,7 @@ struct LocalDataFileStore: Sendable {
     private static let maxQueueBytes = 16 * 1024 * 1024
     private static let maxActiveRunBytes = 128 * 1024
     static let maxCheckpointBytes = 4 * 1024 * 1024
+    static let maxRunArchiveBytes = 16 * 1024 * 1024
     private static let maxAttachmentDraftBytes = 48 * 1024 * 1024
 
     let root: URL
@@ -255,6 +263,76 @@ struct LocalDataFileStore: Sendable {
         return save(value, to: checkpointURL, maxBytes: Self.maxCheckpointBytes)
     }
 
+    // Each Run has its own protected envelope. The exact encoded Run ID and
+    // session scope must also match the filename on every read.
+    private var runArchivePrefix: String { "run-archive-\(namespaceHash)-" }
+
+    func runArchiveURL(runID: String) -> URL {
+        root.appendingPathComponent(runArchivePrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
+    }
+
+    private func runArchiveFiles() throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: root.path)
+                .filter { $0.hasPrefix(runArchivePrefix) && $0.hasSuffix("-" + scopeHash + ".json") }
+                .sorted().map { root.appendingPathComponent($0) }
+        } catch {
+            if Self.isMissingFile(error) { return [] }
+            throw error
+        }
+    }
+
+    func loadRunArchives() -> (value: [StoredRunArchive], result: LocalStoreWriteResult) {
+        guard let urls = try? runArchiveFiles() else { return ([], .failed(.diskWrite)) }
+        var records: [StoredRunArchive] = []
+        var ids = Set<String>()
+        var invalid = false
+        for url in urls {
+            guard case .value(let data) = loadData(url, maxBytes: Self.maxRunArchiveBytes),
+                  let record = try? JSONDecoder().decode(StoredRunArchive.self, from: data),
+                  !record.runID.isEmpty, !record.payload.isEmpty,
+                  runArchiveURL(runID: record.runID).lastPathComponent == url.lastPathComponent,
+                  ids.insert(record.runID).inserted else {
+                // Retain corrupt files; readable sibling turns remain available.
+                invalid = true
+                continue
+            }
+            records.append(record)
+        }
+        return (records, invalid ? .failed(.corruptFile) : .ok)
+    }
+
+    func saveRunArchive(_ record: StoredRunArchive) -> LocalStoreWriteResult {
+        guard !record.runID.isEmpty, !record.payload.isEmpty,
+              let bytes = try? JSONEncoder().encode(record) else { return .failed(.encoding) }
+        let url = runArchiveURL(runID: record.runID)
+        switch loadData(url, maxBytes: Self.maxRunArchiveBytes) {
+        case .invalid: return .failed(.corruptFile)
+        case .value(let previous):
+            guard let old = try? JSONDecoder().decode(StoredRunArchive.self, from: previous),
+                  old.runID == record.runID else { return .failed(.corruptFile) }
+            if old == record { return .ok }
+            // This is an immutable handoff, not a mutable stream cache.
+            // Never replace an already archived reply with a different one.
+            return .failed(.corruptFile)
+        case .missing: break
+        }
+        return save(bytes, to: url, maxBytes: Self.maxRunArchiveBytes)
+    }
+
+    func removeRunArchive(runID: String) -> LocalStoreWriteResult {
+        guard !runID.isEmpty else { return .failed(.encoding) }
+        let url = runArchiveURL(runID: runID)
+        switch loadData(url, maxBytes: Self.maxRunArchiveBytes) {
+        case .missing: return .ok
+        case .invalid: return .failed(.corruptFile)
+        case .value(let data):
+            guard let record = try? JSONDecoder().decode(StoredRunArchive.self, from: data),
+                  record.runID == runID else { return .failed(.corruptFile) }
+            return remove(url)
+        }
+    }
+
     var attachmentDraftURL: URL {
         root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
     }
@@ -340,7 +418,9 @@ struct LocalDataFileStore: Sendable {
         let queue = loadQueue().result
         if !queue.succeeded { return queue }
         let active = loadActiveRun().result
-        return active.succeeded ? loadAttachmentDraft().result : active
+        guard active.succeeded else { return active }
+        let attachments = loadAttachmentDraft().result
+        return attachments.succeeded ? loadRunArchives().result : attachments
     }
 
     func saveDraft(_ value: String) -> LocalStoreWriteResult {
@@ -372,7 +452,14 @@ struct LocalDataFileStore: Sendable {
         if !fourth.succeeded { return fourth }
         if !fifth.succeeded { return fifth }
         if !sixth.succeeded { return sixth }
-        return seventh.succeeded ? eighth : seventh
+        if !seventh.succeeded { return seventh }
+        if !eighth.succeeded { return eighth }
+        guard let archives = try? runArchiveFiles() else { return .failed(.diskWrite) }
+        for url in archives {
+            let result = remove(url)
+            if !result.succeeded { return result }
+        }
+        return .ok
     }
 
     static func removeAll(instanceID: String, accountScope: String,
@@ -439,7 +526,7 @@ struct LocalDataFileStore: Sendable {
             ("draft", maxDraftBytes), ("queue", maxQueueBytes), ("pending", maxQueueBytes),
             ("active-run", maxActiveRunBytes), ("attachments", maxAttachmentDraftBytes),
             ("checkpoint", maxCheckpointBytes), ("recovery-index", 16 * 1024),
-            ("run-outcome", 128 * 1024)
+            ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes)
         ]
         return types.first { name.hasPrefix($0.0 + "-" + namespace + "-") }?.1
     }
@@ -541,8 +628,9 @@ struct LocalDataFileStore: Sendable {
             // The guarantee is "persisted and readable", not "write() returned".
             let committedData = try? Data(contentsOf: url)
             let committedEnvelope = Self.readEnvelope(url, maxBytes: maxBytes)
-            guard let committedData, let committedEnvelope,
+            guard let committedData, committedData == encoded, let committedEnvelope,
                   committedEnvelope.scopeHash == scopeHash,
+                  committedEnvelope.namespaceHash == namespaceHash,
                   destinationReadBackVerifier(url, committedData) else {
                 if let previousEncoded {
                     if !Self.restoreCommittedValue(
@@ -697,6 +785,7 @@ struct LocalDataFileStore: Sendable {
             || name.hasPrefix("checkpoint-\(namespaceHash)-")
             || name.hasPrefix("recovery-index-\(namespaceHash)-")
             || name.hasPrefix("run-outcome-\(namespaceHash)-")
+            || name.hasPrefix("run-archive-\(namespaceHash)-")
     }
 
     private static func digest(_ components: [String]) -> String {
