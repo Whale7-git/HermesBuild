@@ -37,6 +37,7 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     var failHistoryAfterProbe = false
     var rowsAfterProbe: [[String: Any]]?
     var failStart = true
+    var completeEachSubmission = false
     var carriesRunSubmissionIdentity = false
     var separatesRunAndHistory = false
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
@@ -106,8 +107,9 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
         startCalls += 1
         sent.append((text, attachments))
         if failStart { throw URLError(.networkConnectionLost) }
-        active = "accepted"
-        return "accepted"
+        let run = completeEachSubmission ? "run-\(startCalls)" : "accepted"
+        active = run
+        return run
     }
     func startNativeTurn(sessionID: String, text: String, attachments: [ChatAttachmentPayload],
                          reasoningEffort: String?, submissionKey: String?) async throws -> String {
@@ -117,6 +119,16 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     }
     func streamNativeTurn(streamID: String, lastEventID: String?, onFrame: (SSEFrame) async throws -> Bool) async throws {
         streamCursors.append(lastEventID)
+        if completeEachSubmission {
+            precondition(active == streamID)
+            let answer = "answer for " + streamID
+            let token = try JSONSerialization.data(withJSONObject: ["text": answer])
+            if try await onFrame(SSEFrame(event: "token", data: String(decoding: token, as: UTF8.self), id: "1")) { return }
+            active = nil
+            let end = try JSONSerialization.data(withJSONObject: ["status": "completed", "output": answer])
+            _ = try await onFrame(SSEFrame(event: "stream_end", data: String(decoding: end, as: UTF8.self), id: "2"))
+            return
+        }
         try await Task.sleep(nanoseconds: 30_000_000_000)
     }
     func stopNativeTurn(streamID: String) async throws { active = nil }
@@ -711,6 +723,48 @@ extension ModelTests {
                          "terminal-only output survives a later submission and cold start")
             restored.disconnect()
         }
+
+        // Exercise twenty actual sends with history unavailable after the
+        // initial access check. Repeated identical prompts are different Runs.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "twenty-runs", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "twenty-runs", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: "twenty-runs|account")
+            await model.load()
+            service.failHistory = true
+            for number in 1...20 {
+                precondition(model.canSend, "prior terminal must not block next submission")
+                model.draft = "same prompt"
+                let sent = await model.send()
+                precondition(sent)
+                try await eventually { model.activeTurnRecovery == nil && model.canSend && model.completedReplies == number }
+                precondition(service.startCalls == number)
+                precondition(store.loadRunArchives().value.count == number)
+                precondition(model.transcript.messages.filter { $0.role == "assistant" && $0.content == "answer for run-\(number)" }.count == 1)
+            }
+            precondition(Set(service.receivedKeys.compactMap { $0 }).count == 20)
+            precondition(model.transcript.messages.filter { $0.role == "user" && $0.content == "same prompt" }.count == 20)
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: "twenty-runs|account")
+            precondition(restored.transcript.messages.filter { $0.role == "user" && $0.content == "same prompt" }.count == 20)
+            for number in 1...20 {
+                precondition(restored.transcript.messages.filter { $0.role == "assistant" && $0.content == "answer for run-\(number)" }.count == 1)
+            }
+            precondition(store.loadActiveRun().value == nil && service.startCalls == 20)
+            restored.disconnect()
+        }
+        print("PENDING_PASS twenty distinct completed submissions with missing history and restart")
 
         // Independent execution evidence must settle an accepted receipt
         // before a failed content request can re-lock a writable session.
