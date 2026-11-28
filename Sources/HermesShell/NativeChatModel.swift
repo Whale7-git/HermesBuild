@@ -237,9 +237,18 @@ final class NativeChatModel: ObservableObject {
         // 停在 `.running` / `.sending` 永不结束——那比现在的毛病更糟。让
         // 「gate 已结清 ⇒ turn 归零」成立，就保证 turn 的锁绝不比 gate 活得久。
         // `.absent` 也算结清：服务端权威证明这一笔没送到，此时不该停在 `.sending`。
-        if case .none = gate.run, gate.store == .ok, pendingSend == nil {
+        if case .none = gate.run, gate.store == .ok {
             switch gate.pending {
-            case .none, .absent:
+            case .none:
+                // 完全干净：没有 Run、没有 POST 记录。此时 `.sending` 只可能是残留。
+                guard pendingSend == nil else { break }
+                if case .sending = turn { turn = .idle }
+                if case .running(let running) = turn, running.terminal == nil { turn = .idle }
+            case .absent:
+                // 服务端权威证明这一笔没送到 → 用户可以重发。
+                // 这里**必须**清掉 `.sending`，即使 `pendingSend` 还在（它在等重发）：
+                // 让 `.sending` 参与判定会把「可以重发」误判成「正在发送」，
+                // 用户于是两个动作都做不了。
                 if case .sending = turn { turn = .idle }
                 if case .running(let running) = turn, running.terminal == nil { turn = .idle }
             case .reconciling, .awaitingDecision, .acceptedUnretired:
