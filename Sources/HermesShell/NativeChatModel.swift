@@ -1358,7 +1358,21 @@ final class NativeChatModel: ObservableObject {
 
     /// 能发起新的一轮。运行中为 false —— 那时走 `canSendWhileRunning` 的三条追加路径。
     /// 派生逻辑集中在 `ChatPhase`，这里只负责把正交事实打包传进去。
-    var canSend: Bool { !recoveryOnly && phase.allowsNewTurn(facts) }
+    /// 能不能发一条新的普通消息。
+    ///
+    /// P3：`Turn` 是唯一来源。旧的 `readOnly` / `uncertain` / `facts` 组合不再参与——
+    /// 它们把「还没联网确认」「历史读取失败」「写盘降级」全都长成了发送锁，
+    /// 而这三件事都不代表服务端那一轮还在跑。
+    ///
+    /// 只保留三个与 Turn 无关的独立事实：未登录、离开会话页、核对窗口在途；
+    /// 外加 `pendingSend`（有一笔 POST 尚未结算，它比任何推导都可靠）。
+    var canSend: Bool {
+        guard !recoveryOnly, !runtimeRetired, !suspended,
+              !authenticationRequired, !reconciling else { return false }
+        guard turn.allowsNewMessage else { return false }
+        guard pendingSend == nil else { return false }
+        return true
+    }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
     /// `running` 不再直接锁死输入栏：Hermes 支持运行中引导，客户端不该比服务端更保守。
     /// 但 `.reconnecting` 一律不放行——重连期间服务端没有活跃 agent 可注入。
