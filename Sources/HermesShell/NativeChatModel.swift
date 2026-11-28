@@ -1090,7 +1090,7 @@ final class NativeChatModel: ObservableObject {
 
     /// Handoff before retiring the active receipt or checkpoint. A later
     /// history read must never be the only remaining copy of the reply.
-    func archiveTerminalRun(_ receipt: ActiveTurnRecovery) -> Bool {
+    func archiveTerminalRun(_ receipt: ActiveTurnRecovery, output: String? = nil) -> Bool {
         guard !runtimeRetired, activeTurnRecovery == receipt,
               let store = draftStore, let outcome = receipt.terminalStatus else { return false }
         // On a crash after the archive write but before receipt retirement,
@@ -1122,7 +1122,7 @@ final class NativeChatModel: ObservableObject {
         projections.append(buffer)
         let record = RunReplyArchive.capture(scope: displayScope, sessionID: sessionID,
             receipt: receipt, outcome: outcome, projections: projections,
-            output: api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID))
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID))
         guard let payload = try? JSONEncoder().encode(record) else {
             recordLocalWrite(.failed(.encoding), record: .runArchive)
             return false

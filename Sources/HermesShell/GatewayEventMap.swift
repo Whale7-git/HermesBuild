@@ -228,6 +228,7 @@ extension GatewayEventMap {
             // 附带 `status` 只为日志/抓包可读，App 的 cancel 分支忽略载荷。
             var payload: [String: Any] = ["status": "interrupted"]
             payload["message"] = interrupted ? "interrupted" : "partial"
+            if !output.isEmpty { payload["output"] = output }
             if let usage { payload["usage"] = usage }
             return emit("cancel", payload, id: id)
         }
@@ -242,6 +243,7 @@ extension GatewayEventMap {
         let completedFlag = body["completed"] as? Bool
         if completedFlag == false {
             var payload: [String: Any] = ["status": "work_limit"]
+            if !output.isEmpty { payload["output"] = output }
             if let usage { payload["usage"] = usage }
             return emit("stream_end", payload, id: id)
         }
@@ -274,7 +276,7 @@ extension GatewayEventMap {
         // stream_end 只标记收尾、保留现有消息：流式累积的正文原样留在
         // buffer 里，紧接着的 history 拉取会用真实行替换。usage 照样带出去，
         // ChatTranscript 的 stream_end 分支会读。
-        var payload: [String: Any] = ["status": "completed"]
+        var payload: [String: Any] = ["status": "completed", "output": output]
         if let usage { payload["usage"] = usage }
         return emit("stream_end", payload, id: id)
     }

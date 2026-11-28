@@ -148,6 +148,10 @@ extension NativeChatModel {
                     //            当成 D 处理就会在真有一轮在跑时放行重发。
                     if case .settled = gate.run {
                         gate.historyFresh = false
+                    } else if activeTurnRecovery == nil, pendingSend == nil,
+                              !readOnly, !recoveryRecordsUnreadable,
+                              api.settledTerminalRunID(sessionID: sessionID) != nil {
+                        gate.historyFresh = false
                     } else {
                         gate.run = .unknown(runID: activeTurnRecovery?.runID)
                     }
@@ -169,6 +173,10 @@ extension NativeChatModel {
                     self.error = error.localizedDescription
                     // 同 transient 分支：没有已结算证据时这是 A，不是 D。
                     if case .settled = gate.run {
+                        gate.historyFresh = false
+                    } else if activeTurnRecovery == nil, pendingSend == nil,
+                              !readOnly, !recoveryRecordsUnreadable,
+                              api.settledTerminalRunID(sessionID: sessionID) != nil {
                         gate.historyFresh = false
                     } else {
                         gate.run = .unknown(runID: activeTurnRecovery?.runID)
@@ -426,9 +434,12 @@ extension NativeChatModel {
     /// required. Legacy backends keep their existing reconciliation path.
     @discardableResult
     func finalizeArchivedRun(runID: String, outcome: RunTerminalStatus,
-                             history: ChatSnapshot? = nil) -> Bool {
+                             history: ChatSnapshot? = nil,
+                             output: String? = nil,
+                             verifiedStop: Bool = false,
+                             restoreAutomaticQueue: Bool = false) -> Bool {
         guard api.carriesRunSubmissionIdentity, draftStore != nil,
-              !runtimeRetired, !suspended, !submitting, !stopping,
+              !runtimeRetired, !suspended, !submitting, stopping == verifiedStop,
               !authenticationRequired, !sendingWhileRunning, !recoveryRecordsUnreadable,
               let receipt = activeTurnRecovery, receipt.runID == runID,
               receipt.terminalStatus == outcome,
@@ -442,13 +453,24 @@ extension NativeChatModel {
             guard pending.id == receipt.pendingSendID,
                   pending.submissionKey == receipt.submissionKey else { return false }
         }
-        guard archiveTerminalRun(receipt) else {
+        guard archiveTerminalRun(receipt, output: output) else {
             gate.store = .degraded(reason: "run archive not saved")
             syncUncertain()
             pauseQueueForRecovery()
             return false
         }
         guard clearAcceptedTurnRecovery() else { return false }
+        if verifiedStop {
+            stopStatusPollTask?.cancel()
+            stopStatusPollTask = nil
+            stopStatusPollTicket = nil
+            stopAcknowledged = false
+            stopRejectedStatusCode = nil
+            revision &+= 1
+            streamTask?.cancel()
+            streamTask = nil
+            if outcome == .cancelled || outcome == .interrupted { buffer.appendStopNotice() }
+        }
         // The archive now owns local rows and tool evidence. Keep the base
         // accumulator canonical so the next Run cannot adopt old stream IDs.
         if let archived = archivedRunReplies.first(where: { $0.receipt.runID == runID }) {
@@ -477,12 +499,14 @@ extension NativeChatModel {
         syncUncertain()
         reconciling = false
         transition(to: .idle)
-        // This safety pause is not user intent. Never auto-dispatch an
-        // unresolved queue from an incomplete local history handoff.
-        pauseQueueForRecovery()
+        // A normal, verified SSE completion preserves both pause flags.
+        // Recovery/STOP cannot implicitly resume an existing queue.
+        if !restoreAutomaticQueue || outcome != .completed || uncertain {
+            pauseQueueForRecovery()
+        }
         historyLoadFailurePending = false
+        if outcome == .completed { error = nil }
         notice = outcome == .completed ? nil : outcome.notice
-        if outcome == .completed { completedReplies &+= 1 }
         flush()
         scheduleArchiveBackfill()
         return !uncertain
@@ -515,8 +539,10 @@ extension NativeChatModel {
                 allowAdditionalUsers: allowAdditionalUsers)
         // A status output is valuable content, not a reason to replace the
         // visible reply with an unmatched history window. Archive it instead.
-        if !historyProven && finalizeArchivedRun(runID: runID, outcome: outcome, history: snap) {
-            return true
+        if api.carriesRunSubmissionIdentity, draftStore != nil,
+           receipt?.terminalStatus == outcome {
+            return finalizeArchivedRun(runID: runID, outcome: outcome, history: snap,
+                restoreAutomaticQueue: restoreAutomaticQueue)
         }
         guard historyProven ||
               (!api.carriesRunSubmissionIdentity &&
@@ -1291,6 +1317,7 @@ extension NativeChatModel {
                         return
                     }
                     self.streamID = nil
+                    if self.finalizeArchivedRun(runID: receipt.runID, outcome: outcome) { return }
                     do {
                         let finalHistory = try await self.recoveryHistory(sessionID: self.sessionID, before: nil)
                         guard generation == self.revision, !Task.isCancelled, !self.suspended,
@@ -1479,6 +1506,7 @@ extension NativeChatModel {
             var retries = 0
             var resubscribed = 0
             var terminalOutcome: RunTerminalStatus?
+            var terminalOutput: String?
             var terminalEvidenceSaved = false
             while generation == revision && !Task.isCancelled {
                 do {
@@ -1594,6 +1622,16 @@ extension NativeChatModel {
                                 terminalEvidenceSaved = self.rememberTerminalStatus(runID: active,
                                     outcome: outcome, explicitlyEmptyReply: RunTerminalEvidence.explicitlyEmptyReply(frame))
                                 if terminalEvidenceSaved {
+                                    if let body = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any] {
+                                        terminalOutput = body["output"] as? String
+                                    }
+                                    // Persist the terminal-only reply before the stream
+                                    // is detached. GET may already have expired.
+                                    if self.api.carriesRunSubmissionIdentity,
+                                       self.draftStore != nil, let receipt = self.activeTurnRecovery,
+                                       !self.archiveTerminalRun(receipt, output: terminalOutput) {
+                                        self.gate.store = .degraded(reason: "run archive not saved")
+                                    }
                                     // A：SSE 终态是 Run 的权威结局。
                                     self.gate.run = .settled(runID: active, outcome: outcome)
                                     self.syncUncertain()
@@ -1652,6 +1690,26 @@ extension NativeChatModel {
                         return
                     }
                     let terminalFailure = buffer.failure
+                    // Native Gateway: the protected archive is the handoff,
+                    // not a final history GET. Preserve normal queue intent.
+                    if api.carriesRunSubmissionIdentity, draftStore != nil,
+                       activeTurnRecovery?.runID == active {
+                        if finalizeArchivedRun(runID: active, outcome: outcome,
+                            output: terminalOutput, restoreAutomaticQueue: true) {
+                            error = terminalFailure
+                            if outcome == .completed {
+                                completedReplies &+= 1
+                                pendingSlashCommand = nil
+                                await flushQueuedIfNeeded(completedStreamID: active)
+                            }
+                        } else {
+                            reconciling = false
+                            transition(to: .idle)
+                            pauseQueueForRecovery()
+                            scheduleAutomaticReconciliation()
+                        }
+                        return
+                    }
                     // 只有「干净收尾」才允许放行排队的那条：中断、核对失败、
                     // 结果不确定都必须把队列留着，让用户看见它还没发出去。
                     var settled = false
@@ -1950,6 +2008,7 @@ extension NativeChatModel {
                 observeTurnEvent(.statusTerminal(outcome,
                     output: api.runTerminalOutput(sessionID: sessionID, runID: active)),
                     "reaped terminal")
+                if finalizeArchivedRun(runID: active, outcome: outcome) { return }
                 let snap = try await recoveryHistory(sessionID: sessionID, before: nil)
                 guard accepts(runContext(for: active, generation: generation)), !Task.isCancelled else { return }
                 if finalizeArchivedRun(runID: active, outcome: outcome, history: snap) { return }

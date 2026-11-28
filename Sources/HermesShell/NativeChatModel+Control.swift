@@ -36,6 +36,7 @@ extension NativeChatModel {
                 // 必须先于随后那次 refresh 的派生物（正文补齐）喂进影子状态机，
                 // 否则 backfillCompleted 会在没有终态时到达而被丢掉。
                 observeTurnEvent(.resolvedByUser(outcome: outcome), "unknown-resolution")
+                if finalizeArchivedRun(runID: offer.runID, outcome: outcome) { return true }
                 // Release this single-flight owner before normal refresh;
                 // there is no suspension between the release and call.
                 reconciling = false
@@ -473,8 +474,13 @@ extension NativeChatModel {
                     pauseQueueForRecovery()
                     return
                 }
+                if finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
+                    return
+                }
                 let finalHistory = try await recoveryHistory(sessionID: sessionID, before: nil)
                 guard accepts(context), stopping, !Task.isCancelled else { return }
+                if finalizeArchivedRun(runID: active, outcome: outcome,
+                    history: finalHistory, verifiedStop: true) { return }
                 guard finalHistory.sessionID == sessionID, !finalHistory.readOnly else {
                     // 终态已落盘，缺的只是「最后一屏正文」。这是历史新鲜度（D），
                     // 刻意不进发送判定。

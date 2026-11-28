@@ -739,6 +739,7 @@ extension NativeChatModel {
         // POST 在途 + 本轮已开始：`.submitting` 同时表达这两件事，
         // 这正是「18 个布尔能组合出非法状态」的典型例子。
         transition(to: .submitting)
+        if case .settled = gate.run { gate.run = .none; syncUncertain() }
         lastFinalizedRecord = nil
         if let cleared = draftStore?.saveRunOutcome(nil) {
             if cleared.succeeded { recordSuccessfulLocalWrite(record: .runOutcome) }

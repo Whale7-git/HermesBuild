@@ -23,6 +23,8 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     var failOlderPageOnce = false
     var active: String?
     var statusUnknown = false
+    var terminalReplyOutput: String?
+    func runTerminalOutput(sessionID: String, runID: String) -> String? { terminalReplyOutput }
     var unavailableRunID: String?
     var allowUserRelease = false
     var userReleaseCalls = 0
@@ -677,11 +679,13 @@ extension ModelTests {
             let service = PendingRecoveryService()
             service.carriesRunSubmissionIdentity = true
             service.failStart = false
+            service.terminalReplyOutput = "terminal output before history"
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await model.load()
             try await eventually { model.activeTurnRecovery == nil && model.canSend }
             precondition(store.loadRunArchives().value.map(\.runID) == ["old-terminal"])
             precondition(model.transcript.messages.contains { $0.content == "first prompt" })
+            precondition(model.transcript.messages.contains { $0.content == "terminal output before history" })
             model.draft = "next message"
             let sentNext = await model.send()
             precondition(sentNext)
@@ -691,6 +695,8 @@ extension ModelTests {
             let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             precondition(restored.transcript.messages.contains { $0.content == "first prompt" },
                          "old archived user remains visible across cold start")
+            precondition(restored.transcript.messages.contains { $0.content == "terminal output before history" },
+                         "terminal-only output survives a later submission and cold start")
             restored.disconnect()
         }
 
