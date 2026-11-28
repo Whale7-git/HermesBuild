@@ -1105,12 +1105,7 @@ final class NativeChatModel: ObservableObject {
             // Receipt deletion is a separate durable boundary. If a crash
             // happened before it, this archive still owns the handoff.
             guard activeTurnRecovery?.runID != record.receipt.runID,
-                  !candidates.contains(where: {
-                $0.receipt.runID != record.receipt.runID &&
-                    $0.receipt.historyEnd == record.receipt.historyEnd &&
-                    $0.receipt.text == record.receipt.text &&
-                    $0.receipt.attachmentPaths == record.receipt.attachmentPaths
-            }), record.isRepresented(in: snapshot) else { continue }
+                  record.isRepresented(in: snapshot, competing: candidates) else { continue }
             let result = store.removeRunArchive(runID: record.receipt.runID)
             if result.succeeded {
                 archivedRunReplies.removeAll { $0.receipt.runID == record.receipt.runID }
@@ -2007,17 +2002,65 @@ struct RunReplyArchive: Codable, Sendable {
             createdAt: createdAt, messages: messages, tools: tools)
     }
 
-    /// Exact boundary plus ordered content and stable tool identities. A
-    /// partial tail or another matching user cannot retire this archive.
-    func isRepresented(in snapshot: ChatSnapshot) -> Bool {
-        guard snapshot.sessionID == sessionID, let boundary = receipt.historyEnd,
+    /// Associate a canonical turn using its original raw boundary, or a
+    /// unique exact tool-call identity when earlier replies delayed the
+    /// boundary. A text match, a timestamp, or an ordinal alone is not proof.
+    private func canonicalUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool]) -> ChatMessage? {
+        let users = rows.filter {
+            $0.role == "user" && $0.sourceIndex != nil &&
+                $0.displayKind != "internal_notification" &&
+                !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                Set($0.attachmentPaths) == receipt.attachmentPaths
+        }
+        if let boundary = receipt.historyEnd {
+            let matches = users.filter { $0.sourceIndex == boundary }
+            return matches.count == 1 ? matches[0] : nil
+        }
+        // Tool identity is useful only if a genuine completed call uniquely
+        // identifies the same turn. Synthesized positional IDs and ambiguous
+        // tool anchors cannot prove association.
+        let stableTools = tools.filter {
+            $0.done && !$0.id.isEmpty && !$0.id.contains(":message:") &&
+                !$0.id.contains(":call:") && !$0.id.contains(":tool-result")
+        }
+        guard !stableTools.isEmpty else { return nil }
+        let candidates = users.filter { user in
+            guard let index = rows.firstIndex(where: { $0.id == user.id }) else { return false }
+            let turn = [user] + Array(rows.dropFirst(index + 1).prefix { $0.role != "user" })
+            let ids = Set(turn.map(\.id))
+            return stableTools.allSatisfy { saved in
+                let matches = canonicalTools.filter { $0.id == saved.id }
+                guard matches.count == 1, let match = matches.first,
+                      let anchor = match.afterMessageID, ids.contains(anchor) else { return false }
+                return match.done && match.name == saved.name && match.args == saved.args &&
+                    match.result == saved.result && match.isError == saved.isError &&
+                    match.uncachedResultBytes == nil && match.uncachedArgsBytes == nil
+            }
+        }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    private func unambiguousUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool],
+                                 competing: [Self]) -> ChatMessage? {
+        guard let user = canonicalUser(in: rows, tools: canonicalTools) else { return nil }
+        // No two independent archives may claim the same canonical user.
+        // Include even a boundary-only competitor in the ownership check.
+        guard !competing.contains(where: { other in
+            other.receipt.runID != receipt.runID &&
+                other.canonicalUser(in: rows, tools: canonicalTools)?.id == user.id
+        }) else { return nil }
+        return user
+    }
+
+    /// Complete ordered content and stable tool identities within a proven
+    /// turn. A partial tail or another matching user cannot retire an archive.
+    func isRepresented(in snapshot: ChatSnapshot, competing: [Self] = []) -> Bool {
+        guard snapshot.sessionID == sessionID, !snapshot.readOnly,
+              let canonicalUser = unambiguousUser(in: snapshot.messages,
+                  tools: snapshot.tools, competing: competing),
+              let boundary = canonicalUser.sourceIndex,
               snapshot.olderOffset <= boundary, snapshot.rawMessageEndIndex > boundary,
-              let index = snapshot.messages.firstIndex(where: {
-                  $0.sourceIndex == boundary && $0.role == "user" &&
-                  !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
-                  Set($0.attachmentPaths) == receipt.attachmentPaths
-              }) else { return false }
-        let canonicalUser = snapshot.messages[index]
+              let index = snapshot.messages.firstIndex(where: { $0.id == canonicalUser.id }) else { return false }
         let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
         // A steer or other additional local user cannot be associated by
         // matching its text alone. Retain that protected evidence.
@@ -2059,14 +2102,13 @@ struct RunReplyArchive: Codable, Sendable {
         for archive in archives {
             let receipt = archive.receipt
             let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
-            let competing = archives.contains {
-                $0.receipt.runID != receipt.runID && $0.receipt.historyEnd == receipt.historyEnd &&
-                    $0.receipt.text == receipt.text && $0.receipt.attachmentPaths == receipt.attachmentPaths
-            }
-            let user: ChatMessage? = competing ? nil : canonical.first {
+            let user = archive.unambiguousUser(in: canonical, tools: source.tools, competing: archives)
+            // An unproven duplicate is a local copy, not a second confirmed
+            // history turn. Keep it readable and visibly distinguish it.
+            let ambiguous = user == nil && canonical.contains {
                 $0.role == "user" && $0.sourceIndex != nil &&
-                    $0.sourceIndex == receipt.historyEnd && !receipt.knownIDs.contains($0.id) &&
-                    $0.content == receipt.text && Set($0.attachmentPaths) == receipt.attachmentPaths
+                    !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                    Set($0.attachmentPaths) == receipt.attachmentPaths
             }
             var aliases: [String: String] = [:]
             var insertion = rows.firstIndex { row in
@@ -2097,7 +2139,10 @@ struct RunReplyArchive: Codable, Sendable {
                 remaining = remaining.dropFirst(remaining.distance(from: remaining.startIndex, to: index) + 1)
             }
             aliases.merge(replyAliases) { first, _ in first }
-            for row in archive.messages {
+            for var row in archive.messages {
+                if ambiguous && row.displayKind == nil {
+                    row.displayKind = "local_unlinked_archive"
+                }
                 if let index = rows.firstIndex(where: { $0.id == row.id }) {
                     if row.content.hasPrefix(rows[index].content) { rows[index] = row }
                     insertion = max(insertion, index + 1)

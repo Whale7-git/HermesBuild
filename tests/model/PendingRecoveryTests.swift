@@ -876,6 +876,46 @@ extension ModelTests {
             precondition(service.startCalls == 0)
         }
 
+        // Boundary-free archives from consecutive Runs are associated only
+        // by a unique exact tool-call identity, never by repeated prompt text.
+        do {
+            let service = PendingRecoveryService()
+            service.rows = [
+                ["id": "u1", "role": "user", "content": "same"],
+                ["id": "a1", "role": "assistant", "content": "answer",
+                 "tool_calls": [["id": "call-first", "name": "lookup", "args": "{}"]]],
+                ["role": "tool", "tool_call_id": "call-first", "name": "lookup", "content": "result"],
+                ["id": "u2", "role": "user", "content": "same"],
+                ["id": "a2", "role": "assistant", "content": "answer",
+                 "tool_calls": [["id": "call-second", "name": "lookup", "args": "{}"]]],
+                ["role": "tool", "tool_call_id": "call-second", "name": "lookup", "content": "result"]
+            ]
+            let snap = try await service.history(sessionID: "test", before: nil)
+            let receipt = ActiveTurnRecovery(runID: "second", historyEnd: nil,
+                knownIDs: [], text: "same", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "local-second")
+            let tool = snap.tools.first { $0.id == "call-second" }!
+            let archive = RunReplyArchive(version: 1, scope: "fixture", sessionID: "test",
+                receipt: receipt, outcome: .completed, createdAt: 1,
+                messages: [ChatMessage(id: "local-second", role: "user", content: "same"),
+                           ChatMessage(id: "local-answer", role: "assistant", content: "answer")],
+                tools: [ChatTool(id: tool.id, name: tool.name, args: tool.args, result: tool.result,
+                    done: tool.done, isError: tool.isError, afterMessageID: "local-answer")])
+            precondition(archive.isRepresented(in: snap), "unique tool ID proves the exact turn despite a missing boundary")
+            let ambiguous = RunReplyArchive(version: 1, scope: "fixture", sessionID: "test",
+                receipt: receipt, outcome: .completed, createdAt: 1,
+                messages: archive.messages, tools: [])
+            precondition(!ambiguous.isRepresented(in: snap), "same text is not sufficient evidence")
+            let competingReceipt = ActiveTurnRecovery(runID: "competing", historyEnd: 3,
+                knownIDs: [], text: "same", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "other-local")
+            let competitor = RunReplyArchive.capture(scope: "fixture", sessionID: "test",
+                receipt: competingReceipt, outcome: .completed, projections: [], output: "answer")
+            precondition(!archive.isRepresented(in: snap, competing: [archive, competitor]),
+                         "two archives cannot claim one canonical user")
+            precondition(service.startCalls == 0)
+        }
+
         // A lost status record is not authority to send, but must not hide
         // the canonical transcript when opening an otherwise empty model.
         do {
