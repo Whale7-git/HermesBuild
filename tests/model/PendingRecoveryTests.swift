@@ -747,7 +747,7 @@ extension ModelTests {
                 model.draft = "same prompt"
                 let sent = await model.send()
                 precondition(sent)
-                try await eventually { model.activeTurnRecovery == nil && model.canSend && model.completedReplies == number }
+                try await eventually { model.activeTurnRecovery == nil && model.canSend && model.completedReplies == UInt(number) }
                 precondition(service.startCalls == number)
                 precondition(store.loadRunArchives().value.count == number)
                 precondition(model.transcript.messages.filter { $0.role == "assistant" && $0.content == "answer for run-\(number)" }.count == 1)
