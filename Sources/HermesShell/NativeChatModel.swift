@@ -225,9 +225,22 @@ final class NativeChatModel: ObservableObject {
         }
     }
 
-    /// 把 `gate` 的判定投影到兼容属性。过渡期每个改动 `gate` 的地方都要调一次。
+    /// 把 `gate` 与 `turn` 的判定投影到兼容属性。
     func syncUncertain() {
-        let next = gate.blocksNewTurn
+        // 兜底：`gate` 已经干净时，`turn` 不可能还有理由锁着。
+        //
+        // 这是接管期的安全网。`turn` 的事件来自若干关键路径，漏掉一个清理点
+        // 就可能停在 `.running` 永不结束——那会比现在的毛病更糟。让
+        // 「gate 干净 ⇒ turn 归零」成立，就保证 turn 的锁绝不比 gate 活得久，
+        // 最坏只是判定偏保守，不会永久卡住。
+        if case .none = gate.run, case .none = gate.pending, gate.store == .ok {
+            if case .running(let running) = turn, running.terminal == nil {
+                turn = .idle
+            }
+        }
+        // 并集，不取交集：任一边认为不能发就不能发。
+        // 接管期只会多锁、不会误放行——这是敢在真机上跑它的前提。
+        let next = gate.blocksNewTurn || !turn.allowsNewMessage
         if uncertain != next { uncertain = next }
     }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
