@@ -825,9 +825,16 @@ extension NativeChatModel {
         recordRuntimeLog(.info, "send",
             "post start chars=\(text.count) attachments=\(attachments.count) origin=\(origin == .systemPlaceholder ? "placeholder" : "input")")
         do {
+            // 事实：POST 即将离开设备。key 为空表示这个后端不携带幂等身份
+            // （`submissionKey` 为 nil），此类发送本来就没有可重放的身份。
+            observeTurnEvent(.submitStarted(key: submissionKey ?? "", text: text,
+                                            attachments: attachments, at: Date()))
             let active = try await api.startNativeTurn(sessionID:sessionID, text:text,
                 attachments:attachments,
                 reasoningEffort:effort, submissionKey:submissionKey)
+            // 事实：服务端已受理并给出权威 run id。200 与 202 replay 在这里
+            // 汇合，`Idempotency-Replayed` 不改变「已受理」这个事实。
+            observeTurnEvent(.submitAccepted(runID: active), "post-accepted")
             // A non-cooperative HTTP completion can arrive after a different
             // session/authentication phase has taken ownership. Never publish
             // its bubble, draft, stream ID or terminal phase into that newer UI.
@@ -894,6 +901,13 @@ extension NativeChatModel {
                 }
                 return SubmitResult(accepted: false, completed: true)
             }
+            // 事实：这次 POST 在传输层失败，服务端是否受理无人知道。只观察。
+            // 用 `isRetryableSubmitFailure` 划界，是因为它判的正是「这个错误无法
+            // 证明服务端明确拒绝」：4xx 是明确拒绝（本文件下方刻意不为之分流），
+            // 把它记成「结果未知」就是伪造事实。
+            if Self.isRetryableSubmitFailure(error) {
+                observeTurnEvent(.submitTransportFailure(at: Date()))
+            }
             self.error = error.localizedDescription
             recordRuntimeLog(.error, "send", "post fail err=\(error.localizedDescription)")
             // 官方幂等保证：同一个 `Idempotency-Key` 的重试是安全的。服务端在
@@ -910,6 +924,8 @@ extension NativeChatModel {
                let replayed = try? await api.startNativeTurn(
                    sessionID: sessionID, text: text, attachments: attachments,
                    reasoningEffort: effort, submissionKey: key) {
+                // 事实：同一个 key 的重放被受理，服务端返回原来的 run id（202 replay）。
+                observeTurnEvent(.submitAccepted(runID: replayed), "post-replay")
                 recordRuntimeLog(.info, "send", "post fail recovered by idempotent replay")
                 self.error = nil
                 setDelivery(.accepted, for: pendingID)

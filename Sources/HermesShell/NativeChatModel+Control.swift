@@ -32,6 +32,10 @@ extension NativeChatModel {
             guard !runtimeRetired, !suspended, !Task.isCancelled, revision == generation else { return false }
             if case .terminal(let outcome) = result {
                 guard rememberTerminalStatus(runID: offer.runID, outcome: outcome) else { return false }
+                // 用户确认的结算：服务端给出终态，本地 receipt 也已记下。这是既成事实，
+                // 必须先于随后那次 refresh 的派生物（正文补齐）喂进影子状态机，
+                // 否则 backfillCompleted 会在没有终态时到达而被丢掉。
+                observeTurnEvent(.resolvedByUser(outcome: outcome), "unknown-resolution")
                 // Release this single-flight owner before normal refresh;
                 // there is no suspension between the release and call.
                 reconciling = false
@@ -427,6 +431,9 @@ extension NativeChatModel {
                 } else {
                     notice = "停止请求结果未知，回复仍在进行。"
                 }
+                // STOP 没拿到终态，但服务端明确回答「还在跑」——这是事实，
+                // 不是猜测。喂给影子状态机（只观测，effects 不执行）。
+                observeTurnEvent(.statusAlive, "stop-probe")
             case .unknown:
                 stopStatusProbeFailures = min(stopStatusProbeFailures + 1, 64)
                 if stopAcknowledged {
@@ -453,6 +460,10 @@ extension NativeChatModel {
                 scheduleAutomaticReconciliation()
             case .terminal(let outcome):
                 stopStatusProbeFailures = 0
+                // STOP 的探测拿到了权威终态。这是 Run 的事实，先于「这份终态
+                // 能否写进本地 receipt」成立；`output` 为 nil，因为这次 GET 只回
+                // 状态，正文在随后的历史 GET 里。
+                observeTurnEvent(.statusTerminal(outcome, output: nil), "stop-probe")
                 guard rememberTerminalStatus(runID: active, outcome: outcome) else {
                     // 终态已经由 probe 证明（Run 事实），失败的只是「把这份终态
                     // 写进本地 receipt」：编码/写盘失败，或与已存终态冲突。
@@ -626,6 +637,9 @@ extension NativeChatModel {
         pendingAbsent = false
         self.error = error.localizedDescription
         notice = "登录状态已失效，请重新登录后读取历史。"
+        // 登录失效已经把这段话的流、receipt、pending 与正文全部作废（见上），
+        // 旧身份不再对应任何 Turn。对状态机而言这就是一次 reset。
+        observeTurnEvent(.reset, "auth-failure")
         flush()
         if !authenticationReported {
             authenticationReported = true

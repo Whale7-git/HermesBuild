@@ -471,6 +471,9 @@ extension NativeChatModel {
             pauseQueueForRecovery()
             return false
         }
+        // 事实：终态回复的正文已经由权威历史落进投影（`applySnapshot` 成功），
+        // 受理凭据也已清算。这一轮在内容上补齐了。
+        observeTurnEvent(.backfillCompleted, "finalized history")
         // 收尾成功：Run 由服务端终态结算；剩余阻塞只来自这笔本地 POST
         // 和本地记录的可读性，历史新鲜度不在其中。
         gate.run = .settled(runID: runID, outcome: outcome)
@@ -1146,6 +1149,8 @@ extension NativeChatModel {
                       self.activeTurnRecovery == receipt else { return }
                 switch result {
                 case .alive:
+                    // 事实：这次 probe 拿到了「还在跑」的权威回答。
+                    self.observeTurnEvent(.statusAlive, "probe alive")
                     if self.reapedTransportRunID == receipt.runID {
                         self.lockDownRunStatus("任务仍在执行，结果将自动同步。",
                             because: .run(.active(runID: receipt.runID)))
@@ -1184,6 +1189,13 @@ extension NativeChatModel {
                     // A：probe 拿到终态，Run 已结算（历史是否跟上另算）。
                     self.gate.run = .settled(runID: receipt.runID, outcome: outcome)
                     self.syncUncertain()
+                    // 事实：这次 probe 给出了服务端终态（刚发的 status GET，或此前
+                    // 已记下的同一 Run 终态）；正文取服务端保存的最终回复，
+                    // 历史是否已落盘是另一件事，由随后的 finalized 决定。
+                    self.observeTurnEvent(.statusTerminal(outcome,
+                        output: self.api.runTerminalOutput(sessionID: self.sessionID,
+                                                          runID: receipt.runID)),
+                        "probe terminal")
                     // A confirmed terminal status still requires a final read-only
                     // history GET; do not replay the original accepted POST.
                     self.pauseQueueForRecovery()
@@ -1347,6 +1359,10 @@ extension NativeChatModel {
                             self.trimLoadedMessages()
                         }
                         self.lastEventID = self.buffer.lastEventID
+                        // 事实：这一帧已经解析，并且带着服务端给的游标（可续传位置）。
+                        if let eventID = frame.id, !eventID.isEmpty {
+                            self.observeTurnEvent(.streamEvent(id: eventID), "sse frame")
+                        }
                         if frame.event == "replay_truncated" {
                             // The gateway's replay window expired while the
                             // accepted Run may still be live (possibly waiting
@@ -1454,6 +1470,8 @@ extension NativeChatModel {
                     guard generation == revision, !Task.isCancelled else { return }
                     if handleAuthenticationFailure(error) { return }
                     if HistoryLoadFailure.isRunTransportGone(error) {
+                        // 事实：订阅已被服务端回收（404/410），SSE 这条通道没了。
+                        observeTurnEvent(.streamUnavailable, "sse transport gone")
                         await settleReapedRunTransport(active: active, generation: generation)
                         return
                     }
@@ -1594,6 +1612,10 @@ extension NativeChatModel {
                 }
                 // EOF and transport errors both recover via GET only. The
                 // budget is per attachment, not reset by a successful token.
+                //
+                // 事实：SSE 已经推不出东西了（EOF / 传输错误 / 空转），
+                // 这一轮只能靠 GET 核对。事件只说这个事实，怎么重试由旧逻辑照旧决定。
+                observeTurnEvent(.streamUnavailable, "sse eof")
                 var recovered = false
                 while retries < 3 && !recovered {
                     retries += 1
@@ -1752,6 +1774,8 @@ extension NativeChatModel {
             case .alive:
                 // status 说还在跑，但实时连接已经没了：再也收不到帧。
                 // 不重试订阅，也不假装结束，把决定权交给用户。
+                // 事实：probe 明确报「还在跑」。
+                observeTurnEvent(.statusAlive, "reaped alive")
                 lockDownRunStatus("任务仍在执行，结果将自动同步。",
                                   because: .run(.active(runID: active)))
             case .terminal(let outcome):
@@ -1764,6 +1788,11 @@ extension NativeChatModel {
                 // A：status 已给终态，Run 结算完成；随后的 final GET 只影响历史新鲜度。
                 gate.run = .settled(runID: active, outcome: outcome)
                 syncUncertain()
+                // 事实：GET /v1/runs/{id} 报了终态（正文用服务端记下的最终回复，
+                // 与历史是否已落盘无关）。
+                observeTurnEvent(.statusTerminal(outcome,
+                    output: api.runTerminalOutput(sessionID: sessionID, runID: active)),
+                    "reaped terminal")
                 let snap = try await recoveryHistory(sessionID: sessionID, before: nil)
                 guard accepts(runContext(for: active, generation: generation)), !Task.isCancelled else { return }
                 guard !stopping, snap.sessionID == sessionID, !snap.readOnly,
