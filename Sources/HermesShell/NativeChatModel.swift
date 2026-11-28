@@ -132,87 +132,10 @@ final class NativeChatModel: ObservableObject {
     @Published var runRecoveryNoticeShown = false
     /// 后端声明这段历史只读（联网核对完成前也一律只读）。与相位正交。
     @Published var readOnly = true
-    /// POST 结果待核对。与相位正交：可以一边跑新一轮一边留着上一笔待核对。
-    ///
-    /// S1 过渡期仍然是可写属性，但它最终的语义是 `gate.blocksNewTurn` 的只读派生。
-    /// 各赋值点正在逐处改成「先更新 `gate` 的具体字段，再调用 `syncUncertain()`」，
-    /// 这样 UI 不必同时改，而判定依据已经从「谁最后写谁赢」变成四个具名事实。
-    @Published var uncertain = false
-
-    /// 发送判定的唯一来源（S1）。四项事实，互不覆盖。
-    ///
-    /// D 类（历史新鲜度）刻意不参与 `blocksNewTurn`——长回合结束后历史没追上
-    /// 不该让人发不出下一条消息，这是本次重构要解决的核心症状。
+    /// Admission is derived from a single set of execution and transaction
+    /// facts. Publishing the gate invalidates views without a mirrored flag.
     @Published var gate = SendGate()
-
-    /// 新状态机的影子副本（P2c）。**只观测，不参与任何判定。**
-    ///
-    /// 各路径在事实发生时把它喂进来，`TurnReducer` 算出下一态。这一步不改行为：
-    /// 旧的 `uncertain` / `ChatFacts` 照旧决定能不能发。目的是在真机上收集
-    /// 「新旧判定不一致」的时刻——那种时刻要么是我漏了路径，要么是旧逻辑错了，
-    /// 两种都必须先看见再动手。
-    private(set) var turn: Turn = .idle
-
-    /// 影子分歧计数，供诊断页与运行时日志读取。
-    private(set) var turnShadowMismatchCount = 0
-
-    /// 把一个**已经发生的事实**喂给新状态机。
-    ///
-    /// 不执行返回的 effects（P3 才接管），只记录分歧。事件必须是既成事实，
-    /// 不能是意图——否则影子对比就失去意义。
-    func observeTurnEvent(_ event: TurnEvent, _ note: @autoclosure () -> String = "") {
-        let before = turn
-        let transition = TurnReducer.reduce(before, event)
-        turn = transition.turn
-
-        // 影子对比：新状态机认为「这一轮结束了」时，旧判定是否也放行了？
-        // 只在不一致时记一行，且只含状态名，不含正文与会话标识。
-        let nextAllows = turn.allowsNewMessage
-        let legacyAllows = canSend
-        if nextAllows != legacyAllows {
-            turnShadowMismatchCount += 1
-            recordRuntimeLog(.warning, "turn-shadow",
-                "mismatch new=\(nextAllows) old=\(legacyAllows) "
-                + "from=\(Self.turnLabel(before)) to=\(Self.turnLabel(turn)) "
-                + "event=\(Self.eventLabel(event)) \(note())")
-        }
-    }
-
-    /// 日志里只写状态名，不写 runID / 正文（避免跨会话串味）。
-    static func turnLabel(_ turn: Turn) -> String {
-        switch turn {
-        case .idle: return "idle"
-        case .sending: return "sending"
-        case .running(let running):
-            if running.terminal != nil { return "running(terminal)" }
-            if running.unresolvedByOwnerRestart { return "running(unknown)" }
-            return "running(live)"
-        }
-    }
-
-    static func eventLabel(_ event: TurnEvent) -> String {
-        switch event {
-        case .submitStarted: return "submitStarted"
-        case .submitAccepted: return "submitAccepted"
-        case .submitRejected: return "submitRejected"
-        case .submitTransportFailure: return "submitTransportFailure"
-        case .streamEvent: return "streamEvent"
-        case .streamUnavailable: return "streamUnavailable"
-        case .statusTerminal: return "statusTerminal"
-        case .statusAlive: return "statusAlive"
-        case .statusUnknownByOwnerRestart: return "statusUnknownByOwnerRestart"
-        case .resolvedByUser: return "resolvedByUser"
-        case .shutdownRequested: return "shutdownRequested"
-        case .backfillCompleted: return "backfillCompleted"
-        case .reset: return "reset"
-        }
-    }
-
-    /// 把 `gate` 的判定投影到兼容属性。过渡期每个改动 `gate` 的地方都要调一次。
-    func syncUncertain() {
-        let next = gate.blocksNewTurn
-        if uncertain != next { uncertain = next }
-    }
+    var uncertain: Bool { gate.blocksNewTurn }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
     /// 所以这是与相位正交的独立事实，不能塞进枚举。
     @Published var suspended = false
@@ -880,7 +803,6 @@ final class NativeChatModel: ObservableObject {
         } else {
             gate.historyFresh = false
         }
-        syncUncertain()
         pauseQueueForRecovery()
         if !recoveryRecordsUnreadable {
             notice = "已恢复本地记录，正在等待联网同步，不会自动重发。"
@@ -915,7 +837,6 @@ final class NativeChatModel: ObservableObject {
             origin: turn.origin, queuedTurnID: turn.id, submissionKey: key)
         _ = preparePendingSubmission(pending)
         gate.pending = .awaitingDecision
-        syncUncertain()
         pauseQueueForRecovery()
     }
 
@@ -927,7 +848,6 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .pendingSend)
         // 本地证据已被销毁，但 POST 可能已经到达服务端：仍按「结果未知」处理。
         gate.pending = .awaitingDecision
-        syncUncertain()
         notice = "已放弃损坏的本地记录，请同步消息后再发送。"
     }
 
@@ -976,7 +896,6 @@ final class NativeChatModel: ObservableObject {
         guard result.succeeded else {
             recordLocalWrite(result, record: .pendingSend)
             gate.store = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            syncUncertain()
             pauseQueueForRecovery()
             return false
         }
@@ -1169,7 +1088,6 @@ final class NativeChatModel: ObservableObject {
         guard settleAcceptedReceipt(receipt) else {
             // 退休失败：受理证据还在磁盘上，写不下/删不掉就是存储降级。
             gate.store = .degraded(reason: "receiptUnretired")
-            syncUncertain()
             pauseQueueForRecovery()
             return false
         }
@@ -1182,7 +1100,6 @@ final class NativeChatModel: ObservableObject {
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             gate.store = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            syncUncertain()
             return false
         }
         recordSuccessfulLocalWrite(record: .activeRun)
@@ -1290,7 +1207,6 @@ final class NativeChatModel: ObservableObject {
             gate.run = SendGate.RunState.none
             gate.pending = SendGate.PendingState.none
             gate.historyFresh = !recoveryRecordsUnreadable
-            syncUncertain()
             error = nil
             notice = "已按你的确认恢复原会话。原消息未重发，队列保持暂停。"
             return !uncertain
@@ -1299,7 +1215,6 @@ final class NativeChatModel: ObservableObject {
                 if !handleAuthenticationFailure(error) {
                     // 一次核对 GET 失败只说明历史没追上，不是发送锁。
                     gate.historyFresh = false
-                    syncUncertain()
                 }
             }
             return false
@@ -1380,7 +1295,6 @@ final class NativeChatModel: ObservableObject {
             gate.run = SendGate.RunState.none
             gate.pending = pendingSend != nil ? .awaitingDecision : SendGate.PendingState.none
             gate.historyFresh = !recoveryRecordsUnreadable
-            syncUncertain()
             error = nil
             if !uncertain {
                 automaticReconciliationTask?.cancel()
@@ -1395,7 +1309,6 @@ final class NativeChatModel: ObservableObject {
             if revision == generation && !runtimeRetired && !suspended {
                 if !handleAuthenticationFailure(error) {
                     gate.historyFresh = false
-                    syncUncertain()
                     notice = "同步未完成，原消息和恢复记录已保留。"
                 }
             }
@@ -1412,7 +1325,6 @@ final class NativeChatModel: ObservableObject {
         pauseQueueForRecovery()
         // 记录被销毁 = 再也无法证明那个 Run 是否还在服务端跑。
         gate.run = .unknown(runID: activeTurnRecovery?.runID)
-        syncUncertain()
         notice = "已放弃损坏的任务记录，请同步消息；不会自动重发或继续队列。"
     }
 
@@ -1543,7 +1455,6 @@ final class NativeChatModel: ObservableObject {
             if let pending = try? JSONDecoder().decode(PendingSend.self, from: data) {
                 pendingSend = pending
                 gate.pending = .awaitingDecision
-                syncUncertain()
                 if pending.hiddenFromTranscript != true {
                     buffer.messages = [ChatMessage(id: pending.id, role: "user", content: pending.text,
                         timestamp: pending.createdAt, sourceIndex: nil,
@@ -1554,7 +1465,6 @@ final class NativeChatModel: ObservableObject {
             } else {
                 // 坏字节里可能藏着一条未结算的 POST：保守按 B 处理。
                 gate.pending = .awaitingDecision
-                syncUncertain()
                 pendingRecoveryUnreadable = true
                 localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: .corruptFile, observedAt: Date())
             }
@@ -1562,7 +1472,6 @@ final class NativeChatModel: ObservableObject {
             pendingRecoveryUnreadable = true
             // 读失败同样可能藏着一条已发出的 POST（B/D 混合，按保守的 B 处理）。
             gate.pending = .awaitingDecision
-            syncUncertain()
             localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: failure, observedAt: Date())
         }
         let restoredActive = draftStore?.loadActiveRun()
@@ -1572,14 +1481,12 @@ final class NativeChatModel: ObservableObject {
                 activeTurnHistoryBoundary = receipt.historyEnd
                 if pendingSend == nil {
                     gate.run = .unknown(runID: receipt.runID)
-                    syncUncertain()
                     notice = "正在同步上次回复，不会重复发送消息。"
                 }
             } else {
                 activeRecoveryUnreadable = true
                 // 坏记录可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
                 gate.run = .unknown(runID: activeTurnRecovery?.runID)
-                syncUncertain()
                 localRecordIssues[.activeRun] = LocalDataIssue(
                     kind: .runRecovery, failure: .corruptFile, observedAt: Date())
             }
@@ -1587,7 +1494,6 @@ final class NativeChatModel: ObservableObject {
             activeRecoveryUnreadable = true
             // 读失败同样可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
             gate.run = .unknown(runID: activeTurnRecovery?.runID)
-            syncUncertain()
             localRecordIssues[.activeRun] = LocalDataIssue(
                 kind: .runRecovery, failure: failure, observedAt: Date())
         }
@@ -1607,7 +1513,6 @@ final class NativeChatModel: ObservableObject {
             queueRecoveryUnreadable = true
             // 队列文件坏 ≠ 有未结算的 POST：只记历史新鲜度，队列闸门由 queuePersistenceFailed 单独管。
             gate.historyFresh = false
-            syncUncertain()
             pauseQueueForRecovery()
             recordLocalWrite(.failed(loadedQueue?.result.failure ?? .corruptFile), kind: .queue)
         }

@@ -118,39 +118,6 @@ struct SendGate: Equatable, Sendable {
     }
 }
 
-// MARK: - 影子对比
-
-/// 拆分期间用新旧两套判定同时算，只记录分歧、不改变行为。
-///
-/// 这是整个重构的安全网：任何我没想到的状态组合，都会先以一条日志的形式出现，
-/// 而不是变成用户手里发不出去的消息。
-enum SendGateShadow {
-    struct Mismatch: Equatable, Sendable {
-        let legacy: Bool
-        let derived: Bool
-        let run: SendGate.RunState
-        let pending: SendGate.PendingState
-        let store: SendGate.StoreHealth
-        let historyFresh: Bool
-
-        /// 只含状态名，不含消息正文——可以安全写进运行时日志。
-        var diagnosticLine: String {
-            "gate-shadow legacy=\(legacy) derived=\(derived) "
-                + "run=\(run.label) pending=\(pending.label) "
-                + "store=\(store.label) historyFresh=\(historyFresh)"
-        }
-    }
-
-    /// 返回 nil 表示新旧一致。
-    static func mismatch(legacyBlocksSend: Bool, gate: SendGate) -> Mismatch? {
-        let derived = gate.blocksNewTurn
-        guard legacyBlocksSend != derived else { return nil }
-        return Mismatch(legacy: legacyBlocksSend, derived: derived,
-                        run: gate.run, pending: gate.pending,
-                        store: gate.store, historyFresh: gate.historyFresh)
-    }
-}
-
 // MARK: - 日志标签
 
 extension SendGate.RunState {
