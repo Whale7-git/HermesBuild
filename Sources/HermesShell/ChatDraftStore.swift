@@ -371,11 +371,11 @@ struct ChatDraftStore {
     }
 
     private static func decodeTuple(_ name: String) -> [String]? {
-        let name = name.hasSuffix(".runArchives") ? String(name.dropLast(".runArchives".count)) : name
-        let base = name.hasSuffix(".outcome") ? String(name.dropLast(8))
-            : (name.hasSuffix(".checkpoint") ? String(name.dropLast(11))
-            : (name.hasSuffix(".pending") ? String(name.dropLast(8))
-            : (name.hasSuffix(".activeRun") ? String(name.dropLast(10)) : name)))
+        let recordName = name.hasSuffix(".runArchives") ? String(name.dropLast(".runArchives".count)) : name
+        let base = recordName.hasSuffix(".outcome") ? String(recordName.dropLast(8))
+            : (recordName.hasSuffix(".checkpoint") ? String(recordName.dropLast(11))
+            : (recordName.hasSuffix(".pending") ? String(recordName.dropLast(8))
+            : (recordName.hasSuffix(".activeRun") ? String(recordName.dropLast(10)) : recordName)))
         let name = base.hasSuffix(queuedSuffix) ? String(base.dropLast(queuedSuffix.count)) : base
         let encoded: String
         if name.hasPrefix(prefix) { encoded = String(name.dropFirst(prefix.count)) }
