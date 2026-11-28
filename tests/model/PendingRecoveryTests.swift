@@ -787,6 +787,41 @@ extension ModelTests {
             restored.disconnect()
         }
 
+        // The real history coverage coordinator must reach a turn whose
+        // user and answer are separated by 145 tool rows. No status or POST
+        // authority is present in the joined content value.
+        do {
+            let service = PendingRecoveryService()
+            service.historyPageLimit = 60
+            service.rows = [["id": "user-1", "role": "user", "content": "long prompt"]]
+            service.rows += (0..<145).map {
+                ["id": "tool-row-\($0)", "role": "tool",
+                 "tool_call_id": "tool-\($0)", "content": "done"]
+            }
+            service.rows.append(["id": "reply-1", "role": "assistant", "content": "exact answer"])
+            let head = try await service.readHistoryPage(sessionID: "test", before: nil)
+            let covered = try await HistorySyncCoordinator.cover(head: head, earliest: 0) {
+                id, before in try await service.readHistoryPage(sessionID: id, before: before)
+            }
+            precondition(covered.olderOffset == 0 && covered.rawMessageEndIndex == 147 &&
+                         covered.activeRunEvidence == .unknown && service.historyPageCalls == 2)
+            let receipt = ActiveTurnRecovery(runID: "long-archive", historyEnd: 0,
+                knownIDs: [], text: "long prompt", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "local-long")
+            let archived = RunReplyArchive.capture(scope: "fixture", sessionID: "test",
+                receipt: receipt, outcome: .completed, projections: [], output: "exact answer")
+            precondition(!archived.isRepresented(in: head))
+            precondition(archived.isRepresented(in: covered))
+            service.appendHeadOnOlderPage = true
+            do {
+                _ = try await HistorySyncCoordinator.cover(head: head, earliest: 0) {
+                    id, before in try await service.readHistoryPage(sessionID: id, before: before)
+                }
+                preconditionFailure("changed history must not retire an archive")
+            } catch { }
+            precondition(service.startCalls == 0)
+        }
+
         // A lost status record is not authority to send, but must not hide
         // the canonical transcript when opening an otherwise empty model.
         do {

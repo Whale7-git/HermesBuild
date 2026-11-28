@@ -1439,7 +1439,14 @@ extension NativeChatModel {
                       self.activeTurnRecovery == nil, !self.uncertain,
                       !self.archivedRunReplies.isEmpty else { return }
                 do {
-                    let snap = try await self.api.readHistoryPage(sessionID: self.sessionID, before: nil)
+                    let head = try await self.api.readHistoryPage(sessionID: self.sessionID, before: nil)
+                    guard self.archiveBackfillTicket == ticket, self.revision == generation,
+                          !Task.isCancelled, head.sessionID == self.sessionID, !head.readOnly else { return }
+                    let earliest = self.archivedRunReplies.compactMap { $0.receipt.historyEnd }.min()
+                    let snap = try await HistorySyncCoordinator.cover(head: head, earliest: earliest) {
+                        id, before in
+                        try await self.api.readHistoryPage(sessionID: id, before: before)
+                    }
                     guard self.archiveBackfillTicket == ticket, self.revision == generation,
                           !Task.isCancelled, self.phase == .idle, !self.reconciling,
                           self.pendingSend == nil, self.activeTurnRecovery == nil,

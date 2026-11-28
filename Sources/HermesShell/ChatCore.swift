@@ -484,6 +484,59 @@ struct ChatSnapshot: Sendable {
         unavailableRunID = run.evidence == .unknown ? run.unavailableRunID : nil
     }
 
+    /// Join only contiguous, same-session canonical content pages. The
+    /// result deliberately has no execution evidence.
+    init(contentPagesNewestFirst pages: [ChatSnapshot]) throws {
+        guard let head = pages.first, let oldest = pages.last else {
+            throw ChatCoreError.malformed("empty history coverage")
+        }
+        for index in pages.indices {
+            let page = pages[index]
+            guard page.sessionID == head.sessionID, !page.readOnly else {
+                throw ChatCoreError.malformed("history coverage scope mismatch")
+            }
+            if index > 0 {
+                let newer = pages[index - 1]
+                guard page.rawMessageEndIndex == newer.olderOffset,
+                      page.olderOffset < newer.olderOffset else {
+                    throw ChatCoreError.malformed("history coverage gap")
+                }
+            }
+        }
+        let rows = pages.reversed().flatMap(\.messages)
+        guard Set(rows.map(\.id)).count == rows.count,
+              Set(rows.compactMap(\.sourceIndex)).count == rows.count else {
+            throw ChatCoreError.malformed("ambiguous history identities")
+        }
+        var combinedTools: [ChatTool] = []
+        for page in pages.reversed() {
+            for tool in page.tools {
+                if let i = combinedTools.firstIndex(where: { $0.id == tool.id }) {
+                    // A tool may straddle pages. Merge only its existing
+                    // stable identity, never associate by name or payload.
+                    mergeTool(tool, into: &combinedTools)
+                    if combinedTools[i].afterMessageID == nil {
+                        combinedTools[i].afterMessageID = tool.afterMessageID
+                    }
+                } else { combinedTools.append(tool) }
+            }
+        }
+        sessionID = head.sessionID
+        messages = rows
+        tools = combinedTools
+        activeStreamID = nil
+        activeRunEvidence = .unknown
+        olderOffset = oldest.olderOffset
+        readOnly = false
+        messagesTruncated = pages.contains { $0.messagesTruncated }
+        rawMessageEndIndex = head.rawMessageEndIndex
+        model = head.model
+        modelProvider = head.modelProvider
+        usage = head.usage
+        gatewayPendingControls = nil
+        unavailableRunID = nil
+    }
+
     init(data: Data, runStatusUnknown: Bool = false,
          gatewayPendingControls: GatewayPendingControlSnapshot? = nil,
          unavailableRunID: String? = nil) throws {
