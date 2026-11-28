@@ -925,7 +925,18 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         let terminalRawNames: Set<String> = [
             "run.completed", "run.cancelled", "run.interrupted", "run.failed"
         ]
+        let ownerSessionID = runStore.sessionID(owning: streamID)
         try await transport.events(for: request) { frame in
+            let rawBody = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any]
+            // The authenticated stream URL binds legacy frames that omit IDs.
+            // Any explicit identity must agree before the frame reaches the
+            // transcript or terminal evidence store.
+            if let rawBody {
+                if rawBody["run_id"] != nil, rawBody["run_id"] as? String != streamID { return false }
+                if rawBody["session_id"] != nil {
+                    guard let ownerSessionID, rawBody["session_id"] as? String == ownerSessionID else { return false }
+                }
+            }
             let rawName = GatewayEventMap.rawEventName(of: frame)
             let mapped = GatewayEventMap.map(frame)
             // Deliver the exact typed terminal evidence to the owner first.
@@ -935,7 +946,9 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 if terminalRawNames.contains(rawName),
                    let outcome = RunTerminalEvidence.outcome(of: item),
                    let sessionID = self.runStore.sessionID(owning: streamID),
-                   self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome) {
+                   sessionID == ownerSessionID,
+                   self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome,
+                                               output: rawBody.flatMap { Self.terminalOutput(from: $0) }) {
                     self.clearFailedRunProbes(runID: streamID)
                 }
                 if ended { return true }

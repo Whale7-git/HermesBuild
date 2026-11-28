@@ -577,6 +577,33 @@ actor ConcurrencyProbe {
         check(ignoredFrames.isEmpty, "a malformed non-terminal frame produces no app frame")
         check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == run,
               "a malformed non-terminal frame must not retire a live run")
+        // An explicit foreign Run/Session identity must not reach the UI or
+        // terminal store. A valid terminal SSE must retain its own reply even
+        // if the client never saw a message delta and GET later returns 404.
+        let sseScope = "terminal-sse|account"
+        let sseBackend = backend(scope: sseScope)
+        _ = try await sseBackend.startNativeTurn(sessionID: "s", text: "terminal SSE")
+        transport.frames = [
+            SSEFrame(event: "run.completed", data: #"{"run_id":"foreign","session_id":"s","completed":true,"output":"wrong run"}"#, id: "1"),
+            SSEFrame(event: "run.completed", data: #"{"run_id":"run-fixture","session_id":"other","completed":true,"output":"wrong session"}"#, id: "2")
+        ]
+        var foreignFrames = 0
+        try await sseBackend.streamNativeTurn(streamID: run, lastEventID: nil) { _ in
+            foreignFrames += 1
+            return true
+        }
+        check(foreignFrames == 0 && GatewayRunStore(scope: sseScope, defaults: defaults).runID(for: "s") == run,
+              "foreign terminal SSE cannot reach the transcript or retire the owned Run")
+        transport.frames = [SSEFrame(event: "run.completed",
+            data: #"{"run_id":"run-fixture","session_id":"s","completed":true,"output":"SSE-only final reply"}"#, id: "3")]
+        var terminalFrames: [String] = []
+        try await sseBackend.streamNativeTurn(streamID: run, lastEventID: nil) { frame in
+            terminalFrames.append(frame.event)
+            return true
+        }
+        check(terminalFrames == ["stream_end"], "owned terminal SSE is delivered")
+        check(backend(scope: sseScope).runTerminalOutput(sessionID: "s", runID: run) == "SSE-only final reply",
+              "terminal SSE retains output across backend recreation")
         // T-07: a replay-gap is NOT proof that a waiting approval has finished.
         transport.frames = [SSEFrame(event: "replay.truncated",
             data: #"{"event":"replay.truncated","run_id":"run-fixture"}"#, id: "10")]
