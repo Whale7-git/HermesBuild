@@ -51,7 +51,7 @@ struct SendGate: Equatable, Sendable {
         case degraded(reason: String)
     }
 
-    var run: RunState = .none
+    private(set) var run: RunState = .none
     var pending: PendingState = .none
     var store: StoreHealth = .ok
     /// 历史是否已经追上最新终态。**只影响显示，不影响能不能发。**
@@ -66,6 +66,26 @@ struct SendGate: Equatable, Sendable {
         self.store = store
         self.historyFresh = historyFresh
     }
+
+    /// All observations use the same monotonic Run transition. A missing,
+    /// late alive or contradictory terminal response cannot revoke an exact
+    /// terminal result. The caller still owns scope and revision validation.
+    mutating func observeRun(_ observation: RunState) {
+        if case .settled(let id, _) = run {
+            switch observation {
+            case .none, .unknown(runID: nil): return
+            case .active(let incoming) where incoming == id: return
+            case .unknown(let incoming) where incoming == id: return
+            case .settled: return
+            default: break
+            }
+        }
+        run = observation
+    }
+
+    /// Only an actual new send, or explicit user-authorized legacy recovery,
+    /// can retire the previous Run's terminal authority.
+    mutating func resetRunForNewTransaction() { run = .none }
 
     // MARK: - 判定
 

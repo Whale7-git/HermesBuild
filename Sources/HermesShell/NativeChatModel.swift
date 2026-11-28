@@ -799,7 +799,7 @@ final class NativeChatModel: ObservableObject {
         if pendingRecoveryUnreadable || pendingSend != nil || restoredUncertainTurn {
             gate.pending = .awaitingDecision
         } else if activeRecoveryUnreadable || activeTurnRecovery != nil {
-            gate.run = .unknown(runID: activeTurnRecovery?.runID)
+            gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
         } else {
             gate.historyFresh = false
         }
@@ -1204,7 +1204,7 @@ final class NativeChatModel: ObservableObject {
             try applySnapshot(fresh, preserveLoadedOlder: true)
             // 这笔 POST 已被权威历史确认并成功退休；剩下只有记录不可读，属历史新鲜度。
             // 同一份快照的 activeRunEvidence == .absent 也权威地证明了没有在跑的 Run。
-            gate.run = SendGate.RunState.none
+            gate.resetRunForNewTransaction()
             gate.pending = SendGate.PendingState.none
             gate.historyFresh = !recoveryRecordsUnreadable
             error = nil
@@ -1292,7 +1292,7 @@ final class NativeChatModel: ObservableObject {
             reapedTransportRunID = nil
             unavailableRunStatusID = nil
             // 权威历史已证明没有在跑的 Run；这不是伪造终态，只是「没有 Run」。
-            gate.run = SendGate.RunState.none
+            gate.resetRunForNewTransaction()
             gate.pending = pendingSend != nil ? .awaitingDecision : SendGate.PendingState.none
             gate.historyFresh = !recoveryRecordsUnreadable
             error = nil
@@ -1324,7 +1324,7 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .activeRun)
         pauseQueueForRecovery()
         // 记录被销毁 = 再也无法证明那个 Run 是否还在服务端跑。
-        gate.run = .unknown(runID: activeTurnRecovery?.runID)
+        gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
         notice = "已放弃损坏的任务记录，请同步消息；不会自动重发或继续队列。"
     }
 
@@ -1479,21 +1479,25 @@ final class NativeChatModel: ObservableObject {
             if let receipt = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
                 activeTurnRecovery = receipt
                 activeTurnHistoryBoundary = receipt.historyEnd
+                if let outcome = receipt.terminalStatus {
+                    gate.observeRun(.settled(runID: receipt.runID, outcome: outcome))
+                } else {
+                    gate.observeRun(.unknown(runID: receipt.runID))
+                }
                 if pendingSend == nil {
-                    gate.run = .unknown(runID: receipt.runID)
-                    notice = "正在同步上次回复，不会重复发送消息。"
+                    notice = "正在恢复上次回复，不会重复发送消息。"
                 }
             } else {
                 activeRecoveryUnreadable = true
                 // 坏记录可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
-                gate.run = .unknown(runID: activeTurnRecovery?.runID)
+                gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
                 localRecordIssues[.activeRun] = LocalDataIssue(
                     kind: .runRecovery, failure: .corruptFile, observedAt: Date())
             }
         } else if let failure = restoredActive?.result.failure {
             activeRecoveryUnreadable = true
             // 读失败同样可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
-            gate.run = .unknown(runID: activeTurnRecovery?.runID)
+            gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
             localRecordIssues[.activeRun] = LocalDataIssue(
                 kind: .runRecovery, failure: failure, observedAt: Date())
         }

@@ -85,6 +85,18 @@ extension ModelTests {
         expect(!SendGate(historyFresh: false).uncertain,
                "uncertain no longer mirrors history freshness")
 
+        var monotonic = SendGate(run: .settled(runID: "r1", outcome: .completed))
+        for late in [SendGate.RunState.unknown(runID: "r1"), .unknown(runID: nil),
+                     .active(runID: "r1"), .settled(runID: "r1", outcome: .failed), .none] {
+            monotonic.observeRun(late)
+            expect(monotonic.run == .settled(runID: "r1", outcome: .completed),
+                   "late same-Run observations cannot undo exact terminal evidence")
+        }
+        monotonic.resetRunForNewTransaction()
+        monotonic.observeRun(.unknown(runID: "r2"))
+        expect(monotonic.blocksNewTurn, "a new unresolved transaction still blocks")
+        monotonic.observeRun(.settled(runID: "r2", outcome: .cancelled))
+        expect(!monotonic.blocksNewTurn, "new exact terminal settles independently")
         print("PASS sendgate (\(checks) checks)")
     }
 }
