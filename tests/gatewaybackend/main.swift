@@ -163,6 +163,22 @@ actor ConcurrencyProbe {
         check(old == nil, "legacy capability endpoint is optional")
         transport.capabilityCode = 200
         transport.advertisedIdempotency = nil
+
+        // Display-only reads must not query or settle an accepted Run, even
+        // if the server would report a terminal status to an explicit probe.
+        let pageScope = "display-only|account"
+        let pageBackend: any NativeChatService = backend(scope: pageScope)
+        let pageRun = try await pageBackend.startNativeTurn(sessionID: "s", text: "display history")
+        transport.status = "completed"
+        let beforeDisplay = transport.requests.count
+        let displayedPage = try await pageBackend.readHistoryPage(sessionID: "s", before: 60)
+        check(displayedPage.sessionID == "s" && displayedPage.activeRunEvidence == .unknown,
+              "display page never fabricates execution absence")
+        check(!transport.requests.dropFirst(beforeDisplay).contains { $0.url?.path.hasPrefix("/v1/runs/") == true },
+              "display-only history performs zero Run status requests")
+        check(GatewayRunStore(scope: pageScope, defaults: defaults).runID(for: "s") == pageRun,
+              "display-only history cannot retire an accepted Run")
+        transport.status = "running"
         let keyedBackend: any NativeChatService = backend(scope: "keyed|account")
         let beforeKeyed = transport.requests.count
         let keyedRun = try await keyedBackend.startNativeTurn(sessionID: "s", text: "test",

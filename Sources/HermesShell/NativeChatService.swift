@@ -46,6 +46,9 @@ protocol NativeChatService:AnyObject {
     var carriesRunSubmissionIdentity: Bool { get }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities?
     func history(sessionID:String,before:Int?) async throws -> ChatSnapshot
+    /// Display-only history. It must not be used as proof of Run absence or
+    /// completion. Gateway overrides this without any Run-status lookup.
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot
     /// Bounded recovery-only status probe. A missing active_stream_id cannot
     /// prove completion; this method lets a durable receipt verify its exact
     /// run without replaying the original POST.
@@ -96,6 +99,11 @@ extension NativeChatService {
     var supportsReasoningEffort: Bool { false }
     var carriesRunSubmissionIdentity: Bool { false }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? { nil }
+    // Legacy service implementations may still return a combined snapshot;
+    // display callers must never consume its execution evidence.
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        try await history(sessionID: sessionID, before: before)
+    }
     /// Unknown is fail-closed. A backend that cannot prove the exact run is
     /// alive must never turn the receipt into permission to send again.
     func probeActiveRun(sessionID:String,runID:String) async throws -> ActiveRunProbe { .unknown }

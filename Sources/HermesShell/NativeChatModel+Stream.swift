@@ -193,16 +193,17 @@ extension NativeChatModel {
         loadingOlder = true
         defer { loadingOlder = false }
         do {
-            let snap = try await recoveryHistory(sessionID:sessionID,before:requestedOffset)
+            // Browsing older messages is display work, not a Run probe.
+            let snap = try await api.readHistoryPage(sessionID: sessionID, before: requestedOffset)
             guard generation == revision, olderOffset == requestedOffset,
                   !Task.isCancelled, !suspended else { return }
             guard snap.sessionID == sessionID else { throw ChatCoreError.malformed("history session mismatch") }
-            // Unknown status is not send authority, but an exact adjacent
-            // history page is safe to display without altering recovery proof.
+            // The content-only endpoint intentionally has no Run proof.
+            // Accept only an adjacent older window; never consume its status.
+            guard snap.rawMessageEndIndex == requestedOffset,
+                  snap.olderOffset < requestedOffset else { return }
             if uncertain {
-                guard unavailableRunStatusID != nil, canDisplayUnverifiedHistory,
-                      snap.rawMessageEndIndex == requestedOffset,
-                      snap.olderOffset < requestedOffset else { return }
+                guard unavailableRunStatusID != nil, canDisplayUnverifiedHistory else { return }
             }
             let oldIDs = Set(buffer.messages.map(\.id))
             let newMessages = snap.messages.filter { !oldIDs.contains($0.id) }
@@ -229,7 +230,7 @@ extension NativeChatModel {
             olderLimitReached = false
             self.recordRuntimeLog(.info, "paging",
                 "page ok added=\(newMessages.count) offset=\(snap.olderOffset)")
-            if !uncertain && snap.activeRunEvidence != .unknown {
+            if !uncertain {
                 confirmedHistory?.prepend(snap)
                 if let confirmedHistory { historyStore?.schedule(confirmedHistory) }
             }

@@ -316,6 +316,18 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
 
     // MARK: - 聊天轮次
 
+    /// Read canonical message data without probing, restoring, retiring or
+    /// otherwise modifying any Run. Unknown is deliberately not absence.
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        let window = try await historyReader.read(sessionID: sessionID, before: before,
+                                                   requests: requests, load: perform)
+        return try GatewayDecode.snapshot(window.data, offset: window.offset,
+                                          activeRunID: nil, requestedSessionID: sessionID,
+                                          runStatusUnknown: true)
+    }
+
+    // Compatibility entry point for recovery consumers until their execution
+    // evidence and transcript reads are migrated independently.
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
         // Run-status lookup is a recovery hint, not a prerequisite for reading
         // history. A transient /v1/runs failure must not prevent the user from
