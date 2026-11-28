@@ -675,7 +675,8 @@ extension ModelTests {
             let receipt = ActiveTurnRecovery(runID: "old-terminal", historyEnd: 1,
                 knownIDs: ["old"], text: "first prompt", attachmentPaths: [],
                 terminalStatus: .completed)
-            precondition(store.saveActiveRun(try JSONEncoder().encode(receipt)).succeeded)
+            let encodedTerminalReceipt = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encodedTerminalReceipt).succeeded)
             let service = PendingRecoveryService()
             service.carriesRunSubmissionIdentity = true
             service.failStart = false

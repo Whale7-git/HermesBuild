@@ -463,7 +463,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             // failure or a terminal result. Keep its exact identity available.
             clearFailedRunProbes(runID: runID)
             return .unknown
-        case "queued", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
+        case "queued", "started", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
             clearFailedRunProbes(runID: runID)
             // The receipt can outlive a local run-store cleanup after a crash or
             // account-scope repair. A status response that proves both the
@@ -628,7 +628,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             throw GatewayDecodeError.malformed("任务状态已变化，请重新同步")
         }
         switch status {
-        case "queued", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
+        case "queued", "started", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
             clearFailedRunProbes(runID: runID)
             return runID
         case "completed", "failed", "cancelled", "interrupted":
@@ -716,7 +716,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             clearFailedRunProbes(runID: runID)
             return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil,
                 unavailableRunID: runID)
-        case "queued", "running", "waiting_for_approval",
+        case "queued", "started", "running", "waiting_for_approval",
              "waiting_for_clarification", "stopping":
             clearFailedRunProbes(runID: runID)
             let controls = pendingControls ?? (
