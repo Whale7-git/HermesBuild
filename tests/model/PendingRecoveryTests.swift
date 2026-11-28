@@ -120,10 +120,10 @@ extension ModelTests {
                                        sessionID: "session", rootDirectory: probeRoot)
         let first = Data("first-pending".utf8)
         let second = Data("replaced-pending".utf8)
-        precondition(probe.savePending(first).succeeded)
-        precondition(probe.loadPending().value == first)
-        precondition(probe.savePending(second).succeeded)
-        precondition(probe.loadPending().value == second,
+        verify(probe.savePending(first).succeeded)
+        verify(probe.loadPending().value == first)
+        verify(probe.savePending(second).succeeded)
+        verify(probe.loadPending().value == second,
                      "repeat pending writes must remain durable and readable")
         print("LOCAL_STORE_REPLACE_PASS")
 
@@ -139,10 +139,10 @@ extension ModelTests {
             destinationReadBackVerifier: { url, _ in
                 !url.lastPathComponent.hasPrefix("pending-") || readBackCounter.next() != 2
             })
-        precondition(rollbackStore.savePending(first).succeeded)
-        precondition(rollbackStore.savePending(second).failure
+        verify(rollbackStore.savePending(first).succeeded)
+        verify(rollbackStore.savePending(second).failure
             == LocalStoreWriteFailure.diskWrite)
-        precondition(rollbackStore.loadPending().value == first,
+        verify(rollbackStore.loadPending().value == first,
                      "failed post-replacement read-back must roll back the old durable value")
         print("LOCAL_STORE_ROLLBACK_PASS")
 
@@ -161,17 +161,17 @@ extension ModelTests {
         let checkpoint = RunRecoveryCheckpoint(version: 1, scope: "checkpoint|account",
             sessionID: "test", receipt: checkpointReceipt, historyEnd: 0, olderOffset: 0,
             cursor: "cursor-1", projection: checkpointProjection, approvals: [], clarifies: [])
-        precondition(!checkpointProjection.exceedsCheckpointPayloadBudget(LocalDataFileStore.maxCheckpointBytes))
+        verify(!checkpointProjection.exceedsCheckpointPayloadBudget(LocalDataFileStore.maxCheckpointBytes))
         var oversizedProjection = checkpointProjection
         oversizedProjection.reasoning = String(repeating: "a", count: LocalDataFileStore.maxCheckpointBytes + 1)
-        precondition(oversizedProjection.exceedsCheckpointPayloadBudget(LocalDataFileStore.maxCheckpointBytes))
+        verify(oversizedProjection.exceedsCheckpointPayloadBudget(LocalDataFileStore.maxCheckpointBytes))
         let checkpointData = try JSONEncoder().encode(checkpoint)
         let checkpointReceiptData = try JSONEncoder().encode(checkpointReceipt)
-        precondition(checkpointStore.saveActiveRun(checkpointReceiptData).succeeded)
-        precondition(checkpointStore.saveCheckpoint(checkpointData).succeeded)
-        precondition(checkpointStore.saveCheckpoint(Data(repeating: 1,
+        verify(checkpointStore.saveActiveRun(checkpointReceiptData).succeeded)
+        verify(checkpointStore.saveCheckpoint(checkpointData).succeeded)
+        verify(checkpointStore.saveCheckpoint(Data(repeating: 1,
             count: LocalDataFileStore.maxCheckpointBytes + 1)).failure == .payloadTooLarge)
-        precondition(checkpointStore.loadCheckpoint().value == checkpointData,
+        verify(checkpointStore.loadCheckpoint().value == checkpointData,
             "an oversized update cannot destroy the previous complete replay point")
         let checkpointService = PendingRecoveryService()
         checkpointService.rows = [["id": "canonical-user", "role": "user", "content": checkpointReceipt.text]]
@@ -180,24 +180,24 @@ extension ModelTests {
             draftStore: checkpointStore, displayScope: "checkpoint|account")
         await checkpointModel.load()
         try await eventually { !checkpointService.streamCursors.isEmpty }
-        precondition(checkpointService.streamCursors == ["cursor-1"] && checkpointService.startCalls == 0)
-        precondition(checkpointModel.buffer.messages.map(\.id).first == "canonical-user")
-        precondition(checkpointModel.buffer.messages.last?.content == "partial answer")
-        precondition(!checkpointModel.canSend)
+        verify(checkpointService.streamCursors == ["cursor-1"] && checkpointService.startCalls == 0)
+        verify(checkpointModel.buffer.messages.map(\.id).first == "canonical-user")
+        verify(checkpointModel.buffer.messages.last?.content == "partial answer")
+        verify(!checkpointModel.canSend)
         // Replayed event is ignored; a fresh event extends exactly one bubble.
         try checkpointModel.buffer.apply(SSEFrame(event: "token", data: #"{"text":"partial answer"}"#, id: "cursor-1"))
         try checkpointModel.buffer.apply(SSEFrame(event: "token", data: #"{"text":" continued"}"#, id: "cursor-2"))
-        precondition(checkpointModel.buffer.messages.last?.content == "partial answer continued")
+        verify(checkpointModel.buffer.messages.last?.content == "partial answer continued")
         checkpointModel.lastEventID = "cursor-2"
         checkpointModel.recoveryCheckpointRead = false
         let currentSnapshot = try await checkpointService.history(sessionID: "test", before: nil)
         checkpointModel.restoreRecoveryCheckpoint(from: currentSnapshot)
-        precondition(checkpointModel.lastEventID == "cursor-2" &&
+        verify(checkpointModel.lastEventID == "cursor-2" &&
             checkpointModel.buffer.messages.last?.content == "partial answer continued",
             "disk restore must not regress a live in-memory cursor")
-        precondition(checkpoint.resumeProjection(scope: "other|account", sessionID: "test",
+        verify(checkpoint.resumeProjection(scope: "other|account", sessionID: "test",
             receipt: checkpointReceipt, snapshot: currentSnapshot) == nil)
-        precondition(checkpoint.resumeProjection(scope: "checkpoint|account", sessionID: "test",
+        verify(checkpoint.resumeProjection(scope: "checkpoint|account", sessionID: "test",
             receipt: ActiveTurnRecovery(runID: "other-run", historyEnd: 0, knownIDs: [],
                 text: checkpointReceipt.text, attachmentPaths: []), snapshot: currentSnapshot) == nil)
         // Routine encoding commits a complete immutable projection. A forced
@@ -217,9 +217,9 @@ extension ModelTests {
             preconditionFailure("forced checkpoint missing")
         }
         let forced = try JSONDecoder().decode(RunRecoveryCheckpoint.self, from: forcedData)
-        precondition(forced.cursor == "cursor-3" && forced.projection.canResume(at: "cursor-3"))
+        verify(forced.cursor == "cursor-3" && forced.projection.canResume(at: "cursor-3"))
         await Task.yield()
-        precondition(checkpointStore.loadCheckpoint().value == forcedData,
+        verify(checkpointStore.loadCheckpoint().value == forcedData,
                      "an older asynchronous projection cannot overwrite a forced checkpoint")
         checkpointModel.disconnect()
         print("CHECKPOINT_PASS atomic scoped cold resume, replay deduplication, oversized fallback, live cursor and encoder fences")
@@ -236,19 +236,19 @@ extension ModelTests {
         await original.load()
         original.draft = "durable"
         await original.send(attachments: [attachment])
-        precondition(durable.loadPending().value != nil)
+        verify(durable.loadPending().value != nil)
         original.disconnect()
         let restoredService = PendingRecoveryService()
         let restored = NativeChatModel(sessionID: "test", api: restoredService, draftStore: durable)
-        precondition(restored.hasPendingSend && !restored.canSend)
-        precondition(restored.pendingSend?.attachments == [attachment])
-        precondition(restoredService.startCalls == 0)
+        verify(restored.hasPendingSend && !restored.canSend)
+        verify(restored.pendingSend?.attachments == [attachment])
+        verify(restoredService.startCalls == 0)
         let restoredResult = await restored.reconcilePending()
-        precondition(restoredResult == .absent && restoredService.startCalls == 0)
+        verify(restoredResult == .absent && restoredService.startCalls == 0)
         restoredService.rows.append(["id": "delivered", "role": "user", "content": "durable",
             "attachments": [["path": attachment.path]]])
         let resolvedResult = await restored.reconcilePending()
-        precondition(resolvedResult == .delivered && durable.loadPending().value == nil)
+        verify(resolvedResult == .delivered && durable.loadPending().value == nil)
         restored.disconnect()
         print("PENDING_PASS durable direct POST survives restart and resolves without replay")
 
@@ -268,7 +268,7 @@ extension ModelTests {
             service.beforeStart = {
                 let stored = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
                     from: keyedStore.loadPending().value!)
-                precondition(stored.submissionKey == service.receivedKeys.last! &&
+                verify(stored.submissionKey == service.receivedKeys.last! &&
                              RunSubmissionIdentity.valid(stored.submissionKey!),
                              "the same key must be on disk before network transport")
             }
@@ -277,18 +277,18 @@ extension ModelTests {
             // 一次原始 POST + 一次同 key 的幂等重试（`failStart` 让两次都失败）。
             // 重试用的是同一个 key，服务端 ledger 不会把它当成第二轮执行；
             // 这里要钉的是「key 在 POST 上网之前已落盘」，不是「只发一次」。
-            precondition(service.startCalls == 2 && model.pendingSend?.submissionKey != nil)
+            verify(service.startCalls == 2 && model.pendingSend?.submissionKey != nil)
             let key = model.pendingSend?.submissionKey
             model.disconnect()
             service.beforeStart = nil
             let restored = NativeChatModel(sessionID: "test", api: service, draftStore: keyedStore)
-            precondition(restored.pendingSend?.submissionKey == key)
+            verify(restored.pendingSend?.submissionKey == key)
             let missing = await restored.reconcilePending()
-            precondition(missing == .failed && !restored.canSend && !restored.canResendPending &&
+            verify(missing == .failed && !restored.canSend && !restored.canResendPending &&
                           service.startCalls == 2,
                           "missing history cannot authorize replay of a keyed admission")
             let retried = await restored.resendPending()
-            precondition(!retried && service.startCalls == 2)
+            verify(!retried && service.startCalls == 2)
             restored.disconnect()
         }
         print("PENDING_PASS durable submission key before transport, restart, no replay on absence")
@@ -314,20 +314,20 @@ extension ModelTests {
             model.draft = "keep this draft"
             _ = await model.send()
             if failingPrefix == "pending-" {
-                precondition(service.startCalls == 0 && model.pendingSend != nil &&
+                verify(service.startCalls == 0 && model.pendingSend != nil &&
                              model.draft == "keep this draft" && !model.canSend,
                              "failed pre-POST commit cannot send")
             } else {
-                precondition(service.startCalls == 1 && faultStore.loadPending().value != nil &&
+                verify(service.startCalls == 1 && faultStore.loadPending().value != nil &&
                              model.activeTurnRecovery == nil && !model.canSend,
                              "failed post-acceptance receipt must preserve the original pending proof")
                 let saved = try JSONDecoder().decode(NativeChatModel.PendingSend.self,
                     from: faultStore.loadPending().value!)
-                precondition(saved.submissionKey == service.receivedKeys.last!)
+                verify(saved.submissionKey == service.receivedKeys.last!)
                 model.disconnect()
                 let reopened = NativeChatModel(sessionID: "test", api: service, draftStore: faultStore)
-                precondition(reopened.pendingSend?.submissionKey == saved.submissionKey && !reopened.canSend)
-                precondition(service.startCalls == 1)
+                verify(reopened.pendingSend?.submissionKey == saved.submissionKey && !reopened.canSend)
+                verify(service.startCalls == 1)
                 reopened.disconnect()
             }
             model.disconnect()
@@ -362,14 +362,14 @@ extension ModelTests {
                     origin: .userInput, automaticAfterStreamID: nil)
             ])
             _ = await model.flushQueuedIfNeeded()
-            precondition(service.startCalls == 1 && model.queuedTurns.count == 2 &&
+            verify(service.startCalls == 1 && model.queuedTurns.count == 2 &&
                          model.pendingSend != nil && model.activeTurnRecovery != nil &&
                          model.queueAutomaticDispatchPaused,
                          "failed queue retirement preserves all protected transaction evidence")
             let durableQueue = ChatSendQueueCodec.decode(queueStore.loadQueuedResult().value!)!
             let pending = try JSONDecoder().decode(NativeChatModel.PendingSend.self, from: queueStore.loadPending().value!)
             let receipt = try JSONDecoder().decode(ActiveTurnRecovery.self, from: queueStore.loadActiveRun().value!)
-            precondition(durableQueue.first?.submissionKey == pending.submissionKey &&
+            verify(durableQueue.first?.submissionKey == pending.submissionKey &&
                          receipt.submissionKey == pending.submissionKey)
             model.disconnect()
             let repairedFiles = LocalDataFileStore(instanceID: "queue-fault", accountScope: "account",
@@ -378,7 +378,7 @@ extension ModelTests {
                 sessionID: "test", fileStore: repairedFiles)
             let restored = NativeChatModel(sessionID: "test", api: service, draftStore: repairedStore)
             await restored.load()
-            precondition(restored.queuedTurns.map(\.id) == ["sibling"] &&
+            verify(restored.queuedTurns.map(\.id) == ["sibling"] &&
                          restored.pendingSend == nil && service.startCalls == 1,
                          "relaunch retires only the original accepted row, without sending the sibling")
             restored.disconnect()
@@ -388,12 +388,12 @@ extension ModelTests {
         _ = durable.savePending(Data("invalid pending".utf8))
         let corrupt = NativeChatModel(sessionID: "test", api: PendingRecoveryService(), draftStore: durable)
         await corrupt.load()
-        precondition(corrupt.pendingRecoveryUnreadable && !corrupt.canSend)
-        precondition(!corrupt.validateLocalData().succeeded)
-        precondition(!corrupt.retryQueuePersistence().succeeded)
+        verify(corrupt.pendingRecoveryUnreadable && !corrupt.canSend)
+        verify(!corrupt.validateLocalData().succeeded)
+        verify(!corrupt.retryQueuePersistence().succeeded)
         corrupt.abandonUnreadablePending()
         await corrupt.load()
-        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.canSend)
+        verify(!corrupt.pendingRecoveryUnreadable && corrupt.canSend)
         corrupt.disconnect()
         // An identical OLD user message is never proof that THIS POST arrived.
         let oldService = PendingRecoveryService()
@@ -401,17 +401,17 @@ extension ModelTests {
         await old.load()
         old.draft = "same"
         await old.send(attachments: [attachment])
-        precondition(old.transcript.messages.last?.attachmentPaths == [attachment.path])
+        verify(old.transcript.messages.last?.attachmentPaths == [attachment.path])
         old.draft = "new draft"
         let absent = await old.reconcilePending()
-        precondition(absent == .absent && old.canResendPending && !old.canSend)
-        precondition(old.transcript.messages.filter { $0.delivery == .unconfirmed }.count == 1)
-        precondition(old.draft == "new draft" && oldService.startCalls == 1)
+        verify(absent == .absent && old.canResendPending && !old.canSend)
+        verify(old.transcript.messages.filter { $0.delivery == .unconfirmed }.count == 1)
+        verify(old.draft == "new draft" && oldService.startCalls == 1)
         oldService.failStart = false
         let resent = await old.resendPending()
-        precondition(resent && oldService.startCalls == 2)
-        precondition(oldService.sent.last?.0 == "same" && oldService.sent.last?.1 == [attachment])
-        precondition(old.draft == "new draft" && old.settledAttachmentPaths == [attachment.path])
+        verify(resent && oldService.startCalls == 2)
+        verify(oldService.sent.last?.0 == "same" && oldService.sent.last?.1 == [attachment])
+        verify(old.draft == "new draft" && old.settledAttachmentPaths == [attachment.path])
         old.disconnect()
         print("PENDING_PASS old identical text excluded; explicit retry preserves newer draft and original attachments")
 
@@ -424,10 +424,10 @@ extension ModelTests {
         acceptedService.rows.append(["id": "new", "role": "user", "content": "same",
                                     "attachments": [["path": attachment.path]]])
         let delivered = await accepted.reconcilePending()
-        precondition(delivered == .delivered && acceptedService.startCalls == 1)
-        precondition(accepted.transcript.messages.map(\.id) == ["old", "new"])
-        precondition(accepted.canSend && !accepted.canResendPending && accepted.draft.isEmpty)
-        precondition(accepted.settledAttachmentPaths == [attachment.path])
+        verify(delivered == .delivered && acceptedService.startCalls == 1)
+        verify(accepted.transcript.messages.map(\.id) == ["old", "new"])
+        verify(accepted.canSend && !accepted.canResendPending && accepted.draft.isEmpty)
+        verify(accepted.settledAttachmentPaths == [attachment.path])
         accepted.disconnect()
         print("PENDING_PASS lost response reconciles new authoritative row with no POST replay or duplicate bubble")
 
@@ -447,7 +447,7 @@ extension ModelTests {
         deepService.rows.append(["id": "deep-reply", "role": "assistant",
                                  "content": "finished"])
         let deepResult = await deep.reconcilePending()
-        precondition(deepResult == .delivered && deepService.historyPageCalls >= 2
+        verify(deepResult == .delivered && deepService.historyPageCalls >= 2
                      && deepService.startCalls == 1 && deep.pendingSend == nil,
                      "long pending send needs contiguous read-only pages, never replay")
         deep.disconnect()
@@ -467,18 +467,18 @@ extension ModelTests {
         hidden.draft = "hidden unresolved"
         await hidden.send()
         hidden.discardPending()
-        precondition(hidden.pendingSend?.hiddenFromTranscript == true
+        verify(hidden.pendingSend?.hiddenFromTranscript == true
                      && hidden.uncertain && !hidden.canSend
                      && hiddenService.startCalls == 1,
                      "discard must preserve unverified delivery evidence")
         hidden.disconnect()
         let hiddenRestart = NativeChatModel(sessionID: "test",
             api: PendingRecoveryService(), draftStore: hiddenStore)
-        precondition(hiddenRestart.pendingSend?.hiddenFromTranscript == true
+        verify(hiddenRestart.pendingSend?.hiddenFromTranscript == true
                      && hiddenRestart.buffer.messages.isEmpty && !hiddenRestart.canSend,
                      "cold restart preserves the hidden disposition and send lock")
         await hiddenRestart.refresh()
-        precondition(hiddenRestart.pendingSend == nil && !hiddenRestart.uncertain,
+        verify(hiddenRestart.pendingSend == nil && !hiddenRestart.uncertain,
                      "verified absence retires hidden record without resending")
         hiddenRestart.disconnect()
 
@@ -492,7 +492,7 @@ extension ModelTests {
         collidingService.rows.append(["id": "other-client", "role": "user", "content": "same"])
         collidingService.rows.append(["id": "possible-echo", "role": "user", "content": "same"])
         let ambiguous = await colliding.reconcilePending()
-        precondition(ambiguous == .failed && colliding.uncertain && !colliding.canSend,
+        verify(ambiguous == .failed && colliding.uncertain && !colliding.canSend,
                      "multiple identical new rows cannot prove which POST was accepted")
         colliding.disconnect()
 
@@ -513,10 +513,10 @@ extension ModelTests {
             default: service.rows = []
             }
             let result = await model.reconcilePending()
-            precondition(result == .failed && model.uncertain && !model.canSend && !model.canResendPending, mode)
-            precondition(model.transcript.messages.contains { $0.delivery == .unconfirmed }, mode)
+            verify(result == .failed && model.uncertain && !model.canSend && !model.canResendPending, mode)
+            verify(model.transcript.messages.contains { $0.delivery == .unconfirmed }, mode)
             let retry = await model.resendPending()
-            precondition(!retry && service.startCalls == 1 && model.settledAttachmentPaths.isEmpty, mode)
+            verify(!retry && service.startCalls == 1 && model.settledAttachmentPaths.isEmpty, mode)
             model.disconnect()
         }
         print("PENDING_PASS ambiguous attachment, active run, partial/changed history and failed GET keep retry locked")
@@ -529,10 +529,10 @@ extension ModelTests {
         await foreground.send()
         foreground.disconnect()
         await foreground.resumeForeground()
-        precondition(foreground.canResendPending && !foreground.canSend)
-        precondition(foreground.transcript.messages.last?.delivery == .unconfirmed)
+        verify(foreground.canResendPending && !foreground.canSend)
+        verify(foreground.transcript.messages.last?.delivery == .unconfirmed)
         foreground.discardPending()
-        precondition(foreground.canSend && foreground.draft == "same")
+        verify(foreground.canSend && foreground.draft == "same")
         foreground.disconnect()
         print("PENDING_PASS foreground resume retains pending controls; explicit discard preserves original draft")
 
@@ -555,10 +555,10 @@ extension ModelTests {
             await model.load()
             model.draft = "accepted with attachment"
             let submitted = await model.send(attachments: [attachment])
-            precondition(submitted && service.startCalls == 1)
-            precondition(activeStore.loadActiveRun().value != nil,
+            verify(submitted && service.startCalls == 1)
+            verify(activeStore.loadActiveRun().value != nil,
                          "accepted run must persist separately from PendingSend")
-            precondition(activeStore.loadPending().value == nil,
+            verify(activeStore.loadPending().value == nil,
                          "a stored accepted run allows clearing pre-POST pending data")
             model.disconnect()
 
@@ -566,16 +566,16 @@ extension ModelTests {
             recoveryService.active = "accepted"
             let resumed = NativeChatModel(sessionID: "test", api: recoveryService,
                                           draftStore: activeStore)
-            precondition(resumed.activeTurnRecovery?.runID == "accepted")
-            precondition(!resumed.canSend && recoveryService.startCalls == 0)
+            verify(resumed.activeTurnRecovery?.runID == "accepted")
+            verify(!resumed.canSend && recoveryService.startCalls == 0)
             await resumed.load()
-            precondition(resumed.running && !resumed.canSend,
+            verify(resumed.running && !resumed.canSend,
                          "relaunch must reconnect to known active run without POST")
             recoveryService.active = nil
             await resumed.refresh()
-            precondition(resumed.activeTurnRecovery != nil && !resumed.canSend,
+            verify(resumed.activeTurnRecovery != nil && !resumed.canSend,
                          "missing active stream with no reply is still inconclusive")
-            precondition(resumed.notice?.contains("无法确认") == true,
+            verify(resumed.notice?.contains("无法确认") == true,
                          "history GET must retain unresolved accepted-run explanation")
             recoveryService.rows.append([
                 "id": "fresh", "role": "user", "content": "accepted with attachment",
@@ -585,10 +585,10 @@ extension ModelTests {
                 "id": "fresh-answer", "role": "assistant", "content": "completed"
             ])
             await resumed.refresh()
-            precondition(resumed.activeTurnRecovery == nil
+            verify(resumed.activeTurnRecovery == nil
                          && activeStore.loadActiveRun().value == nil,
                          "verified reply should retire accepted-run receipt on disk")
-            precondition(resumed.canSend && recoveryService.startCalls == 0,
+            verify(resumed.canSend && recoveryService.startCalls == 0,
                          "safe recovery must never replay the original POST")
             resumed.disconnect()
             print("PENDING_PASS accepted-run receipt survives restart, locks ambiguity and resolves without replay")
@@ -597,11 +597,11 @@ extension ModelTests {
             let damaged = NativeChatModel(sessionID: "test", api: PendingRecoveryService(),
                                           draftStore: activeStore)
             await damaged.load()
-            precondition(damaged.activeRecoveryUnreadable && !damaged.canSend,
+            verify(damaged.activeRecoveryUnreadable && !damaged.canSend,
                          "corrupt accepted-run storage must fail closed")
             damaged.abandonUnreadableActiveRecovery()
             await damaged.refresh()
-            precondition(!damaged.activeRecoveryUnreadable && damaged.canSend,
+            verify(!damaged.activeRecoveryUnreadable && damaged.canSend,
                          "explicit discard plus GET may unlock a corrupt local record")
             damaged.disconnect()
         }
@@ -626,7 +626,7 @@ extension ModelTests {
                     runID: "receipt-run", historyEnd: 0, knownIDs: [],
                     text: "receipt text", attachmentPaths: [])
                 let data = try JSONEncoder().encode(receipt)
-                precondition(probeStore.saveActiveRun(data).succeeded)
+                verify(probeStore.saveActiveRun(data).succeeded)
                 let service = PendingRecoveryService()
                 service.probeResults = [result]
                 if result == .terminal(.completed) {
@@ -641,21 +641,21 @@ extension ModelTests {
                 try await eventually { service.probeCalls == 1 }
                 if result == .alive {
                     try await eventually { model.streamID == receipt.runID }
-                    precondition(!model.canSend && model.uncertain == false,
+                    verify(!model.canSend && model.uncertain == false,
                                  "a proven live receipt attaches without replaying the POST")
                 } else if case .terminal(let outcome) = result {
                     try await eventually { model.activeTurnRecovery == nil }
-                    precondition(!model.uncertain && model.canSend && model.streamID == nil
+                    verify(!model.uncertain && model.canSend && model.streamID == nil
                                  && model.queueAutomaticDispatchPaused && probeStore.loadActiveRun().value == nil,
                                  "verified terminal run syncs history without replaying the POST")
-                    precondition(model.notice == outcome.notice,
+                    verify(model.notice == outcome.notice,
                                  "distinct terminal results retain their user-visible outcome")
                 } else {
-                    precondition(model.uncertain && !model.canSend
+                    verify(model.uncertain && !model.canSend
                                  && model.streamID == nil && probeStore.loadActiveRun().value != nil,
                                  "unknown status remains locked until history proves completion")
                 }
-                precondition(service.startCalls == 0,
+                verify(service.startCalls == 0,
                              "run-status probing must never replay the original POST")
                 model.disconnect()
             }
@@ -676,12 +676,12 @@ extension ModelTests {
             model.automaticReconciliationUnavailableNanoseconds = 5_000_000
             model.automaticReconciliationSteadyNanoseconds = 3_000_000
             await model.load()
-            precondition(model.transcript.messages.map(\.id) == ["sent", "reply"])
-            precondition(model.uncertain && !model.canSend && service.startCalls == 0)
-            precondition(model.latestRecoverySnapshot == nil, "unknown status cannot authorize history proof")
+            verify(model.transcript.messages.map(\.id) == ["sent", "reply"])
+            verify(model.uncertain && !model.canSend && service.startCalls == 0)
+            verify(model.latestRecoverySnapshot == nil, "unknown status cannot authorize history proof")
             let originalBoundary = model.confirmedHistoryEnd
             model.scheduleAutomaticReconciliation()
-            precondition(model.unavailableRunStatusID == "expired-run" &&
+            verify(model.unavailableRunStatusID == "expired-run" &&
                          model.automaticReconciliationTask != nil &&
                          model.presentationState.showsNotice,
                          "a missing run keeps sparse read-only recovery and visible uncertainty")
@@ -689,29 +689,29 @@ extension ModelTests {
             service.rows.append(["id": "later", "role": "assistant", "content": "newly stored reply"])
             try await eventually { service.historyCalls >= firstCalls + 2 &&
                 model.transcript.messages.last?.id == "later" }
-            precondition(model.confirmedHistoryEnd == originalBoundary && model.latestRecoverySnapshot == nil,
+            verify(model.confirmedHistoryEnd == originalBoundary && model.latestRecoverySnapshot == nil,
                          "display-only history must never authorize settlement")
             // A delayed older or conflicting window cannot erase the new reply.
             let newerRows = service.rows
             service.rows = [["id": "sent", "role": "user", "content": "original"]]
             let staleCalls = service.historyCalls
             try await eventually { service.historyCalls > staleCalls }
-            precondition(model.transcript.messages.last?.id == "later")
+            verify(model.transcript.messages.last?.id == "later")
             service.rows = newerRows
-            precondition(model.uncertain && !model.canSend && service.startCalls == 0,
+            verify(model.uncertain && !model.canSend && service.startCalls == 0,
                          "repeated missing status is not permission to send")
             model.draft = "must not send"
             let sent = await model.send()
-            precondition(!sent && service.startCalls == 0)
+            verify(!sent && service.startCalls == 0)
             service.statusUnknown = false
             service.unavailableRunID = nil
             try await eventually { model.unavailableRunStatusID == nil && model.canSend }
-            precondition(service.startCalls == 0,
+            verify(service.startCalls == 0,
                          "a later authoritative GET can restore sending without replay or manual refresh")
             model.disconnect()
             let stoppedCalls = service.historyCalls
             try await Task.sleep(nanoseconds: 20_000_000)
-            precondition(service.historyCalls == stoppedCalls && model.automaticReconciliationTask == nil,
+            verify(service.historyCalls == stoppedCalls && model.automaticReconciliationTask == nil,
                          "disconnect stops sparse recovery")
         }
 
@@ -727,14 +727,14 @@ extension ModelTests {
             model.automaticReconciliationUnavailableNanoseconds = 5_000_000
             model.automaticReconciliationSteadyNanoseconds = 3_000_000
             await model.load()
-            precondition(model.transcript.messages.map(\.id) == ["m4", "m5"])
-            precondition(model.canLoadOlderHistory && !model.canSend)
+            verify(model.transcript.messages.map(\.id) == ["m4", "m5"])
+            verify(model.canLoadOlderHistory && !model.canSend)
             service.holdHistory = true
             let paging = Task { await model.loadOlder() }
             try await eventually { service.historyWait != nil }
             let calls = service.historyCalls
             try await Task.sleep(nanoseconds: 25_000_000)
-            precondition(service.historyCalls == calls && model.loadingOlder,
+            verify(service.historyCalls == calls && model.loadingOlder,
                          "automatic reconciliation must yield to a reader-owned page")
             service.holdHistory = false
             let page = try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
@@ -744,8 +744,8 @@ extension ModelTests {
             service.historyWait?.resume(returning: page)
             service.historyWait = nil
             await paging.value
-            precondition(model.transcript.messages.map(\.id) == ["m2", "m3", "m4", "m5"])
-            precondition(model.olderOffset == 2 && model.confirmedHistoryEnd == nil &&
+            verify(model.transcript.messages.map(\.id) == ["m2", "m3", "m4", "m5"])
+            verify(model.olderOffset == 2 && model.confirmedHistoryEnd == nil &&
                          model.latestRecoverySnapshot == nil && model.uncertain && !model.canSend &&
                          service.startCalls == 0,
                          "unverified reading must not create sending or settlement authority")
@@ -765,7 +765,7 @@ extension ModelTests {
             let receipt = ActiveTurnRecovery(runID: "verified-run", historyEnd: 0,
                 knownIDs: [], text: "request", attachmentPaths: [])
             let encoded = try JSONEncoder().encode(receipt)
-            precondition(store.saveActiveRun(encoded).succeeded)
+            verify(store.saveActiveRun(encoded).succeeded)
             let service = PendingRecoveryService()
             service.probeResults = [.terminal(.failed)]
             service.failHistoryAfterProbe = true
@@ -780,19 +780,19 @@ extension ModelTests {
             // 这里只断言 `!uncertain`：GET 失败时 `readOnly` 还停在初始值 true
             // （从未被服务端确认过就当成只读），`canSend` 因此仍为 false。那是
             // 「未知冒充只读」，属于 ChatFacts 拆分（S2）的范围，不在 S1 动。
-            precondition(!first.uncertain && service.startCalls == 0,
+            verify(!first.uncertain && service.startCalls == 0,
                          "a confirmed terminal must not stay uncertain when the final GET fails")
             first.disconnect()
             let durable = try JSONDecoder().decode(ActiveTurnRecovery.self,
                 from: store.loadActiveRun().value!)
-            precondition(durable.terminalStatus == .failed)
+            verify(durable.terminalStatus == .failed)
             let resumedService = PendingRecoveryService()
             resumedService.probeResults = [.unknown]
             let resumed = NativeChatModel(sessionID: "test", api: resumedService, draftStore: store)
             await resumed.load()
             try await eventually { resumed.activeTurnRecovery == nil }
-            precondition(resumed.notice == RunTerminalStatus.failed.notice)
-            precondition(resumed.canSend && resumedService.probeCalls == 0
+            verify(resumed.notice == RunTerminalStatus.failed.notice)
+            verify(resumed.canSend && resumedService.probeCalls == 0
                 && resumedService.startCalls == 0)
             resumed.disconnect()
         }
@@ -805,10 +805,10 @@ extension ModelTests {
             let model = NativeChatModel(sessionID: "test", api: PendingRecoveryService(), draftStore: store)
             store.save("newer composer text")
             model.clearOriginalDraft("original")
-            precondition(store.load() == "newer composer text")
+            verify(store.load() == "newer composer text")
             store.save("original")
             model.clearOriginalDraft("original")
-            precondition(store.load().isEmpty)
+            verify(store.load().isEmpty)
         }
         print("PENDING_PASS receipt cannot erase a newer durable composer draft")
 
@@ -818,7 +818,7 @@ extension ModelTests {
             let receipt = ActiveTurnRecovery(runID: "final-lag", historyEnd: 0,
                 knownIDs: [], text: "original", attachmentPaths: [])
             let encoded = try JSONEncoder().encode(receipt)
-            precondition(store.saveActiveRun(encoded).succeeded)
+            verify(store.saveActiveRun(encoded).succeeded)
             let service = PendingRecoveryService()
             service.probeResults = [.terminal(.completed)]
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
@@ -829,7 +829,7 @@ extension ModelTests {
             // 三十行之后（历史补齐）断言的是 `canSend`，此处若继续要求
             // `uncertain`，就是同一份终态证据给出两个相反结论。
             // 未同步的凭证必须留着（`loadActiveRun` 非空），这一条不变。
-            precondition(!model.uncertain && store.loadActiveRun().value != nil,
+            verify(!model.uncertain && store.loadActiveRun().value != nil,
                          "a confirmed terminal must not stay uncertain while the reply is unsynced")
             service.rows = [
                 ["id": "sent", "role": "user", "content": "original"],
@@ -837,7 +837,7 @@ extension ModelTests {
             ]
             await model.refresh(silent: true)
             try await eventually { model.activeTurnRecovery == nil }
-            precondition(model.canSend && service.startCalls == 0 && service.probeCalls == 1)
+            verify(model.canSend && service.startCalls == 0 && service.probeCalls == 1)
             model.disconnect()
         }
         print("PENDING_PASS completed receipt waits for matching final history")
@@ -866,17 +866,17 @@ extension ModelTests {
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
             model.automaticDeepRecoveryRetryNanoseconds = 8_000_000
             await model.load(silent: true)
-            precondition(model.error == nil && model.latestRecoverySnapshot?.olderOffset == 122 &&
+            verify(model.error == nil && model.latestRecoverySnapshot?.olderOffset == 122 &&
                          model.buffer.messages.last?.id == "streaming:long-terminal" && !model.canSend,
                          "valid partial head must survive final-history gate without losing visible reply")
             try await eventually { model.activeTurnRecovery == nil && model.canSend &&
                 model.automaticReconciliationTask == nil }
-            precondition(model.buffer.messages.last?.id == "answer" &&
+            verify(model.buffer.messages.last?.id == "answer" &&
                          service.historyPageCalls >= 4 && service.startCalls == 0,
                          "same-head pagination recovers after transient failure and stops polling")
             let calls = service.historyCalls
             try await Task.sleep(nanoseconds: 20_000_000)
-            precondition(service.historyCalls == calls && model.queueRecoveryPaused)
+            verify(service.historyCalls == calls && model.queueRecoveryPaused)
             model.disconnect()
         }
         print("PENDING_PASS completed streamed long reply converges after same-head pagination retry")
@@ -901,7 +901,7 @@ extension ModelTests {
             await model.load()
             try await eventually { model.canSend && model.activeTurnRecovery == nil &&
                 model.automaticReconciliationTask == nil }
-            precondition(service.historyPageCalls >= 6 && service.historyPageCalls <= 8 &&
+            verify(service.historyPageCalls >= 6 && service.historyPageCalls <= 8 &&
                          service.startCalls == 0 && model.queueRecoveryPaused,
                          "resumable compact proof must converge, with exact terminal and no replay")
             model.disconnect()
@@ -921,11 +921,11 @@ extension ModelTests {
                 knownIDs: [], text: "original", attachmentPaths: [])
             await model.load()
             if let probe = model.activeRunProbeTask { await probe.value }
-            precondition(!model.canSend && model.activeTurnRecovery != nil && service.startCalls == 0)
+            verify(!model.canSend && model.activeTurnRecovery != nil && service.startCalls == 0)
             service.probeResults = [.terminal(.completed)]
             await model.refresh(silent: true)
             try await eventually { model.canSend && model.activeTurnRecovery == nil }
-            precondition(service.startCalls == 0 && model.queueRecoveryPaused)
+            verify(service.startCalls == 0 && model.queueRecoveryPaused)
             model.disconnect()
         }
         print("PENDING_PASS gateway local absence cannot replace exact terminal proof")
@@ -942,7 +942,7 @@ extension ModelTests {
             let receipt = ActiveTurnRecovery(runID: "expired-manual", historyEnd: 0,
                 knownIDs: [], text: "original", attachmentPaths: [])
             let encoded = try JSONEncoder().encode(receipt)
-            precondition(store.saveActiveRun(encoded).succeeded)
+            verify(store.saveActiveRun(encoded).succeeded)
             let service = PendingRecoveryService()
             service.statusUnknown = true
             service.unavailableRunID = receipt.runID
@@ -952,23 +952,23 @@ extension ModelTests {
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await model.load()
             if let probe = model.activeRunProbeTask { await probe.value }
-            precondition(model.canConfirmEndedRunLocally && !model.canSend && service.userReleaseCalls == 0)
+            verify(model.canConfirmEndedRunLocally && !model.canSend && service.userReleaseCalls == 0)
             let denied = await model.confirmEndedRunLocally()
-            precondition(!denied && model.activeTurnRecovery == receipt && !model.canSend)
+            verify(!denied && model.activeTurnRecovery == receipt && !model.canSend)
             service.allowUserRelease = true
             let confirmed = await model.confirmEndedRunLocally()
-            precondition(confirmed && model.canSend && store.loadActiveRun().value == nil &&
+            verify(confirmed && model.canSend && store.loadActiveRun().value == nil &&
                          model.queueUserPaused && model.automaticReconciliationTask == nil &&
                          service.startCalls == 0 && service.userReleaseCalls == 2)
             model.disconnect()
             let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await restored.load()
-            precondition(restored.canSend && restored.queueUserPaused && service.startCalls == 0)
+            verify(restored.canSend && restored.queueUserPaused && service.startCalls == 0)
             service.failStart = false
             service.carriesRunSubmissionIdentity = true
             restored.draft = "a new explicit message"
             _ = await restored.send()
-            precondition(service.startCalls == 1 && service.sent.last?.0 == "a new explicit message",
+            verify(service.startCalls == 1 && service.sent.last?.0 == "a new explicit message",
                          "the original session can actually submit a new turn after recovery")
             restored.disconnect()
         }
@@ -986,10 +986,10 @@ extension ModelTests {
             service.rows += [["id": "sent", "role": "user", "content": "lost response"],
                              ["id": "reply", "role": "assistant", "content": "answer"]]
             let result = await model.reconcilePending()
-            precondition(result == .failed && model.pendingDeliveryIsVerified &&
+            verify(result == .failed && model.pendingDeliveryIsVerified &&
                          model.canConfirmPendingEndedLocally && !model.canSend && !model.canResendPending)
             let confirmed = await model.confirmDeliveredPendingEndedLocally()
-            precondition(confirmed && model.canSend && model.pendingSend == nil &&
+            verify(confirmed && model.canSend && model.pendingSend == nil &&
                           model.queueUserPaused && service.startCalls == 2)
             model.disconnect()
         }
@@ -1009,17 +1009,17 @@ extension ModelTests {
                 composerText: "queued", origin: .userInput, automaticAfterStreamID: nil,
                 delivery: .submitting, historyEnd: 0, knownIDs: [], submittedAt: 1, submissionKey: key)
             let encoded = ChatSendQueueCodec.encode([orphan])!
-            precondition(store.saveQueued(encoded).succeeded)
+            verify(store.saveQueued(encoded).succeeded)
             let service = PendingRecoveryService()
             service.rows = [["id": "sent", "role": "user", "content": "queued"],
                             ["id": "answer", "role": "assistant", "content": "complete"]]
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await model.load()
-            precondition(model.pendingSend?.submissionKey == key &&
+            verify(model.pendingSend?.submissionKey == key &&
                          model.pendingSend?.queuedTurnID == orphan.id && !model.canSend &&
                          model.pendingDeliveryIsVerified && service.startCalls == 0)
             let confirmed = await model.confirmDeliveredPendingEndedLocally()
-            precondition(confirmed && model.canSend && model.pendingSend == nil &&
+            verify(confirmed && model.canSend && model.pendingSend == nil &&
                          model.queuedTurns.isEmpty && service.startCalls == 0 && model.queueUserPaused)
             model.disconnect()
         }
@@ -1041,7 +1041,7 @@ extension ModelTests {
             let receipt = ActiveTurnRecovery(runID: "long-run", historyEnd: 0,
                 knownIDs: [], text: "long task", attachmentPaths: [])
             let encodedReceipt = try JSONEncoder().encode(receipt)
-            precondition(longStore.saveActiveRun(encodedReceipt).succeeded)
+            verify(longStore.saveActiveRun(encodedReceipt).succeeded)
             let service = PendingRecoveryService()
             service.historyPageLimit = 60
             service.rows = [["id": "new-user", "role": "user", "content": "long task"]]
@@ -1070,23 +1070,23 @@ extension ModelTests {
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: longStore)
             await model.load()
             if let probe = model.activeRunProbeTask { await probe.value }
-            precondition(!model.canSend && service.startCalls == 0,
+            verify(!model.canSend && service.startCalls == 0,
                          "60-row tail must not release the send lock or replay a POST")
             let verified = await model.reconcileLongAcceptedRun()
             if scenario == "complete" || scenario == "background-notice" {
-                precondition(verified && model.canSend
+                verify(verified && model.canSend
                              && longStore.loadActiveRun().value == nil,
                              "contiguous long history and stable tail must settle receipt")
             } else {
-                precondition(!verified && !model.canSend
+                verify(!verified && !model.canSend
                              && longStore.loadActiveRun().value != nil,
                              "ambiguous/changed long history must remain fail-closed")
             }
             if scenario == "still-running" || scenario == "other-run" {
-                precondition(service.historyPageCalls == 0 && service.startCalls == 0,
+                verify(service.historyPageCalls == 0 && service.startCalls == 0,
                              "a live current or competing run prevents lookback")
             } else {
-                precondition(service.historyPageCalls >= 2 && service.startCalls == 0,
+                verify(service.historyPageCalls >= 2 && service.startCalls == 0,
                              "verification pages history without replaying a POST")
             }
             model.disconnect()
@@ -1101,23 +1101,23 @@ extension ModelTests {
         busyService.holdHistory = true
         let checking = Task { await busy.reconcilePending() }
         try await eventually { busyService.historyWait != nil }
-        precondition(!busy.canResendPending && !busy.canSend)
+        verify(!busy.canResendPending && !busy.canSend)
         let inFlightGeneration = busy.revision
         await busy.refresh(silent: true)
-        precondition(busy.reconciling && busy.revision == inFlightGeneration,
+        verify(busy.reconciling && busy.revision == inFlightGeneration,
                      "ordinary refresh cannot revoke the pending reconciliation owner")
         busy.discardPending()
-        precondition(busy.transcript.messages.last?.delivery == .unconfirmed,
+        verify(busy.transcript.messages.last?.delivery == .unconfirmed,
                      "discard must not race an in-flight reconciliation")
         let blockedRetry = await busy.resendPending()
-        precondition(!blockedRetry && busyService.startCalls == 1)
+        verify(!blockedRetry && busyService.startCalls == 1)
         let snapshot = try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
             "session_id": "test", "messages": busyService.rows, "read_only": false
         ]))
         busyService.historyWait?.resume(returning: snapshot)
         busyService.historyWait = nil
         let checked = await checking.value
-        precondition(checked == .absent && busy.canResendPending)
+        verify(checked == .absent && busy.canResendPending)
         busy.disconnect()
         print("PENDING_PASS in-flight GET locks retry and discard until its authoritative result")
     }

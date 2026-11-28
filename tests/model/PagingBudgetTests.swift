@@ -67,12 +67,12 @@ func runPagingBudgetTests() async throws {
         let service = PagedHistoryService(initial: initial, pages: [1000: page])
         let model = NativeChatModel(sessionID: sessionID, api: service)
         await model.load()
-        precondition(model.olderOffset == 1000 && model.transcript.messages.count == 900)
+        verify(model.olderOffset == 1000 && model.transcript.messages.count == 900)
         await model.loadOlder()
-        precondition(model.transcript.messages.count == 1000, "accepted page must stay mounted")
-        precondition(model.transcript.messages.first?.id == "row-900", "prepended page must be visible")
-        precondition(model.olderOffset == 900, "cursor advances only with an accepted page")
-        precondition(model.olderLimitReached == false)
+        verify(model.transcript.messages.count == 1000, "accepted page must stay mounted")
+        verify(model.transcript.messages.first?.id == "row-900", "prepended page must be visible")
+        verify(model.olderOffset == 900, "cursor advances only with an accepted page")
+        verify(model.olderLimitReached == false)
         print("PAGING_PASS accepted page prepends and advances cursor")
     }
 
@@ -84,14 +84,14 @@ func runPagingBudgetTests() async throws {
         let service = PagedHistoryService(initial: initial, pages: [1000: page])
         let model = NativeChatModel(sessionID: sessionID, api: service)
         await model.load()
-        precondition(model.transcript.messages.count == 2000)
+        verify(model.transcript.messages.count == 2000)
         await model.loadOlder()
-        precondition(model.transcript.messages.count == 2000, "refused page must not mutate the window")
-        precondition(model.transcript.messages.first?.id == "row-1000")
-        precondition(model.olderOffset == 1000, "refused page must not advance the cursor")
-        precondition(model.olderLimitReached && model.notice != nil, "limit must be explained, not silent")
+        verify(model.transcript.messages.count == 2000, "refused page must not mutate the window")
+        verify(model.transcript.messages.first?.id == "row-1000")
+        verify(model.olderOffset == 1000, "refused page must not advance the cursor")
+        verify(model.olderLimitReached && model.notice != nil, "limit must be explained, not silent")
         await model.loadOlder()
-        precondition(service.calls.filter { $0 == 1000 }.count == 1, "a refused range must not be re-requested")
+        verify(service.calls.filter { $0 == 1000 }.count == 1, "a refused range must not be re-requested")
         print("PAGING_PASS over-budget page refused without moving cursor")
     }
 
@@ -104,8 +104,8 @@ func runPagingBudgetTests() async throws {
         let model = NativeChatModel(sessionID: sessionID, api: service)
         await model.load()
         await model.loadOlder()
-        precondition(model.transcript.messages.count == 100, "duplicate rows must not grow the window")
-        precondition(model.olderOffset == 900)
+        verify(model.transcript.messages.count == 100, "duplicate rows must not grow the window")
+        verify(model.olderOffset == 900)
         print("PAGING_PASS duplicate page stays deduplicated")
     }
 
@@ -119,9 +119,9 @@ func runPagingBudgetTests() async throws {
         // Fail only the older-page request; the first load must stay usable.
         service.failure = URLError(.timedOut)
         await model.loadOlder()
-        precondition(model.transcript.messages.count == 100)
-        precondition(model.olderOffset == 1000, "failed page must not move the cursor")
-        precondition(model.error != nil)
+        verify(model.transcript.messages.count == 100)
+        verify(model.olderOffset == 1000, "failed page must not move the cursor")
+        verify(model.error != nil)
         print("PAGING_PASS failed page keeps cursor and reports error")
     }
 
@@ -134,8 +134,8 @@ func runPagingBudgetTests() async throws {
         let model = NativeChatModel(sessionID: sessionID, api: service)
         await model.load()
         await model.loadOlder()
-        precondition(model.transcript.messages.count == 100)
-        precondition(model.olderOffset == 1000)
+        verify(model.transcript.messages.count == 100)
+        verify(model.olderOffset == 1000)
         print("PAGING_PASS empty page changes nothing")
     }
 
@@ -148,7 +148,7 @@ func runPagingBudgetTests() async throws {
         let model = NativeChatModel(sessionID: sessionID, api: service)
         await model.load()
         await model.loadOlder()
-        precondition(model.transcript.tools.contains { $0.id == "tool-999" && $0.afterMessageID == "row-999" },
+        verify(model.transcript.tools.contains { $0.id == "tool-999" && $0.afterMessageID == "row-999" },
                      "tool anchored to the accepted page must be kept")
         print("PAGING_PASS anchored tool kept with its page")
     }
@@ -165,14 +165,14 @@ func runPagingBudgetTests() async throws {
         await model.load()
         model.draft = "do a long analysis"
         let started = await model.send()
-        precondition(started && model.running && model.canLoadOlderHistory,
+        verify(started && model.running && model.canLoadOlderHistory,
                      "live assistant must allow historical paging")
         await model.loadOlder()
-        precondition(model.olderOffset == 900 && model.running && model.streamID == "stream",
+        verify(model.olderOffset == 900 && model.running && model.streamID == "stream",
                      "older GET preserves stream identity and advances only the history cursor")
-        precondition(model.transcript.messages.first?.id == "row-900",
+        verify(model.transcript.messages.first?.id == "row-900",
                      "history is prepended while the assistant keeps running")
-        precondition(service.calls.filter { $0 == 1000 }.count == 1,
+        verify(service.calls.filter { $0 == 1000 }.count == 1,
                      "one request is issued for the old cursor")
         model.disconnect()
     }
@@ -193,14 +193,14 @@ func runPagingBudgetTests() async throws {
             if service.pendingOlder != nil { break }
             await Task.yield()
         }
-        precondition(service.pendingOlder != nil, "older request must be in flight")
+        verify(service.pendingOlder != nil, "older request must be in flight")
         cancelled.cancel()
         service.pendingOlder?.resume(throwing: CancellationError())
         service.pendingOlder = nil
         await cancelled.value
-        precondition(model.error == nil && model.olderOffset == 1000,
+        verify(model.error == nil && model.olderOffset == 1000,
                      "cancelled older GET never mutates history or shows a paging error")
-        precondition(model.transcript.messages.count == 100,
+        verify(model.transcript.messages.count == 100,
                      "cancelled older page retains existing history")
 
         // Cancellation followed by a late *successful* history result is
@@ -210,12 +210,12 @@ func runPagingBudgetTests() async throws {
             if service.pendingOlder != nil { break }
             await Task.yield()
         }
-        precondition(service.pendingOlder != nil, "late page fixture must be in flight")
+        verify(service.pendingOlder != nil, "late page fixture must be in flight")
         model.disconnect()
         service.pendingOlder?.resume(returning: page)
         service.pendingOlder = nil
         await late.value
-        precondition(model.olderOffset == 1000 && model.transcript.messages.count == 100,
+        verify(model.olderOffset == 1000 && model.transcript.messages.count == 100,
                      "late successful page after disconnect must not prepend or advance cursor")
         print("PAGING_PASS cancellation and late success cannot corrupt a retired session")
     }

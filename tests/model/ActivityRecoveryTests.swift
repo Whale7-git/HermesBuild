@@ -31,7 +31,7 @@ import Foundation
         if authFailure { throw URLError(.userAuthenticationRequired) }
         if failHistory { throw URLError(.notConnectedToInternet) }
         if let before {
-            precondition(before == 2)
+            verify(before == 2)
             return try ChatSnapshot(data: Data(#"{"session_id":"activity","messages":[{"id":"old-user","role":"user","content":"old"},{"id":"old-answer","role":"assistant","content":"old answer","tool_calls":[{"id":"old-tool","name":"read","done":true,"result":"old result"}]}]}"#.utf8))
         }
         if holdHistory { return try await withCheckedThrowingContinuation { pendingHistory = $0 } }
@@ -63,7 +63,7 @@ extension ModelTests {
     @MainActor static func activityRecoveryTests() async throws {
         var checks = 0
         func expect(_ condition: @autoclosure () -> Bool, _ label: String) {
-            checks += 1; precondition(condition(), label)
+            checks += 1; verify(condition(), label)
         }
         expect(ChatNoticeAction.choose(hasPendingSend: false, uncertain: true,
             persistenceIssue: false, recoveryDegraded: true) == .verifyStatus,

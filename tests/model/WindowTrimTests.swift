@@ -48,7 +48,7 @@ private func trimSnapshot(_ sessionID: String, rows: Range<Int>, offset: Int,
 func runWindowTrimTests() async throws {
     var checks = 0
     func check(_ value: @autoclosure () -> Bool, _ message: String) {
-        precondition(value(), message); checks += 1
+        verify(value(), message); checks += 1
     }
 
     // 1. 裁剪后不存在锚点失效的工具。

@@ -147,13 +147,13 @@ import Foundation
         await model.load()
         model.draft = "still accepted"
         let accepted = await model.send()
-        precondition(accepted && model.streamID == "run-1")
-        precondition(model.runRecoveryNoticeShown)
-        precondition(!model.uncertain && model.pendingSend == nil,
+        verify(accepted && model.streamID == "run-1")
+        verify(model.runRecoveryNoticeShown)
+        verify(!model.uncertain && model.pendingSend == nil,
                      "a recovery-store failure must not turn an accepted POST into an ambiguous send")
         service.recoveryUnavailable = false
         model.noteRunRecoveryState()
-        precondition(model.runRecoveryNoticeShown,
+        verify(model.runRecoveryNoticeShown,
                      "a later successful write must not hide the unrecoverable earlier run")
         model.disconnect()
     }
@@ -176,52 +176,52 @@ import Foundation
         let failingModel = NativeChatModel(sessionID: "draft-failure", api: SendSafetyService(),
                                            draftStore: failingStore)
         // Isolate a runtime draft-write outage from a cold unreadable store.
-        precondition(!failingModel.recoveryRecordsUnreadable && failingModel.localPersistenceIssues.isEmpty)
+        verify(!failingModel.recoveryRecordsUnreadable && failingModel.localPersistenceIssues.isEmpty)
         try FileManager.default.removeItem(at: failingRoot)
         try Data("not-a-directory".utf8).write(to: failingRoot)
         failingModel.draft = "must stay in memory"
         failingModel.recordLocalWrite(.failed(.diskWrite), kind: .draft)
-        precondition(failingModel.localPersistenceIssue?.kind == .draft)
-        precondition(failingModel.localPersistenceIssue?.failure == .diskWrite)
+        verify(failingModel.localPersistenceIssue?.kind == .draft)
+        verify(failingModel.localPersistenceIssue?.failure == .diskWrite)
         try FileManager.default.removeItem(at: failingRoot)
         let retried = failingStore.save("recovered text")
         failingModel.recordVerifiedLocalRetry(retried, kind: .draft)
-        precondition(retried.succeeded)
-        precondition(failingStore.load() == "recovered text")
-        precondition(failingModel.localPersistenceIssue == nil,
+        verify(retried.succeeded)
+        verify(failingStore.load() == "recovered text")
+        verify(failingModel.localPersistenceIssue == nil,
                      "a verified successful draft write clears only the draft issue")
         failingModel.recordLocalWrite(.failed(.diskWrite), kind: .draft)
         failingModel.recordLocalWrite(.failed(.diskWrite), kind: .runRecovery)
         failingModel.recordLocalWrite(.failed(.diskWrite), kind: .queue)
-        precondition(failingModel.localPersistenceIssues.count == 3 && failingModel.queuePersistenceFailed)
+        verify(failingModel.localPersistenceIssues.count == 3 && failingModel.queuePersistenceFailed)
         failingModel.recordVerifiedLocalRetry(.ok, kind: .queue)
-        precondition(failingModel.localPersistenceIssues.count == 2 &&
+        verify(failingModel.localPersistenceIssues.count == 2 &&
                      failingModel.localPersistenceIssue?.kind == .runRecovery)
         failingModel.recordSuccessfulLocalWrite(kind: .runRecovery)
-        precondition(failingModel.localPersistenceIssue?.kind == .draft,
+        verify(failingModel.localPersistenceIssue?.kind == .draft,
                      "one repaired category cannot hide another unsaved record")
         failingModel.recordSuccessfulLocalWrite(kind: .draft)
-        precondition(failingModel.localPersistenceIssue == nil)
+        verify(failingModel.localPersistenceIssue == nil)
 
         // Two files in the same category cannot acknowledge each other.
         failingModel.recordLocalWrite(.failed(.diskWrite), record: .pendingSend)
         failingModel.recordLocalWrite(.failed(.diskWrite), record: .queuedTurns)
         failingModel.recordSuccessfulLocalWrite(record: .queuedTurns)
-        precondition(failingModel.queuePersistenceFailed &&
+        verify(failingModel.queuePersistenceFailed &&
                      failingModel.localRecordIssues[.pendingSend] != nil)
         failingModel.recordLocalWrite(.failed(.diskWrite), record: .queuePause)
         failingModel.resumeQueueAfterRecovery()
-        precondition(failingModel.queueAutomaticDispatchPaused,
+        verify(failingModel.queueAutomaticDispatchPaused,
                      "automatic recovery cannot bypass an unsaved pause")
         failingModel.recordSuccessfulLocalWrite(record: .pendingSend)
-        precondition(failingModel.queuePersistenceFailed)
+        verify(failingModel.queuePersistenceFailed)
         failingModel.recordSuccessfulLocalWrite(record: .queuePause)
-        precondition(!failingModel.queuePersistenceFailed)
+        verify(!failingModel.queuePersistenceFailed)
         failingModel.recordLocalWrite(.failed(.diskWrite), record: .attachmentDraft)
         failingModel.recordSuccessfulLocalWrite(kind: .draft)
-        precondition(failingModel.localRecordIssues[.attachmentDraft] != nil)
+        verify(failingModel.localRecordIssues[.attachmentDraft] != nil)
         failingModel.recordSuccessfulLocalWrite(record: .attachmentDraft)
-        precondition(failingModel.localPersistenceIssue == nil)
+        verify(failingModel.localPersistenceIssue == nil)
     }
 
     // Queue persistence now consumes the actual storage result instead of
@@ -243,47 +243,47 @@ import Foundation
         let model = NativeChatModel(sessionID: "queue-save-result", api: service,
                                     draftStore: store)
         await model.load()
-        precondition(model.canSend && !model.pendingRecoveryUnreadable && !model.activeRecoveryUnreadable)
+        verify(model.canSend && !model.pendingRecoveryUnreadable && !model.activeRecoveryUnreadable)
         // Inject a write outage AFTER a healthy initialization. A cold unreadable
         // root is a different safety case and must never permit a new send.
         try FileManager.default.removeItem(at: root)
         try Data("not-a-directory".utf8).write(to: root)
         model.transition(to: .streaming(connected: true))
         model.sendMode = .queue; model.draft = "wait"; _ = await model.send()
-        precondition(model.localPersistenceIssue?.kind == .queue)
-        precondition(model.localPersistenceIssue?.failure == .diskWrite)
-        precondition(model.queueSaveFailed)
-        precondition(model.queuedTurns.count == 1,
+        verify(model.localPersistenceIssue?.kind == .queue)
+        verify(model.localPersistenceIssue?.failure == .diskWrite)
+        verify(model.queueSaveFailed)
+        verify(model.queuedTurns.count == 1,
                      "the complete queued turn remains usable in memory after the verified write fails")
         // Fail closed if storage is still broken when the turn becomes eligible.
         // A pending POST without durable evidence cannot be safely retried.
         model.transition(to: .idle)
         model.streamID = nil
-        precondition(model.canSend, "test setup must allow an otherwise valid send")
+        verify(model.canSend, "test setup must allow an otherwise valid send")
         let callsBeforeFailure = service.startCalls
         let blockedDispatch = await model.flushQueuedIfNeeded()
-        precondition(!blockedDispatch && service.startCalls == callsBeforeFailure,
+        verify(!blockedDispatch && service.startCalls == callsBeforeFailure,
                      "queue persistence failure must prevent the network POST")
-        precondition(model.queuedTurns.first?.delivery == .waiting,
+        verify(model.queuedTurns.first?.delivery == .waiting,
                      "failed pre-POST storage cannot leave a submitting state in memory")
-        precondition(!model.retryQueuePersistence().succeeded,
+        verify(!model.retryQueuePersistence().succeeded,
                      "an explicit retry reports the same verified failure")
         try FileManager.default.removeItem(at: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        precondition(model.validateLocalData().succeeded)
-        precondition(model.queueSaveFailed && model.localPersistenceIssue?.kind == .queue,
+        verify(model.validateLocalData().succeeded)
+        verify(model.queueSaveFailed && model.localPersistenceIssue?.kind == .queue,
                      "reading accessible old or absent files cannot acknowledge a failed newer write")
-        precondition(model.retryLocalMigration().succeeded && model.queueSaveFailed,
+        verify(model.retryLocalMigration().succeeded && model.queueSaveFailed,
                      "no-op migration cannot acknowledge the current queue")
         let repaired = model.retryQueuePersistence()
         model.recordVerifiedLocalRetry(repaired, kind: .queue)
-        precondition(repaired.succeeded && !model.queueSaveFailed &&
+        verify(repaired.succeeded && !model.queueSaveFailed &&
                      !model.queuePersistenceFailed &&
                      model.localPersistenceIssue?.kind == .draft,
                      "queue retry must not erase the independent draft write failure")
         let draftRetry = store.save(model.draft)
         model.recordVerifiedLocalRetry(draftRetry, kind: .draft)
-        precondition(draftRetry.succeeded && model.localPersistenceIssue == nil,
+        verify(draftRetry.succeeded && model.localPersistenceIssue == nil,
                      "each failed record clears only after its own verified repair")
         model.disconnect()
     }
@@ -305,26 +305,26 @@ import Foundation
             sessionID: "session", defaults: defaults, fileStore: fileStore)
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "session", api: service, draftStore: store)
-        precondition(model.pendingRecoveryUnreadable && model.activeRecoveryUnreadable)
+        verify(model.pendingRecoveryUnreadable && model.activeRecoveryUnreadable)
         await model.load()
-        precondition(!model.canSend && model.presentationState.needsVerification)
+        verify(!model.canSend && model.presentationState.needsVerification)
         model.draft = "never replay"
         let sent = await model.send()
-        precondition(!sent && service.startCalls == 0 && model.draft == "never replay")
+        verify(!sent && service.startCalls == 0 && model.draft == "never replay")
         model.abandonUnreadablePending()
         model.abandonUnreadableActiveRecovery()
-        precondition(model.pendingRecoveryUnreadable && model.activeRecoveryUnreadable && !model.canSend,
+        verify(model.pendingRecoveryUnreadable && model.activeRecoveryUnreadable && !model.canSend,
                      "failed local deletion cannot unlock an unreadable receipt")
-        precondition(model.draftRecoveryUnreadable)
+        verify(model.draftRecoveryUnreadable)
         // Storage becomes accessible, with the original draft still present.
         // A late composer/model publication must not replace it with empty text.
         try FileManager.default.removeItem(at: root)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        precondition(store.save("original retained draft").succeeded)
+        verify(store.save("original retained draft").succeeded)
         model.draft = ""
-        precondition(store.load() == "original retained draft")
-        precondition(model.restoreUnreadableDraft().succeeded)
-        precondition(!model.draftRecoveryUnreadable && model.draft == "original retained draft")
+        verify(store.load() == "original retained draft")
+        verify(model.restoreUnreadableDraft().succeeded)
+        verify(!model.draftRecoveryUnreadable && model.draft == "original retained draft")
         model.disconnect()
         print("COLD_STORAGE_LOCK_PASS unavailable receipts block POST and cannot be cleared by failed deletion")
     }
@@ -337,22 +337,22 @@ import Foundation
         let store = ChatDraftStore(instanceID: "repair", accountScope: "account",
             sessionID: "repair", defaults: defaults)
         let invalid = Data("bad queue".utf8)
-        precondition(store.saveQueued(invalid).succeeded)
+        verify(store.saveQueued(invalid).succeeded)
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "repair", api: service, draftStore: store)
         await model.load()
-        precondition(model.queueRecoveryUnreadable && !model.canSend)
+        verify(model.queueRecoveryUnreadable && !model.canSend)
         model.setQueuedTurns([])
-        precondition(store.loadQueued() == invalid)
-        precondition(!model.retryQueuePersistence().succeeded)
+        verify(store.loadQueued() == invalid)
+        verify(!model.retryQueuePersistence().succeeded)
         let recovered = ChatQueuedTurn(id: "repair-original", text: "original", attachments: [],
             composerText: "original", origin: .userInput, automaticAfterStreamID: nil,
             delivery: .submitting, historyEnd: 0, knownIDs: [], submittedAt: 1)
-        precondition(store.saveQueued(ChatSendQueueCodec.encode([recovered])).succeeded)
-        precondition(model.restoreUnreadableRecoveryRecords())
-        precondition(!model.queueRecoveryUnreadable && model.queuedTurns.first?.id == recovered.id)
-        precondition(model.queuedTurns.first?.delivery == .uncertain && model.queueRecoveryPaused)
-        precondition(!model.canSend && service.startCalls == 0)
+        verify(store.saveQueued(ChatSendQueueCodec.encode([recovered])).succeeded)
+        verify(model.restoreUnreadableRecoveryRecords())
+        verify(!model.queueRecoveryUnreadable && model.queuedTurns.first?.id == recovered.id)
+        verify(model.queuedTurns.first?.delivery == .uncertain && model.queueRecoveryPaused)
+        verify(!model.canSend && service.startCalls == 0)
         model.disconnect()
     }
 
@@ -365,14 +365,14 @@ import Foundation
         model.draft = "initial"; _ = await model.send()
         model.sendMode = .queue
         model.draft = "queued"; _ = await model.send()
-        precondition(model.queueUserPaused && model.queueAutomaticDispatchPaused,
+        verify(model.queueUserPaused && model.queueAutomaticDispatchPaused,
                      "enqueue must preserve explicit pause")
         model.pauseQueueForRecovery()
         model.resumeQueueAfterRecovery()
-        precondition(model.queueUserPaused && model.queueAutomaticDispatchPaused,
+        verify(model.queueUserPaused && model.queueAutomaticDispatchPaused,
                      "recovery cannot override user pause")
         model.setQueueAutomaticDispatchPaused(false)
-        precondition(!model.queueAutomaticDispatchPaused,
+        verify(!model.queueAutomaticDispatchPaused,
                      "explicit resume clears user pause after safe recovery")
         model.disconnect()
     }
@@ -387,23 +387,23 @@ import Foundation
         await model.load()
         model.draft = "work"; _ = await model.send()
         await model.stop()
-        precondition(model.stopping && !model.canSend && service.startCalls == 1,
+        verify(model.stopping && !model.canSend && service.startCalls == 1,
                      "stop acknowledgement alone must keep sending locked")
         await model.verifyPendingStop()
-        precondition(model.stopping && service.startCalls == 1,
+        verify(model.stopping && service.startCalls == 1,
                      "a still-running run cannot be marked stopped")
         // Simulate reopening an offscreen STOP runtime after SSE disappeared.
         model.streamTask?.cancel()
         model.streamTask = nil
         let previousProbes = service.stopProbeCalls
         await model.load()
-        precondition(model.stopping && !model.canSend &&
+        verify(model.stopping && !model.canSend &&
                      service.stopProbeCalls > previousProbes &&
                      service.stopCalls == 1 && service.startCalls == 1,
                      "reopening must verify the exact STOP instead of replacing its phase")
         service.active = nil
         try await ModelTests.eventually { !model.stopping }
-        precondition(model.canSend && service.startCalls == 1 && service.stopCalls == 1,
+        verify(model.canSend && service.startCalls == 1 && service.stopCalls == 1,
                      "bounded GET-only polling resolves terminal without repeating either POST")
         model.disconnect()
     }
@@ -418,13 +418,13 @@ import Foundation
         await model.load()
         model.draft = "work"; _ = await model.send()
         await model.stop()
-        precondition(model.stopping && model.uncertain && !model.canSend
+        verify(model.stopping && model.uncertain && !model.canSend
                      && !model.stopAcknowledged && model.stopRejectedStatusCode == code,
                      "HTTP \(code) must remain a rejected, locked STOP outcome")
-        precondition(service.active == "run-1" && service.startCalls == 1
+        verify(service.active == "run-1" && service.startCalls == 1
                      && service.stopCalls == 1,
                      "rejected STOP preserves the live Run and never repeats either POST")
-        precondition(model.notice?.contains("停止请求未被接受") == true,
+        verify(model.notice?.contains("停止请求未被接受") == true,
                      "rejected STOP status is shown distinctly from an accepted STOP")
         model.disconnect()
     }
@@ -438,13 +438,13 @@ import Foundation
         await model.load()
         model.draft = "work"; _ = await model.send()
         await model.stop()
-        precondition(model.stopping && model.uncertain && !model.canSend
+        verify(model.stopping && model.uncertain && !model.canSend
                      && !model.stopAcknowledged && model.stopRejectedStatusCode == nil,
                      "STOP timeout remains unknown and locked")
-        precondition(service.active == "run-1" && service.startCalls == 1
+        verify(service.active == "run-1" && service.startCalls == 1
                      && service.stopCalls == 1,
                      "STOP timeout is reconciled by GET without repeating POST")
-        precondition(model.notice?.contains("结果未知") == true,
+        verify(model.notice?.contains("结果未知") == true,
                      "STOP timeout is not presented as an HTTP rejection or success")
         model.disconnect()
     }
@@ -461,12 +461,12 @@ import Foundation
         model.draft = "still running"; _ = await model.send()
         await model.stop()
         try await ModelTests.eventually { service.stopProbeCalls >= 5 }
-        precondition(model.stopping && !model.canSend && service.startCalls == 1
+        verify(model.stopping && !model.canSend && service.startCalls == 1
                      && service.stopCalls == 1 && model.stopStatusPollTask != nil,
                      "continuous STOP status polling must not unlock or repeat a POST")
         service.active = nil
         try await ModelTests.eventually { !model.stopping }
-        precondition(model.canSend && service.stopCalls == 1 && service.startCalls == 1)
+        verify(model.canSend && service.stopCalls == 1 && service.startCalls == 1)
         model.disconnect()
     }
 
@@ -481,18 +481,18 @@ import Foundation
         model.draft = "first"; _ = await model.send()
         model.sendMode = .queue
         model.draft = "never auto-send"; _ = await model.send()
-        precondition(model.queuedTurns.count == 1)
+        verify(model.queuedTurns.count == 1)
         await model.stop()
-        precondition(model.stopping && model.queueRecoveryPaused)
+        verify(model.stopping && model.queueRecoveryPaused)
         service.frames.append(SSEFrame(event: "stream_end", data: "{}", id: "finish-after-stop"))
         try await ModelTests.eventually { model.buffer.terminal }
         // Give the stream task a chance to finish its async terminal branch.
         await Task.yield()
-        precondition(model.stopping && !model.canSend && service.startCalls == 1,
+        verify(model.stopping && !model.canSend && service.startCalls == 1,
                      "SSE terminal must preserve STOP lock and never dispatch the queued turn")
         service.active = nil
         await model.verifyPendingStop()
-        precondition(!model.stopping && service.startCalls == 1
+        verify(!model.stopping && service.startCalls == 1
                      && model.queuedTurns.count == 1 && model.queueAutomaticDispatchPaused,
                      "verified cancellation preserves unsent queue for explicit user action")
         model.disconnect()
@@ -509,10 +509,10 @@ import Foundation
         model.draft = "one stop"; _ = await model.send()
         await model.stop()
         model.disconnect()
-        precondition(model.stopping && model.suspended)
+        verify(model.stopping && model.suspended)
         service.active = nil
         await model.resumeForeground()
-        precondition(!model.stopping && !model.suspended
+        verify(!model.stopping && !model.suspended
                      && service.startCalls == 1 && service.stopCalls == 1,
                      "foreground resolves the original run using GET only, never a second POST")
         model.disconnect()
@@ -529,22 +529,22 @@ import Foundation
         let first = NativeChatModel(sessionID: "session-a",
                                     api: SendSafetyService(), draftStore: store)
         first.setQueueAutomaticDispatchPaused(true)
-        precondition(first.queueUserPaused && store.loadQueueUserPaused())
+        verify(first.queueUserPaused && store.loadQueueUserPaused())
         first.disconnect()
         let reopened = NativeChatModel(sessionID: "session-a",
                                        api: SendSafetyService(), draftStore: store)
-        precondition(reopened.queueUserPaused && reopened.queueAutomaticDispatchPaused,
+        verify(reopened.queueUserPaused && reopened.queueAutomaticDispatchPaused,
                      "manual pause survives relaunch even with empty queue")
         let other = ChatDraftStore(instanceID: "instance-a", accountScope: "account-b",
                                    sessionID: "session-a", defaults: defaults)
-        precondition(!other.loadQueueUserPaused(),
+        verify(!other.loadQueueUserPaused(),
                      "manual pause must not cross an account boundary")
         reopened.setQueueAutomaticDispatchPaused(false)
-        precondition(!store.loadQueueUserPaused(),
+        verify(!store.loadQueueUserPaused(),
                      "explicit resume persists independently of recovery state")
         let again = NativeChatModel(sessionID: "session-a",
                                     api: SendSafetyService(), draftStore: store)
-        precondition(!again.queueUserPaused,
+        verify(!again.queueUserPaused,
                      "new controller reads the explicitly resumed preference")
         again.disconnect()
         reopened.disconnect()
@@ -557,17 +557,17 @@ import Foundation
         await model.load(); model.draft = "first"; _ = await model.send()
         model.sendMode = .queue; model.draft = "image note"
         let accepted = await model.send(attachments: [image])
-        precondition(accepted && model.queuedText?.contains(image.name) == true)
+        verify(accepted && model.queuedText?.contains(image.name) == true)
         model.draft = "keep this newer draft"
         let duplicate = await model.send()
-        precondition(duplicate && model.draft.isEmpty)
-        precondition(model.queuedTurns.map(\.text) == ["image note", "keep this newer draft"])
-        precondition(model.queuedText?.contains("image note") == true)
+        verify(duplicate && model.draft.isEmpty)
+        verify(model.queuedTurns.map(\.text) == ["image note", "keep this newer draft"])
+        verify(model.queuedText?.contains("image note") == true)
         await model.stop()
-        precondition(service.startCalls == 1, "stopping a run never dispatches its queued turn")
+        verify(service.startCalls == 1, "stopping a run never dispatches its queued turn")
         let flushed = await model.flushQueuedIfNeeded()
-        precondition(flushed && service.sent.last?.1 == [image], "queue must retain uploaded refs")
-        precondition(model.queuedTurns.map(\.text) == ["keep this newer draft"])
+        verify(flushed && service.sent.last?.1 == [image], "queue must retain uploaded refs")
+        verify(model.queuedTurns.map(\.text) == ["keep this newer draft"])
         model.disconnect()
     }
 
@@ -585,38 +585,38 @@ import Foundation
                                     automaticAfterStreamID: "exact-run")
         model.setQueuedTurns([first, second])
         model.draft = "unrelated draft"
-        precondition(model.beginQueuedTurnEdit(id: first.id) == first)
-        precondition(model.beginQueuedTurnEdit(id: second.id) == nil)
-        precondition(ChatQueueDispatchPlan.make(turns: model.queuedTurns,
+        verify(model.beginQueuedTurnEdit(id: first.id) == first)
+        verify(model.beginQueuedTurnEdit(id: second.id) == nil)
+        verify(ChatQueueDispatchPlan.make(turns: model.queuedTurns,
             completedStreamID: "exact-run", paused: false, editing: true) == .blocked)
         let blocked = await model.flushQueuedIfNeeded()
-        precondition(!blocked && service.startCalls == 0)
+        verify(!blocked && service.startCalls == 0)
         model.removeQueuedTurn(id: first.id)
         model.setQueuedTurns([])
         model.moveQueuedTurn(id: second.id, before: first.id)
-        precondition(model.queuedTurns == [first, second])
-        precondition(model.commitQueuedTurnEdit(id: first.id, composerText: "edited"))
-        precondition(model.queuedTurns.map(\.id) == [first.id, second.id])
-        precondition(model.queuedTurns[0].attachments == [image])
-        precondition(model.queuedTurns[0].text == "edited")
-        precondition(model.queuedTurns[0].automaticAfterStreamID == "exact-run")
-        precondition(model.draft == "unrelated draft" && model.queueEditingTurnID == nil)
-        precondition(service.startCalls == 0, "saving cannot submit the turn")
+        verify(model.queuedTurns == [first, second])
+        verify(model.commitQueuedTurnEdit(id: first.id, composerText: "edited"))
+        verify(model.queuedTurns.map(\.id) == [first.id, second.id])
+        verify(model.queuedTurns[0].attachments == [image])
+        verify(model.queuedTurns[0].text == "edited")
+        verify(model.queuedTurns[0].automaticAfterStreamID == "exact-run")
+        verify(model.draft == "unrelated draft" && model.queueEditingTurnID == nil)
+        verify(service.startCalls == 0, "saving cannot submit the turn")
 
-        precondition(model.beginQueuedTurnEdit(id: second.id) != nil)
-        precondition(!model.commitQueuedTurnEdit(id: second.id, composerText: "  "))
+        verify(model.beginQueuedTurnEdit(id: second.id) != nil)
+        verify(!model.commitQueuedTurnEdit(id: second.id, composerText: "  "))
         model.cancelQueuedTurnEdit(id: second.id)
-        precondition(model.queuedTurns[1] == second)
+        verify(model.queuedTurns[1] == second)
         var unknown = second
         unknown.delivery = .uncertain
         model.setQueuedTurns([unknown])
-        precondition(model.beginQueuedTurnEdit(id: unknown.id) == nil)
+        verify(model.beginQueuedTurnEdit(id: unknown.id) == nil)
         let attachmentOnly = first.edited(composerText: " ",
             attachmentOnlyText: NativeChatModel.attachmentOnlyText)
-        precondition(attachmentOnly?.attachments == [image])
-        precondition(attachmentOnly?.origin == .systemPlaceholder)
-        precondition(attachmentOnly?.text == NativeChatModel.attachmentOnlyText)
-        precondition(model.draft == "unrelated draft")
+        verify(attachmentOnly?.attachments == [image])
+        verify(attachmentOnly?.origin == .systemPlaceholder)
+        verify(attachmentOnly?.text == NativeChatModel.attachmentOnlyText)
+        verify(model.draft == "unrelated draft")
         model.disconnect()
     }
 
@@ -631,44 +631,44 @@ import Foundation
         model.draft = "two"; _ = await model.send(attachments: [image])
         model.draft = "three"; _ = await model.send()
         let ids = model.queuedTurns.map(\.id)
-        precondition(ids.count == 3)
+        verify(ids.count == 3)
         model.moveQueuedTurn(id: ids[2], before: ids[0])
-        precondition(model.queuedTurns.map(\.text) == ["three", "one", "two"])
+        verify(model.queuedTurns.map(\.text) == ["three", "one", "two"])
         let movedIDs = model.queuedTurns.map(\.id)
-        precondition(model.updateQueuedTurn(id: movedIDs[0], text: "edited"))
-        precondition(model.queuedTurns.map(\.text) == ["edited", "one", "two"])
+        verify(model.updateQueuedTurn(id: movedIDs[0], text: "edited"))
+        verify(model.queuedTurns.map(\.text) == ["edited", "one", "two"])
         model.removeQueuedTurn(id: movedIDs[1])
-        precondition(model.queuedTurns.map(\.text) == ["edited", "two"])
-        precondition(model.queuedTurns[1].attachments == [image])
+        verify(model.queuedTurns.map(\.text) == ["edited", "two"])
+        verify(model.queuedTurns[1].attachments == [image])
         let reordered = ChatQueueOrdering.move(model.queuedTurns,
                                                fromOffsets: IndexSet(integer: 1),
                                                toOffset: 0)
-        precondition(reordered.map(\.text) == ["two", "edited"])
+        verify(reordered.map(\.text) == ["two", "edited"])
         let multiMoved = ChatQueueOrdering.move(
             reordered, fromOffsets: IndexSet([0, 1]), toOffset: 2)
-        precondition(multiMoved.map(\.text) == ["two", "edited"],
+        verify(multiMoved.map(\.text) == ["two", "edited"],
                      "moving every row preserves the bounded queue contents")
         model.setQueuedTurns(reordered)
-        precondition(model.queuedTurns.map(\.text) == ["two", "edited"])
+        verify(model.queuedTurns.map(\.text) == ["two", "edited"])
         model.setQueueAutomaticDispatchPaused(true)
         model.markQueuedTurnForManualDispatch(id: reordered[0].id)
         model.setQueueAutomaticDispatchPaused(false)
         await model.stop()
         model.markQueuedTurnForManualDispatch(id: reordered[0].id)
         let manual = await model.flushQueuedIfNeeded()
-        precondition(manual && service.sent.last?.0 == "two")
+        verify(manual && service.sent.last?.0 == "two")
 
         model.draft = "fill"; _ = await model.send()
         model.sendMode = .queue
         for index in 0..<18 {
             model.draft = "extra-\(index)"
             let accepted = await model.send()
-            precondition(accepted)
+            verify(accepted)
         }
-        precondition(model.queuedTurns.count == 20, "queue reaches its documented bound")
+        verify(model.queuedTurns.count == 20, "queue reaches its documented bound")
         model.draft = "overflow"
         let overflow = await model.send()
-        precondition(!overflow && model.queuedTurns.count == 20 && model.draft == "overflow")
+        verify(!overflow && model.queuedTurns.count == 20 && model.draft == "overflow")
         model.disconnect()
     }
 
@@ -690,13 +690,13 @@ import Foundation
             id: "waiting-b", text: "d", attachments: [], composerText: "d",
             origin: .userInput, automaticAfterStreamID: nil)
         let status = ChatQueueStatus(turns: [waitingA, submitting, uncertain, waitingB])
-        precondition(status.total == 4 && status.waiting == 2
+        verify(status.total == 4 && status.waiting == 2
                      && status.submitting == 1 && status.uncertain == 1)
-        precondition(status.summary == "2 条待发送 · 1 条正在提交 · 1 条待核对")
-        precondition(status.compactSummary == "4 条 · 1 条待核对")
+        verify(status.summary == "2 条待发送 · 1 条正在提交 · 1 条待核对")
+        verify(status.compactSummary == "4 条 · 1 条待核对")
         let prioritized = ChatQueueOrdering.prioritize(
             [waitingA, submitting, uncertain, waitingB])
-        precondition(prioritized.map(\.id) == [
+        verify(prioritized.map(\.id) == [
             "uncertain", "submitting", "waiting-a", "waiting-b"
         ], "uncertain first, stable ordinary order")
     }
@@ -710,7 +710,7 @@ import Foundation
         model.setQueueAutomaticDispatchPaused(true)
         service.completeCurrentTurn(id: "paused-end")
         try await ModelTests.eventually { !model.running && model.streamID == nil }
-        precondition(model.queueAutomaticDispatchPaused && model.queuedTurns.count == 1
+        verify(model.queueAutomaticDispatchPaused && model.queuedTurns.count == 1
                      && service.startCalls == 1,
                      "terminal evidence cannot override an existing queue pause")
         model.disconnect()
@@ -725,7 +725,7 @@ import Foundation
         model.sendMode = .queue; model.draft = "next"; _ = await model.send()
         service.frames.append(SSEFrame(event: "stream_end", data: #"{"status":"unknown"}"#, id: "unknown"))
         try await ModelTests.eventually { model.uncertain && !model.running }
-        precondition(model.completedReplies == 0 && service.startCalls == 1 &&
+        verify(model.completedReplies == 0 && service.startCalls == 1 &&
             model.queuedText == "next" && !model.canSend)
         model.disconnect()
     }
@@ -740,10 +740,10 @@ import Foundation
         model.draft = "third"; _ = await model.send()
         service.completeCurrentTurn(id: "run-1-end")
         try await ModelTests.eventually { service.startCalls == 2 }
-        precondition(model.queuedTurns.count == 1 && model.queuedTurns[0].text == "third")
+        verify(model.queuedTurns.count == 1 && model.queuedTurns[0].text == "third")
         service.completeCurrentTurn(id: "run-2-end")
         try await ModelTests.eventually { service.startCalls == 3 }
-        precondition(model.queuedTurns.isEmpty && service.sent.map(\.0) == ["first", "second", "third"])
+        verify(model.queuedTurns.isEmpty && service.sent.map(\.0) == ["first", "second", "third"])
         model.disconnect()
     }
 
@@ -766,11 +766,11 @@ import Foundation
             ["id": "original-answer", "role": "assistant", "content": "completed while away"]
         ]
         let restored = NativeChatModel(sessionID: "queue", api: nextService, draftStore: store)
-        precondition(restored.queueAutomaticDispatchPaused)
+        verify(restored.queueAutomaticDispatchPaused)
         await restored.load()
         restored.markQueuedTurnForManualDispatch(id: restored.queuedTurns[0].id)
         let sent = await restored.flushQueuedIfNeeded()
-        precondition(sent && nextService.sent.last?.0 == "wait")
+        verify(sent && nextService.sent.last?.0 == "wait")
         restored.disconnect()
     }
 
@@ -789,14 +789,14 @@ import Foundation
         ]
         let data = ChatSendQueueCodec.encode(turns)!
         let decoded = ChatSendQueueCodec.decode(data)!
-        precondition(decoded == turns)
+        verify(decoded == turns)
         var uncertain = turns
         uncertain[0].delivery = .uncertain
         let uncertainData = ChatSendQueueCodec.encode(uncertain)!
-        precondition(ChatSendQueueCodec.decode(uncertainData) == uncertain,
+        verify(ChatSendQueueCodec.decode(uncertainData) == uncertain,
                      "version 3 preserves an uncertain delivery state")
         uncertain[0].submissionKey = RunSubmissionIdentity.make()
-        precondition(ChatSendQueueCodec.decode(ChatSendQueueCodec.encode(uncertain)!) == uncertain,
+        verify(ChatSendQueueCodec.decode(ChatSendQueueCodec.encode(uncertain)!) == uncertain,
                      "keyed queue recovery preserves its exact submission key")
         let version2 = try JSONSerialization.data(withJSONObject: [
             "version": 2,
@@ -807,7 +807,7 @@ import Foundation
             ]]
         ])
         let migrated = ChatSendQueueCodec.decode(version2)
-        precondition(migrated?.count == 1 && migrated?[0].delivery == .waiting,
+        verify(migrated?.count == 1 && migrated?[0].delivery == .waiting,
                      "version 2 without delivery migrates to waiting")
         let duplicate = try JSONSerialization.data(withJSONObject: [
             "version": 2,
@@ -818,15 +818,15 @@ import Foundation
                  "system_placeholder": false, "automatic_after_stream_id": NSNull()]
             ]
         ])
-        precondition(ChatSendQueueCodec.decode(duplicate) == nil)
+        verify(ChatSendQueueCodec.decode(duplicate) == nil)
         let legacy = try JSONSerialization.data(withJSONObject: [
             "text": "legacy", "composer_text": "legacy",
             "attachments": [image.jsonObject], "system_placeholder": true
         ])
         let restored = ChatSendQueueCodec.decode(legacy)
-        precondition(restored?.count == 1 && restored?[0].text == "legacy")
-        precondition(restored?[0].attachments == [image] && restored?[0].origin == .systemPlaceholder)
-        precondition(restored?[0].automaticAfterStreamID == nil)
+        verify(restored?.count == 1 && restored?[0].text == "legacy")
+        verify(restored?[0].attachments == [image] && restored?[0].origin == .systemPlaceholder)
+        verify(restored?[0].automaticAfterStreamID == nil)
     }
 
     // A failed queued POST remains durable and locked. Explicit recovery first
@@ -837,22 +837,22 @@ import Foundation
         await model.load(); model.draft = "first"; _ = await model.send()
         model.sendMode = .queue; model.draft = "uncertain queued"; _ = await model.send()
         await model.stop()
-        precondition(service.startCalls == 1 && model.queuedTurns.count == 1)
+        verify(service.startCalls == 1 && model.queuedTurns.count == 1)
         service.failStart = true
         let failed = await model.flushQueuedIfNeeded()
-        precondition(!failed && service.startCalls == 2)
-        precondition(model.queuedTurns.first?.delivery == .uncertain)
-        precondition(model.uncertain && !model.canSend)
+        verify(!failed && service.startCalls == 2)
+        verify(model.queuedTurns.first?.delivery == .uncertain)
+        verify(model.uncertain && !model.canSend)
         let blocked = await model.flushQueuedIfNeeded()
-        precondition(!blocked && service.startCalls == 2,
+        verify(!blocked && service.startCalls == 2,
                      "uncertain queue cannot auto-dispatch twice")
         service.failStart = false
         let ready = await model.prepareQueuedTurnForRetry(id: model.queuedTurns[0].id)
-        precondition(ready && model.queuedTurns[0].delivery == .waiting)
-        precondition(!model.uncertain && model.canSend)
+        verify(ready && model.queuedTurns[0].delivery == .waiting)
+        verify(!model.uncertain && model.canSend)
         let retried = await model.flushQueuedIfNeeded()
-        precondition(retried && service.startCalls == 3 && model.queuedTurns.isEmpty)
-        precondition(service.sent.last?.0 == "uncertain queued")
+        verify(retried && service.startCalls == 3 && model.queuedTurns.isEmpty)
+        verify(service.sent.last?.0 == "uncertain queued")
         model.disconnect()
     }
 
@@ -871,10 +871,10 @@ import Foundation
         store.saveQueued(ChatSendQueueCodec.encode([turn]))
         let model = NativeChatModel(sessionID: "queue-restore",
                                     api: SendSafetyService(), draftStore: store)
-        precondition(model.queuedTurns.count == 1)
-        precondition(model.queuedTurns[0].delivery == .uncertain)
-        precondition(model.queuedTurns[0].automaticAfterStreamID == nil)
-        precondition(model.queueAutomaticDispatchPaused)
+        verify(model.queuedTurns.count == 1)
+        verify(model.queuedTurns[0].delivery == .uncertain)
+        verify(model.queuedTurns[0].automaticAfterStreamID == nil)
+        verify(model.queueAutomaticDispatchPaused)
         model.disconnect()
     }
 
@@ -899,13 +899,13 @@ import Foundation
         ]
         let model = NativeChatModel(sessionID: "queue-evidence",
                                     api: service, draftStore: store)
-        precondition(model.queuedTurns.first?.delivery == .uncertain)
+        verify(model.queuedTurns.first?.delivery == .uncertain)
         let callsBefore = service.startCalls
         let ready = await model.prepareQueuedTurnForRetry(id: "restart-delivered")
-        precondition(!ready && model.queuedTurns.isEmpty)
-        precondition(service.historyCalls == 1 && service.startCalls == callsBefore,
+        verify(!ready && model.queuedTurns.isEmpty)
+        verify(service.historyCalls == 1 && service.startCalls == callsBefore,
                      "a restored delivered POST is proven and never replayed")
-        precondition(!model.uncertain && model.canSend)
+        verify(!model.uncertain && model.canSend)
         model.disconnect()
     }
 
@@ -928,11 +928,11 @@ import Foundation
         let model = NativeChatModel(sessionID: "queue-evidence-absent",
                                     api: service, draftStore: store)
         let ready = await model.prepareQueuedTurnForRetry(id: "restart-absent")
-        precondition(ready && model.queuedTurns.first?.delivery == .waiting)
-        precondition(service.startCalls == 0, "reconciliation itself never POSTs")
+        verify(ready && model.queuedTurns.first?.delivery == .waiting)
+        verify(service.startCalls == 0, "reconciliation itself never POSTs")
         let sent = await model.flushQueuedIfNeeded()
-        precondition(sent && service.startCalls == 1 && service.sent.last?.0 == "send once")
-        precondition(model.queuedTurns.isEmpty)
+        verify(sent && service.startCalls == 1 && service.sent.last?.0 == "send once")
+        verify(model.queuedTurns.isEmpty)
         model.disconnect()
     }
 
@@ -949,7 +949,7 @@ import Foundation
             delivery: .uncertain, historyEnd: 1, knownIDs: ["older"], submittedAt: 1_700_000_000)
         model.setQueuedTurns([turn])
         let ready = await model.prepareQueuedTurnForRetry(id: turn.id)
-        precondition(!ready && model.queuedTurns.isEmpty && service.startCalls == 0 && service.historyCalls == 4,
+        verify(!ready && model.queuedTurns.isEmpty && service.startCalls == 0 && service.historyCalls == 4,
                      "three contiguous history pages plus head verification prove delivery without POST")
         model.disconnect()
     }
@@ -973,12 +973,12 @@ import Foundation
         let model = NativeChatModel(sessionID: "queue-legacy-evidence",
                                     api: service, draftStore: store)
         let ready = await model.prepareQueuedTurnForRetry(id: "legacy")
-        precondition(!ready && model.queuedTurns.count == 1)
-        precondition(service.historyCalls == 0 && service.startCalls == 0,
+        verify(!ready && model.queuedTurns.count == 1)
+        verify(service.historyCalls == 0 && service.startCalls == 0,
                      "a legacy record without boundary evidence stays fail-closed")
-        precondition(model.error?.contains("旧版本") == true)
+        verify(model.error?.contains("旧版本") == true)
         let edited = model.updateQueuedTurn(id: "legacy", text: "edited around the check")
-        precondition(!edited && model.queuedTurns.first?.text == "old",
+        verify(!edited && model.queuedTurns.first?.text == "old",
                      "an uncertain legacy turn cannot be edited around reconciliation")
         model.disconnect()
     }
@@ -993,16 +993,16 @@ import Foundation
         await model.stop()
         service.failStart = true
         _ = await model.flushQueuedIfNeeded()
-        precondition(model.queuedTurns.first?.delivery == .uncertain)
+        verify(model.queuedTurns.first?.delivery == .uncertain)
         service.historyRows.append([
             "id": "canonical", "role": "user", "content": "already delivered"
         ])
         let callsBeforeRecovery = service.startCalls
         let ready = await model.prepareQueuedTurnForRetry(id: model.queuedTurns[0].id)
-        precondition(!ready && model.queuedTurns.isEmpty)
-        precondition(service.startCalls == callsBeforeRecovery,
+        verify(!ready && model.queuedTurns.isEmpty)
+        verify(service.startCalls == callsBeforeRecovery,
                      "delivered reconciliation must not replay POST")
-        precondition(!model.uncertain && model.canSend)
+        verify(!model.uncertain && model.canSend)
         model.disconnect()
     }
 
@@ -1016,15 +1016,15 @@ import Foundation
         await model.stop()
         service.failStart = true
         _ = await model.flushQueuedIfNeeded()
-        precondition(model.queuedTurns.first?.delivery == .uncertain)
+        verify(model.queuedTurns.first?.delivery == .uncertain)
         service.historyRows.append([
             "id": "canonical-refresh", "role": "user", "content": "delivered by refresh"
         ])
         let callsBeforeRefresh = service.startCalls
         await model.refresh()
-        precondition(model.queuedTurns.isEmpty)
-        precondition(model.pendingSend == nil && !model.uncertain)
-        precondition(service.startCalls == callsBeforeRefresh,
+        verify(model.queuedTurns.isEmpty)
+        verify(model.pendingSend == nil && !model.uncertain)
+        verify(service.startCalls == callsBeforeRefresh,
                      "refresh settlement never replays the queued POST")
         model.disconnect()
     }
@@ -1036,10 +1036,10 @@ import Foundation
         await model.load(); model.draft = "first"; _ = await model.send()
         model.draft = ""
         let accepted = await model.send(attachments: [image])
-        precondition(accepted && service.steerCalls == 0 && model.queuedText != nil)
+        verify(accepted && service.steerCalls == 0 && model.queuedText != nil)
         await model.stop(); _ = await model.flushQueuedIfNeeded()
-        precondition(service.sent.last?.0 == ChatAttachmentPlaceholder.systemText)
-        precondition(service.sent.last?.1 == [image])
+        verify(service.sent.last?.0 == ChatAttachmentPlaceholder.systemText)
+        verify(service.sent.last?.1 == [image])
         model.disconnect()
     }
 
@@ -1052,10 +1052,10 @@ import Foundation
         let first = Task { await model.send() }
         try await ModelTests.eventually { service.pendingSteer != nil }
         let second = await model.send()
-        precondition(!second && service.steerCalls == 1 && model.sendingWhileRunning)
+        verify(!second && service.steerCalls == 1 && model.sendingWhileRunning)
         service.pendingSteer!.resume(returning: nil); service.pendingSteer = nil
         let accepted = await first.value
-        precondition(accepted && !model.sendingWhileRunning && model.draft.isEmpty)
+        verify(accepted && !model.sendingWhileRunning && model.draft.isEmpty)
         model.disconnect()
     }
 
@@ -1066,8 +1066,8 @@ import Foundation
         await model.load(); model.draft = "first"; _ = await model.send()
         model.sendMode = .interrupt; model.draft = "keep me"
         let accepted = await model.send()
-        precondition(!accepted && service.startCalls == 1 && model.draft == "keep me")
-        precondition(model.uncertain && !model.canSend)
+        verify(!accepted && service.startCalls == 1 && model.draft == "keep me")
+        verify(model.uncertain && !model.canSend)
         model.disconnect()
     }
 
@@ -1080,11 +1080,11 @@ import Foundation
         service.active = nil
         service.frames.append(SSEFrame(event: "cancel", data: "{}", id: "cancel"))
         try await ModelTests.eventually { !model.running && !model.reconciling }
-        precondition(service.startCalls == 1 && model.queuedText == "wait")
+        verify(service.startCalls == 1 && model.queuedText == "wait")
         model.draft = "a new explicit turn"; _ = await model.send()
         service.completeCurrentTurn(id: "new-turn-end")
         try await ModelTests.eventually { !model.running && !model.reconciling }
-        precondition(service.startCalls == 2 && model.queuedText == "wait",
+        verify(service.startCalls == 2 && model.queuedText == "wait",
                      "a later unrelated completion cannot dispatch a queue held after cancellation")
         model.disconnect()
     }
@@ -1107,11 +1107,11 @@ import Foundation
             ["id": "original-answer", "role": "assistant", "content": "completed while away"]
         ]
         let restored = NativeChatModel(sessionID: "queue", api: nextService, draftStore: store)
-        precondition(restored.queuedText?.contains(image.name) == true)
+        verify(restored.queuedText?.contains(image.name) == true)
         await restored.load()
-        precondition(nextService.startCalls == 0, "restored queue never auto-posts")
+        verify(nextService.startCalls == 0, "restored queue never auto-posts")
         _ = await restored.flushQueuedIfNeeded()
-        precondition(nextService.sent.last?.1 == [image] && store.loadQueued() == nil)
+        verify(nextService.sent.last?.1 == [image] && store.loadQueued() == nil)
         restored.disconnect()
     }
 
@@ -1127,16 +1127,16 @@ import Foundation
         model.setQueuedTurns([first, second])
         let stale = await model.dispatchSelectedQueuedTurn(id: "removed")
         let wrongFirst = await model.flushQueuedIfNeeded(expectedTurnID: "second")
-        precondition(!stale && !wrongFirst && service.startCalls == 0)
+        verify(!stale && !wrongFirst && service.startCalls == 0)
         var unresolved = first
         unresolved.delivery = .uncertain
         model.setQueuedTurns([unresolved, second])
         let blocked = await model.dispatchSelectedQueuedTurn(id: "second")
-        precondition(!blocked && model.queuedTurns.first?.id == "first" && service.startCalls == 0,
+        verify(!blocked && model.queuedTurns.first?.id == "first" && service.startCalls == 0,
                      "a waiting row cannot leapfrog unresolved original delivery")
         model.setQueuedTurns([first, second])
         let dispatched = await model.dispatchSelectedQueuedTurn(id: "second")
-        precondition(dispatched && service.sent.last?.0 == "second" &&
+        verify(dispatched && service.sent.last?.0 == "second" &&
                      model.queuedTurns.map(\.id) == ["first"])
         model.disconnect()
     }
@@ -1152,20 +1152,20 @@ import Foundation
         try await ModelTests.eventually { model.pendingApproval?.requestID == "reject-approval" }
         guard let approval = model.pendingApproval else { preconditionFailure("missing approval") }
         await model.respondToApproval("once", requestID: approval.id, expected: approval)
-        precondition(model.pendingApprovals.contains(approval) && model.error != nil)
+        verify(model.pendingApprovals.contains(approval) && model.error != nil)
         model.removePendingApproval(requestID: "reject-approval", runID: approval.runID,
             generation: approval.executionGeneration - 1)
-        precondition(model.pendingApprovals.contains(approval), "stale generation cannot resolve approval")
+        verify(model.pendingApprovals.contains(approval), "stale generation cannot resolve approval")
         service.clarifyOutcome = "rejected"
         service.clarify("reject-clarify", generation: 9, choices: ["one", "two"])
         try await ModelTests.eventually { model.pendingClarify?.requestID == "reject-clarify" }
         guard let clarify = model.pendingClarify else { preconditionFailure("missing clarify") }
         await model.respondToClarify("one", requestID: clarify.id, expected: clarify)
-        precondition(model.pendingClarifies.contains(clarify) && model.error != nil)
+        verify(model.pendingClarifies.contains(clarify) && model.error != nil)
         model.removePendingClarify(requestID: clarify.requestID, runID: clarify.runID, generation: 8)
-        precondition(model.pendingClarifies.contains(clarify), "old generation cannot resolve current clarify")
+        verify(model.pendingClarifies.contains(clarify), "old generation cannot resolve current clarify")
         model.removePendingClarify(requestID: clarify.requestID, runID: "wrong-run", generation: 9)
-        precondition(model.pendingClarifies.contains(clarify), "foreign Run cannot resolve clarify")
+        verify(model.pendingClarifies.contains(clarify), "foreign Run cannot resolve clarify")
         model.disconnect()
     }
 
@@ -1178,7 +1178,7 @@ import Foundation
         try await ModelTests.eventually { model.pendingApproval?.requestID == "old" }
         let response = Task { await model.respondToApproval("once") }
         try await ModelTests.eventually { service.pendingApproval != nil }
-        precondition(service.approvalCalls.count == 1
+        verify(service.approvalCalls.count == 1
                      && service.approvalCalls[0].0 == "old"
                      && service.approvalCalls[0].1 == 7
                      && service.approvalCalls[0].2 == "once",
@@ -1187,11 +1187,11 @@ import Foundation
         try await ModelTests.eventually { model.pendingApproval?.requestID == "new" }
         service.pendingApproval!.resume(returning: nil); service.pendingApproval = nil
         await response.value
-        precondition(model.pendingApproval?.requestID == "new" && !model.approving)
+        verify(model.pendingApproval?.requestID == "new" && !model.approving)
         service.frames.append(SSEFrame(event: "approval_resolved", data: "{\"request_id\":\"old\"}", id: "old-resolved"))
         service.frames.append(SSEFrame(event: "token", data: "{\"text\":\"settle\"}", id: "settle"))
         try await ModelTests.eventually { model.transcript.lastEventID == "settle" }
-        precondition(model.pendingApproval?.requestID == "new", "different request must stay visible")
+        verify(model.pendingApproval?.requestID == "new", "different request must stay visible")
         service.frames.append(SSEFrame(event: "approval_resolved", data: "{\"request_id\":\"new\"}", id: "new-resolved"))
         try await ModelTests.eventually { model.pendingApproval == nil }
         model.disconnect()
@@ -1210,22 +1210,22 @@ import Foundation
         service.approval("a1")
         service.frames.append(SSEFrame(event: "token", data: "{\"text\":\"seen\"}", id: "seen"))
         try await ModelTests.eventually { model.transcript.lastEventID == "seen" }
-        precondition(model.pendingApprovals.map(\.requestID) == ["a1", "a2"],
+        verify(model.pendingApprovals.map(\.requestID) == ["a1", "a2"],
                      "duplicate approval frame must upsert, not duplicate")
         service.holdApproval = false
         await model.respondToApproval("once")
-        precondition(service.approvalCalls.isEmpty,
+        verify(service.approvalCalls.isEmpty,
                      "an implicit approval cannot pick between multiple requests")
         service.frames.append(SSEFrame(event: "approval_resolved",
                                        data: "{\"request_id\":\"a1\"}", id: "a1-resolved"))
         service.frames.append(SSEFrame(event: "token", data: "{\"text\":\"seen\"}", id: "a1-seen"))
         try await ModelTests.eventually { model.transcript.lastEventID == "a1-seen" }
-        precondition(model.pendingApprovals.map(\.requestID) == ["a2"],
+        verify(model.pendingApprovals.map(\.requestID) == ["a2"],
                      "resolving one approval must preserve sibling requests")
-        precondition(!model.canRespondToApproval(requestID: "missing", choice: "once"),
+        verify(!model.canRespondToApproval(requestID: "missing", choice: "once"),
                      "a missing request ID must never fall back to another approval")
         await model.respondToApproval("once", requestID: "a1")
-        precondition(service.approvalCalls.isEmpty &&
+        verify(service.approvalCalls.isEmpty &&
                      model.pendingApprovals.map(\.id) == ["a2"],
                      "a stale card tap must not approve its surviving sibling")
         let staleApproval = model.pendingApprovals[0]
@@ -1234,7 +1234,7 @@ import Foundation
             detail: staleApproval.detail, command: staleApproval.command, choices: staleApproval.choices)
         model.pendingApprovals = [replacementApproval]
         await model.respondToApproval("once", requestID: staleApproval.id, expected: staleApproval)
-        precondition(service.approvalCalls.isEmpty && model.pendingApprovals == [replacementApproval],
+        verify(service.approvalCalls.isEmpty && model.pendingApprovals == [replacementApproval],
                      "same-ID newer approval cannot receive an old card's decision")
         let old = ChatPendingApproval(id: "old", runID: "old-run", requestID: "old",
                                       executionGeneration: 3,
@@ -1244,11 +1244,11 @@ import Foundation
                                           command: nil, choices: ["once"])
         model.pendingApprovals = [old, current]
         model.removePendingApprovals(for: "current-run")
-        precondition(model.pendingApprovals.map(\.id) == ["current"],
+        verify(model.pendingApprovals.map(\.id) == ["current"],
                      "snapshot reconciliation preserves the live run and removes stale requests")
         model.pendingApprovals = [old, current]
         model.removePendingApprovals(for: nil)
-        precondition(model.pendingApprovals.isEmpty,
+        verify(model.pendingApprovals.isEmpty,
                      "a nil active run invalidates every pending approval")
         model.disconnect()
     }
@@ -1260,25 +1260,25 @@ import Foundation
         await model.load(); model.draft = "go"; _ = await model.send()
         service.clarify("c1", generation: 7, choices: ["覆盖", "重命名"])
         try await ModelTests.eventually { model.pendingClarify?.requestID == "c1" }
-        precondition(model.pendingClarify?.executionGeneration == 7,
+        verify(model.pendingClarify?.executionGeneration == 7,
                      "clarify must keep execution_generation for the reply")
-        precondition(model.pendingClarify?.choices == ["覆盖", "重命名"],
+        verify(model.pendingClarify?.choices == ["覆盖", "重命名"],
                      "clarify choices are arbitrary text, not the approval whitelist")
         await model.respondToClarify("重命名")
-        precondition(service.clarifyCalls.count == 1,
+        verify(service.clarifyCalls.count == 1,
                      "one tap sends exactly one clarify reply")
-        precondition(service.clarifyCalls[0].0 == "c1" && service.clarifyCalls[0].1 == 7,
+        verify(service.clarifyCalls[0].0 == "c1" && service.clarifyCalls[0].1 == 7,
                      "the reply carries request_id and execution_generation")
-        precondition(service.clarifyCalls[0].2 == "重命名",
+        verify(service.clarifyCalls[0].2 == "重命名",
                      "the reply sends the raw answer text; the server owns parsing")
-        precondition(model.pendingClarify == nil, "a successful reply retires the card")
+        verify(model.pendingClarify == nil, "a successful reply retires the card")
 
         // 空答复不该发出去：服务端会当成空答案。
         service.clarify("c2", generation: 8)
         try await ModelTests.eventually { model.pendingClarify?.requestID == "c2" }
         let before = service.clarifyCalls.count
         await model.respondToClarify("   ")
-        precondition(service.clarifyCalls.count == before,
+        verify(service.clarifyCalls.count == before,
                      "an empty answer is not submitted")
 
         // settled 收卡片
@@ -1293,7 +1293,7 @@ import Foundation
                                        data: "{\"request_id\":\"other\"}", id: "other-settled"))
         service.frames.append(SSEFrame(event: "token", data: "{\"text\":\"settle\"}", id: "c3-settle"))
         try await ModelTests.eventually { model.transcript.lastEventID == "c3-settle" }
-        precondition(model.pendingClarify?.requestID == "c3",
+        verify(model.pendingClarify?.requestID == "c3",
                      "a settled frame for another request must not retire this card")
         model.disconnect()
     }
@@ -1311,21 +1311,21 @@ import Foundation
         service.clarify("q1", generation: 11)
         service.frames.append(SSEFrame(event: "token", data: "{\"text\":\"seen\"}", id: "q-seen"))
         try await ModelTests.eventually { model.transcript.lastEventID == "q-seen" }
-        precondition(model.pendingClarifies.map(\.requestID) == ["q1", "q2"],
+        verify(model.pendingClarifies.map(\.requestID) == ["q1", "q2"],
                      "duplicate clarify frame must upsert, not duplicate")
         let callsBeforeAmbiguousAnswer = service.clarifyCalls.count
         await model.respondToClarify("ambiguous")
-        precondition(service.clarifyCalls.count == callsBeforeAmbiguousAnswer,
+        verify(service.clarifyCalls.count == callsBeforeAmbiguousAnswer,
                      "an implicit clarification cannot pick between multiple requests")
         await model.respondToClarify("answer q1", requestID: "q1")
-        precondition(service.clarifyCalls.last?.0 == "q1"
+        verify(service.clarifyCalls.last?.0 == "q1"
                      && model.pendingClarifies.map(\.requestID) == ["q2"],
                      "answering one clarify must remove only that request")
-        precondition(!model.canRespondToClarify(requestID: "missing"),
+        verify(!model.canRespondToClarify(requestID: "missing"),
                      "a missing request ID must never fall back to another clarify")
         let callsBeforeStaleAnswer = service.clarifyCalls.count
         await model.respondToClarify("stale answer", requestID: "q1")
-        precondition(service.clarifyCalls.count == callsBeforeStaleAnswer &&
+        verify(service.clarifyCalls.count == callsBeforeStaleAnswer &&
                      model.pendingClarifies.map(\.id) == ["q2"],
                      "a stale card tap must not answer the surviving question")
         let oldQuestion = model.pendingClarifies[0]
@@ -1334,7 +1334,7 @@ import Foundation
             question: oldQuestion.question, choices: oldQuestion.choices, multiSelect: oldQuestion.multiSelect)
         model.pendingClarifies = [newQuestion]
         await model.respondToClarify("stale answer", requestID: oldQuestion.id, expected: oldQuestion)
-        precondition(service.clarifyCalls.count == callsBeforeStaleAnswer && model.pendingClarify?.executionGeneration == 13,
+        verify(service.clarifyCalls.count == callsBeforeStaleAnswer && model.pendingClarify?.executionGeneration == 13,
                      "same-ID newer clarification cannot receive an old card's answer")
         model.disconnect()
     }
@@ -1356,28 +1356,28 @@ import Foundation
         // 手工把第一条标成「正在提交」，模拟 POST 在途。
         // 不能走 `setQueuedTurns`：那个入口本身就会拒绝含 `.submitting` 的新数组
         // （那是它的另一条既有守卫），所以这里直接改模型持有的队列。
-        precondition(model.queuedTurns.count == 2)
+        verify(model.queuedTurns.count == 2)
         let inFlight = model.queuedTurns[0]
         model.queuedTurns[0].delivery = .submitting
-        precondition(model.queuedTurns[0].delivery == .submitting,
+        verify(model.queuedTurns[0].delivery == .submitting,
                      "the test fixture could not mark a turn as submitting")
 
         // 清空全部：必须整体拒绝，而不是静默清空。
         model.setQueuedTurns([])
-        precondition(model.queuedTurns.count == 2,
+        verify(model.queuedTurns.count == 2,
                      "P0: clearing must not drop the in-flight turn, got \(model.queuedTurns.count) rows")
-        precondition(model.queuedTurns[0].id == inFlight.id,
+        verify(model.queuedTurns[0].id == inFlight.id,
                      "P0: the in-flight record survives with its evidence intact")
-        precondition(model.queueClearRefusal != nil,
+        verify(model.queueClearRefusal != nil,
                      "P0: the refusal must be surfaced so the UI can explain why")
 
         // 在途项结束后（POST 有了结果，delivery 回到 waiting），清空应当恢复可用。
         // 这验证了拒绝是「因为确实在途」而不是永久锁死。
         model.queuedTurns[0].delivery = .waiting
         model.setQueuedTurns([])
-        precondition(model.queuedTurns.isEmpty,
+        verify(model.queuedTurns.isEmpty,
                      "once nothing is in flight, clearing works (got \(model.queuedTurns.count) rows)")
-        precondition(model.queueClearRefusal == nil, "the refusal clears on success")
+        verify(model.queueClearRefusal == nil, "the refusal clears on success")
 
         model.disconnect()
     }
@@ -1399,22 +1399,22 @@ import Foundation
         model.sendMode = .queue
         model.draft = "first"; _ = await model.send()
         model.draft = "queued-follow-up"; _ = await model.send()
-        precondition(model.queuedTurns.count == 1, "the follow-up is queued behind the active turn")
+        verify(model.queuedTurns.count == 1, "the follow-up is queued behind the active turn")
 
         // 等恢复耗尽（3 次退避）。
         try await ModelTests.eventually { service.historyCalls >= 2 && !model.running }
 
-        precondition(model.uncertain,
+        verify(model.uncertain,
                      "P0: an unproven finish must lock sending instead of pretending the turn ended")
-        precondition(model.queuedTurns.count == 1,
+        verify(model.queuedTurns.count == 1,
                      "P0: the queued turn must NOT be auto-dispatched on an unproven finish")
-        precondition(service.startCalls == 1,
+        verify(service.startCalls == 1,
                      "P0: no second POST was issued — got \(service.startCalls) start calls")
-        precondition(!model.canSend,
+        verify(!model.canSend,
                      "P0: unresolved completion must keep direct sending disabled")
-        precondition(model.queueRecoveryPaused && model.queueAutomaticDispatchPaused,
+        verify(model.queueRecoveryPaused && model.queueAutomaticDispatchPaused,
                      "the unresolved run must retain the actual queue pause, independent of notice ownership")
-        precondition(model.activity == .needsVerification && (model.presentationState.showsNotice || model.presentationState.showsProgress),
+        verify(model.activity == .needsVerification && (model.presentationState.showsNotice || model.presentationState.showsProgress),
                      "unresolved completion must remain visible even if the exact receipt probe replaces the notice")
         model.disconnect()
     }
@@ -1442,14 +1442,14 @@ import Foundation
         }
         let unique = try snap(one), collision = try snap(many)
         let absent = try snap(base), stale = try snap(one, readOnly: true)
-        precondition(manual.resolution(in: unique) == .delivered
+        verify(manual.resolution(in: unique) == .delivered
                      && queue.resolution(in: unique) == .delivered)
-        precondition(manual.resolution(in: collision) == .failed
+        verify(manual.resolution(in: collision) == .failed
                      && queue.resolution(in: collision) == .failed,
                      "another new writer makes the only matching row ambiguous")
-        precondition(manual.resolution(in: absent) == .absent
+        verify(manual.resolution(in: absent) == .absent
                      && queue.resolution(in: absent) == .absent)
-        precondition(manual.resolution(in: stale) == .failed
+        verify(manual.resolution(in: stale) == .failed
                      && queue.resolution(in: stale) == .failed,
                      "read-only history is not authoritative delivery evidence")
     }
@@ -1464,14 +1464,14 @@ import Foundation
         var manual = NativeChatModel.PendingSend(id: "local-manual", text: "same",
             attachments: [], composerText: "same", historyEnd: 1, knownIDs: ["old"],
             createdAt: 1, origin: .userInput)
-        precondition(model.acknowledgeDeliveredQueuedTurn(matching: manual))
-        precondition(model.queuedTurns == [turn], "manual receipt cannot consume an identical queue row")
+        verify(model.acknowledgeDeliveredQueuedTurn(matching: manual))
+        verify(model.queuedTurns == [turn], "manual receipt cannot consume an identical queue row")
         manual.queuedTurnID = "another-queue"
-        precondition(model.acknowledgeDeliveredQueuedTurn(matching: manual) && model.queuedTurns == [turn])
+        verify(model.acknowledgeDeliveredQueuedTurn(matching: manual) && model.queuedTurns == [turn])
         manual.queuedTurnID = turn.id
         let decoded = try JSONDecoder().decode(NativeChatModel.PendingSend.self, from: JSONEncoder().encode(manual))
-        precondition(decoded.queuedTurnID == turn.id)
-        precondition(model.acknowledgeDeliveredQueuedTurn(matching: decoded) && model.queuedTurns.isEmpty)
+        verify(decoded.queuedTurnID == turn.id)
+        verify(model.acknowledgeDeliveredQueuedTurn(matching: decoded) && model.queuedTurns.isEmpty)
         model.disconnect()
     }
 
@@ -1490,9 +1490,9 @@ import Foundation
         let receipt = ActiveTurnRecovery(runID: "accepted", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "earlier", queuedTurnID: queued.id)
         model.activeTurnRecovery = receipt
-        precondition(model.settleAcceptedReceipt(receipt))
-        precondition(model.pendingSend?.id == "unrelated" && model.queuedTurns.isEmpty)
-        precondition(model.clearPendingSend(expectedID: "earlier") == false)
+        verify(model.settleAcceptedReceipt(receipt))
+        verify(model.pendingSend?.id == "unrelated" && model.queuedTurns.isEmpty)
+        verify(model.clearPendingSend(expectedID: "earlier") == false)
         model.disconnect()
     }
 
@@ -1514,13 +1514,13 @@ import Foundation
         service.beforeStart = {
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self, from: store.loadPending().value!)
             let queue = ChatSendQueueCodec.decode(store.loadQueuedResult().value!)!
-            precondition(queue.first?.submissionKey == pending.submissionKey &&
+            verify(queue.first?.submissionKey == pending.submissionKey &&
                          pending.submissionKey == service.receivedKeys.last!)
         }
         let accepted = await model.flushQueuedIfNeeded()
-        precondition(accepted && model.queuedTurns.isEmpty && model.pendingSend == nil)
+        verify(accepted && model.queuedTurns.isEmpty && model.pendingSend == nil)
         let receipt = try JSONDecoder().decode(ActiveTurnRecovery.self, from: store.loadActiveRun().value!)
-        precondition(receipt.submissionKey == service.receivedKeys.last! && service.startCalls == 1)
+        verify(receipt.submissionKey == service.receivedKeys.last! && service.startCalls == 1)
         service.beforeStart = nil
         model.disconnect()
     }
@@ -1544,11 +1544,11 @@ import Foundation
             text: "same", attachmentPaths: [], pendingSendID: "same-pending",
             queuedTurnID: queued.id, submissionKey: other)
         model.activeTurnRecovery = receipt
-        precondition(!model.settleAcceptedReceipt(receipt) && model.queuedTurns == [queued] &&
+        verify(!model.settleAcceptedReceipt(receipt) && model.queuedTurns == [queued] &&
                      model.pendingSend?.submissionKey == key)
         receipt.submissionKey = key
         model.activeTurnRecovery = receipt
-        precondition(model.settleAcceptedReceipt(receipt) && model.queuedTurns.isEmpty && model.pendingSend == nil)
+        verify(model.settleAcceptedReceipt(receipt) && model.queuedTurns.isEmpty && model.pendingSend == nil)
         model.disconnect()
     }
 
@@ -1564,29 +1564,29 @@ import Foundation
         model.setQueuedTurns([pending])
         model.queuedTurns[0].delivery = .submitting
         model.setQueuedTurns([])
-        precondition(model.queuedTurns.count == 1
+        verify(model.queuedTurns.count == 1
                      && model.queuedTurns[0].id == pending.id
                      && model.queuedTurns[0].attachments == [image])
-        precondition(model.queueClearRefusal?.contains("正在发送") == true,
+        verify(model.queueClearRefusal?.contains("正在发送") == true,
                      "in-flight refusal must be visible to queue UI")
         model.queuedTurns[0].delivery = .waiting
         model.setQueuedTurns([])
-        precondition(model.queuedTurns.isEmpty && model.queueClearRefusal == nil,
+        verify(model.queuedTurns.isEmpty && model.queueClearRefusal == nil,
                      "a successful clear retires stale refusal feedback")
         model.setQueueAutomaticDispatchPaused(true)
         model.uncertain = true // An unresolved POST is the reason for recovery lock.
         model.pauseQueueForRecovery()
         model.setQueueAutomaticDispatchPaused(false)
-        precondition(model.queueRecoveryPaused && model.queueAutomaticDispatchPaused
+        verify(model.queueRecoveryPaused && model.queueAutomaticDispatchPaused
                      && !model.queueUserPaused,
                      "recovery lock cannot be overridden by user-resume intent")
         model.disconnect()
     }
-    precondition(!QueueEditorExitPolicy.needsDiscardConfirmation(
+    verify(!QueueEditorExitPolicy.needsDiscardConfirmation(
         editingID: nil, original: "a", current: "b"))
-    precondition(!QueueEditorExitPolicy.needsDiscardConfirmation(
+    verify(!QueueEditorExitPolicy.needsDiscardConfirmation(
         editingID: "turn", original: "same", current: "same"))
-    precondition(QueueEditorExitPolicy.needsDiscardConfirmation(
+    verify(QueueEditorExitPolicy.needsDiscardConfirmation(
         editingID: "turn", original: "original", current: "edited"))
 
     // Cold recovery rebuilds approval and clarification cards only from a
@@ -1607,11 +1607,11 @@ import Foundation
             hasIncompleteControl: false)
         let model = NativeChatModel(sessionID: "control-snapshot-restore", api: service)
         await model.load()
-        precondition(model.pendingApprovals.count == 1
+        verify(model.pendingApprovals.count == 1
                      && model.pendingApprovals.first?.runID == "run-1"
                      && model.pendingApprovals.first?.requestID == "approval-1",
                      "cold snapshot restores the approval card for the exact Run")
-        precondition(model.pendingClarifies.count == 1
+        verify(model.pendingClarifies.count == 1
                      && model.pendingClarifies.first?.runID == "run-1"
                      && model.pendingClarifies.first?.requestID == "clarify-1"
                      && model.pendingClarifies.first?.executionGeneration == 7,
@@ -1633,18 +1633,18 @@ import Foundation
         let unknownSnapshot = try ChatSnapshot(
             data: JSONSerialization.data(withJSONObject: unknownObject), runStatusUnknown: true)
         try model.applySnapshot(unknownSnapshot)
-        precondition(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 1,
+        verify(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 1,
                      "unknown Run status preserves known approval and clarification cards")
 
         // Older Gateways omit the field; absence is not evidence that a known
         // approval/clarification has been resolved.
         try model.applySnapshot(try snapshot(nil))
-        precondition(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 1,
+        verify(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 1,
                      "missing Gateway capability preserves known pending cards")
 
         try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
             frames: [], hasIncompleteControl: false)))
-        precondition(model.pendingApprovals.isEmpty && model.pendingClarifies.isEmpty,
+        verify(model.pendingApprovals.isEmpty && model.pendingClarifies.isEmpty,
                      "an authoritative empty pending_controls list removes stale cards")
 
         let preserved = GatewayPendingControlSnapshot(
@@ -1655,17 +1655,17 @@ import Foundation
         // A new valid prompt in an incomplete status snapshot must not silently
         // revoke a previously known prompt.
         try model.applySnapshot(try snapshot(service.pendingControlSnapshot))
-        precondition(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 1,
+        verify(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 1,
                      "complete control projection re-establishes canonical cards")
         try model.applySnapshot(try snapshot(preserved))
-        precondition(model.pendingApprovals.count == 1
+        verify(model.pendingApprovals.count == 1
                      && model.pendingClarifies.count == 2
                      && model.uncertain && model.queueRecoveryPaused,
                      "partial projection preserves existing prompts and locks sending")
 
         try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
             frames: [], hasIncompleteControl: true)))
-        precondition(model.uncertain && model.queueRecoveryPaused
+        verify(model.uncertain && model.queueRecoveryPaused
                      && model.notice?.contains("暂时未能完整加载") == true,
                      "incomplete control data fails closed and preserves the send lock")
         model.disconnect()

@@ -58,17 +58,17 @@ func runSendModeTests() async {
         await model.load(silent: true)
         model.draft = "先跑着"
         _ = await model.send()
-        precondition(model.running, "首条应进入运行态")
+        verify(model.running, "首条应进入运行态")
 
         model.sendMode = .steer
         model.draft = "顺便看下日志"
         let accepted = await model.send()
-        precondition(accepted, "运行中 steer 应被本地接受")
-        precondition(service.steerCalls == 1, "steer 应只调用一次")
-        precondition(service.lastSteerText == "顺便看下日志", "steer 文本必须原样送出")
-        precondition(model.draft.isEmpty, "受理后清空草稿")
-        precondition(model.queuedText == nil, "受理不应进入队列")
-        precondition(service.startCalls == 1, "steer 不发起新的一轮")
+        verify(accepted, "运行中 steer 应被本地接受")
+        verify(service.steerCalls == 1, "steer 应只调用一次")
+        verify(service.lastSteerText == "顺便看下日志", "steer 文本必须原样送出")
+        verify(model.draft.isEmpty, "受理后清空草稿")
+        verify(model.queuedText == nil, "受理不应进入队列")
+        verify(service.startCalls == 1, "steer 不发起新的一轮")
         await model.stop()
     }
 
@@ -83,10 +83,10 @@ func runSendModeTests() async {
         model.sendMode = .steer
         model.draft = "这条进不去"
         _ = await model.send()
-        precondition(model.queuedText == "这条进不去", "被拒的 steer 必须留在队列里")
-        precondition(model.draft.isEmpty, "已转入队列，草稿应清空")
-        precondition(model.notice?.contains("排队") == true, "被拒必须提示改为排队")
-        precondition(service.startCalls == 1, "降级也不立刻发新的一轮")
+        verify(model.queuedText == "这条进不去", "被拒的 steer 必须留在队列里")
+        verify(model.draft.isEmpty, "已转入队列，草稿应清空")
+        verify(model.notice?.contains("排队") == true, "被拒必须提示改为排队")
+        verify(service.startCalls == 1, "降级也不立刻发新的一轮")
         await model.stop()
     }
 
@@ -101,9 +101,9 @@ func runSendModeTests() async {
         model.sendMode = .steer
         model.draft = "会失败"
         let accepted = await model.send()
-        precondition(!accepted, "失败不应报告成功")
-        precondition(model.draft == "会失败", "失败必须保留草稿")
-        precondition(model.queuedText == nil, "失败不能假装进了队列")
+        verify(!accepted, "失败不应报告成功")
+        verify(model.draft == "会失败", "失败必须保留草稿")
+        verify(model.queuedText == nil, "失败不能假装进了队列")
         await model.stop()
     }
 
@@ -117,9 +117,9 @@ func runSendModeTests() async {
         model.sendMode = .queue
         model.draft = "等会儿发"
         _ = await model.send()
-        precondition(model.queuedText == "等会儿发", "queue 应挂起")
-        precondition(service.startCalls == 1, "queue 运行中不立即发送")
-        precondition(service.steerCalls == 0, "queue 不走 steer")
+        verify(model.queuedText == "等会儿发", "queue 应挂起")
+        verify(service.startCalls == 1, "queue 运行中不立即发送")
+        verify(service.steerCalls == 0, "queue 不走 steer")
         await model.stop()
     }
 
@@ -133,17 +133,17 @@ func runSendModeTests() async {
         model.sendMode = .interrupt
         model.draft = "别跑了"
         _ = await model.send()
-        precondition(service.stopCalls == 1, "interrupt 必须先停止本轮")
-        precondition(service.startCalls == 2, "停止后应作为新消息发出")
-        precondition(model.queuedText == nil, "interrupt 不进入队列")
+        verify(service.stopCalls == 1, "interrupt 必须先停止本轮")
+        verify(service.startCalls == 2, "停止后应作为新消息发出")
+        verify(model.queuedText == nil, "interrupt 不进入队列")
         await model.stop()
     }
 }
 @MainActor
 func runQueuePresentationTests() {
-    precondition(ChatQueuedDelivery.waiting.statusLabel == nil, "waiting queue is quiet")
-    precondition(ChatQueuedDelivery.submitting.statusLabel == "正在提交",
+    verify(ChatQueuedDelivery.waiting.statusLabel == nil, "waiting queue is quiet")
+    verify(ChatQueuedDelivery.submitting.statusLabel == "正在提交",
                  "submitting queue state is visible")
-    precondition(ChatQueuedDelivery.uncertain.statusLabel == "结果待核对",
+    verify(ChatQueuedDelivery.uncertain.statusLabel == "结果待核对",
                  "uncertain queue state asks for attention")
 }

@@ -10,7 +10,7 @@ extension ModelTests {
     @MainActor static func phaseTransitionTests() async throws {
         var checks = 0
         func expect(_ condition: @autoclosure () -> Bool, _ label: String) {
-            checks += 1; precondition(condition(), label)
+            checks += 1; verify(condition(), label)
         }
 
         // MARK: 相位互斥：一次只有一个

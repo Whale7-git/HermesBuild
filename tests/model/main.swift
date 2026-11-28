@@ -110,36 +110,36 @@ var transcriptPublications = 0
                 "session_id": "test", "active_stream_id": "different-run",
                 "messages": initial + [sent, answer]
             ]), runStatusUnknown: true)
-        precondition(contradictoryUnknown.activeRunEvidence == .unknown
+        verify(contradictoryUnknown.activeRunEvidence == .unknown
                      && !ChatFinalHistoryGate.canReplace(
                          contradictoryUnknown, sessionID: "test", receipt: receipt,
                          streamedAssistantPresent: true, expectedRunID: "run-1"),
                      "failed Run probe cannot authorize a cross-Run history replacement")
-        precondition(unknownStatus.activeRunEvidence == .unknown
+        verify(unknownStatus.activeRunEvidence == .unknown
                      && !ChatFinalHistoryGate.canReplace(
                          unknownStatus, sessionID: "test",
                          receipt: receipt, streamedAssistantPresent: true),
                      "unknown run status must not replace streamed reply")
-        precondition(!ChatFinalHistoryGate.canReplace(
+        verify(!ChatFinalHistoryGate.canReplace(
             unknownStatus, sessionID: "test", receipt: receipt,
             streamedAssistantPresent: false),
             "unknown status cannot authorize history replacement even without a streamed reply")
-        precondition(!ChatFinalHistoryGate.canReplace(stale, sessionID: "test",
+        verify(!ChatFinalHistoryGate.canReplace(stale, sessionID: "test",
             receipt: receipt, streamedAssistantPresent: true))
-        precondition(!ChatFinalHistoryGate.canReplace(alive, sessionID: "test",
+        verify(!ChatFinalHistoryGate.canReplace(alive, sessionID: "test",
             receipt: receipt, streamedAssistantPresent: true))
-        precondition(!ChatFinalHistoryGate.canReplace(final, sessionID: "different",
+        verify(!ChatFinalHistoryGate.canReplace(final, sessionID: "different",
             receipt: receipt, streamedAssistantPresent: true))
-        precondition(!ChatFinalHistoryGate.canReplace(final, sessionID: "test",
+        verify(!ChatFinalHistoryGate.canReplace(final, sessionID: "test",
             receipt: nil, streamedAssistantPresent: true))
-        precondition(ChatFinalHistoryGate.canReplace(final, sessionID: "test",
+        verify(ChatFinalHistoryGate.canReplace(final, sessionID: "test",
             receipt: receipt, streamedAssistantPresent: true))
-        precondition(ChatFinalHistoryGate.canReplace(stale, sessionID: "test",
+        verify(ChatFinalHistoryGate.canReplace(stale, sessionID: "test",
             receipt: receipt, streamedAssistantPresent: false))
-        precondition(!ChatFinalHistoryGate.canReplace(final, sessionID: "test",
+        verify(!ChatFinalHistoryGate.canReplace(final, sessionID: "test",
             receipt: receipt, streamedAssistantPresent: true, expectedRunID: "another-run"),
             "same-session final history of a different accepted Run is not authorization")
-        precondition(ChatFinalHistoryGate.canReplace(final, sessionID: "test",
+        verify(ChatFinalHistoryGate.canReplace(final, sessionID: "test",
             receipt: receipt, streamedAssistantPresent: true, expectedRunID: "run-1"),
             "matching Run and receipt can finalize the streamed reply")
         let model = NativeChatModel(sessionID: "test", api: FakeChatService())
@@ -152,13 +152,13 @@ var transcriptPublications = 0
             try model.applySnapshot(stale)
             preconditionFailure("stale refresh must not clear streamed reply")
         } catch {
-            precondition(model.buffer.messages.first?.content == "visible streamed reply",
+            verify(model.buffer.messages.first?.content == "visible streamed reply",
                          "stale GET must leave visible streamed text intact")
-            precondition(model.activeTurnRecovery?.runID == "run-1",
+            verify(model.activeTurnRecovery?.runID == "run-1",
                          "stale GET must preserve original POST receipt")
         }
         try model.applySnapshot(final)
-        precondition(model.buffer.messages.contains { $0.id == "new-answer" },
+        verify(model.buffer.messages.contains { $0.id == "new-answer" },
                      "matching final history replaces the temporary streamed row")
         print("MODEL_PASS never replace streamed text with stale or cross-Run history")
     }
@@ -185,21 +185,21 @@ var transcriptPublications = 0
             ]), runStatusUnknown: true)
         service.probeResult = .unknown
         try model.applySnapshot(unknown, preserveLoadedOlder: true)
-        precondition(model.lastEventID == "sse-event-12"
+        verify(model.lastEventID == "sse-event-12"
                      && model.streamID == receipt.runID
                      && model.transcript.messages.map(\.id) == renderedIDs,
                      "unknown status cannot discard SSE cursor, stream, or transcript")
         try await eventually { service.probeCalls == 1 && model.activeRunProbeTask == nil }
-        precondition(model.phase == .reconnecting && model.uncertain && !model.canSend,
+        verify(model.phase == .reconnecting && model.uncertain && !model.canSend,
                      "unconfirmed status must keep the original run locked")
         service.probeResult = .unresolved
         model.probeAcceptedRun(receipt)
         try await eventually { service.probeCalls == 2 && model.activeRunProbeTask == nil }
-        precondition(model.phase == .idle && !model.running && model.streamID == nil,
+        verify(model.phase == .idle && !model.running && model.streamID == nil,
                      "bounded 404 must retire the live UI phase, not remain reconnecting")
-        precondition(model.activeTurnRecovery == receipt && model.uncertain && !model.canSend,
+        verify(model.activeTurnRecovery == receipt && model.uncertain && !model.canSend,
                      "unresolved 404 preserves accepted POST receipt and send lock")
-        precondition(model.transcript.messages.map(\.id) == renderedIDs
+        verify(model.transcript.messages.map(\.id) == renderedIDs
                      && service.startCalls == 0,
                      "unresolved recovery must preserve history and never replay POST")
         model.disconnect()
@@ -237,40 +237,40 @@ var transcriptPublications = 0
         foregroundService.deferTerminalHistory = true
         let foregroundTask = Task { await foregroundModel.resumeForeground() }
         while !foregroundService.terminalHistoryEntered { await Task.yield() }
-        precondition(!foregroundModel.loading && foregroundModel.transcript.messages.first?.content == "Keep visible","foreground sync must keep conversation visible")
-        precondition(!foregroundModel.canSend, "silent refresh still locks send until canonical history arrives")
+        verify(!foregroundModel.loading && foregroundModel.transcript.messages.first?.content == "Keep visible","foreground sync must keep conversation visible")
+        verify(!foregroundModel.canSend, "silent refresh still locks send until canonical history arrives")
         await foregroundTask.value
         foregroundModel.disconnect()
         print("MODEL_PASS foreground resumes without blocking existing conversation")
         let service = FakeChatService()
         let model = NativeChatModel(sessionID:"test",api:service)
         await model.load()
-        precondition(!model.readOnly && service.historyCalls == 1)
+        verify(!model.readOnly && service.historyCalls == 1)
         model.draft = "must not resend uncertain POST"
         service.failStart = true
         await model.send()
-        precondition(model.error != nil && model.draft == "must not resend uncertain POST")
+        verify(model.error != nil && model.draft == "must not resend uncertain POST")
         await model.send()
-        precondition(service.startCalls == 1,"Uncertain POST must block automatic/second send until explicit status refresh")
+        verify(service.startCalls == 1,"Uncertain POST must block automatic/second send until explicit status refresh")
         print("MODEL_PASS uncertain POST not resent")
         service.failStart = false
         await model.refresh()
-        precondition(model.canResendPending && !model.canSend, "refresh retains the explicit retry/discard decision")
+        verify(model.canResendPending && !model.canSend, "refresh retains the explicit retry/discard decision")
         model.discardPending()
-        precondition(!model.uncertain && model.canSend)
+        verify(!model.uncertain && model.canSend)
         service.delayStart = true
         model.draft = "first message"
         let sendTask = Task { await model.send() }
         while service.startCalls < 2 { await Task.yield() }
         let countBefore = service.historyCalls
         await model.refresh()
-        precondition(service.historyCalls == countBefore,"refresh cannot unlock an outstanding POST")
+        verify(service.historyCalls == countBefore,"refresh cannot unlock an outstanding POST")
         model.draft = "new draft typed while waiting"
         _ = await sendTask.value
-        precondition(model.draft == "new draft typed while waiting","start completion must not erase a newer draft")
-        precondition(model.running && !model.canSend)
+        verify(model.draft == "new draft typed while waiting","start completion must not erase a newer draft")
+        verify(model.running && !model.canSend)
         model.disconnect()
-        precondition(service.stopCalls == 0,"leaving screen must not stop backend")
+        verify(service.stopCalls == 0,"leaving screen must not stop backend")
         print("MODEL_PASS refresh during submit, preserved draft, disconnect does not stop")
         let settlingService = FakeChatService()
         let settlingModel = NativeChatModel(sessionID:"test",api:settlingService)
@@ -281,9 +281,9 @@ var transcriptPublications = 0
         while !settlingService.terminalHistoryEntered { await Task.yield() }
         settlingModel.draft = "B"
         await settlingModel.send()
-        precondition(settlingService.startCalls == 1 && !settlingModel.canSend,"terminal history must settle before permitting next send")
+        verify(settlingService.startCalls == 1 && !settlingModel.canSend,"terminal history must settle before permitting next send")
         while settlingModel.reconciling { await Task.yield() }
-        precondition(settlingModel.canSend && settlingModel.draft == "B")
+        verify(settlingModel.canSend && settlingModel.draft == "B")
         settlingModel.disconnect()
         print("MODEL_PASS terminal/history reconciliation holds send lock")
         let resumeService = FakeChatService()
@@ -296,8 +296,8 @@ var transcriptPublications = 0
         resumeModel.disconnect()
         await resumeModel.load()
         _ = await pending.value
-        precondition(resumeService.historyCalls == 2,"reopening during POST must resume once submission resolves")
-        precondition(resumeModel.draft.isEmpty && resumeModel.running && resumeModel.streamID != nil)
+        verify(resumeService.historyCalls == 2,"reopening during POST must resume once submission resolves")
+        verify(resumeModel.draft.isEmpty && resumeModel.running && resumeModel.streamID != nil)
         resumeModel.disconnect()
         print("MODEL_PASS reopen during pending submission resumes safely")
         let failedService = FakeChatService()
@@ -308,10 +308,10 @@ var transcriptPublications = 0
         failedModel.draft = "pending"
         await failedModel.send()
         while !failedService.terminalHistoryEntered || failedModel.reconciling { await Task.yield() }
-        precondition(!failedModel.canSend && failedModel.uncertain,"terminal history failure must keep send locked")
+        verify(!failedModel.canSend && failedModel.uncertain,"terminal history failure must keep send locked")
         failedModel.draft = "retry"
         await failedModel.send()
-        precondition(failedService.startCalls == 1)
+        verify(failedService.startCalls == 1)
         failedService.failTerminalHistory = false
         failedService.historyRows = [
             ["id": "recovered-user", "role": "user", "content": "pending"],
@@ -326,16 +326,16 @@ var transcriptPublications = 0
             recovery.throwsOnDisconnect = throwsOnDisconnect
             let recovering = NativeChatModel(sessionID:"test",api:recovery)
             recovery.inspect = {
-                precondition(!recovering.reconnecting,"receiving frames must clear reconnecting indicator")
+                verify(!recovering.reconnecting,"receiving frames must clear reconnecting indicator")
                 return recovering.transcript
             }
             await recovering.load()
             recovering.draft = "one POST"
             await recovering.send()
             try await eventually { recovery.streamCalls >= 2 && recovering.canSend }
-            precondition(recovery.startCalls == 1 && recovery.cursors[1] == "s:1")
-            precondition(recovering.transcript.messages.last?.content == "AB","same stream must retain cursor and deduplication")
-            precondition(recovering.canSend && recovery.historyCalls >= 2)
+            verify(recovery.startCalls == 1 && recovery.cursors[1] == "s:1")
+            verify(recovering.transcript.messages.last?.content == "AB","same stream must retain cursor and deduplication")
+            verify(recovering.canSend && recovery.historyCalls >= 2)
             recovery.inspect = nil
             recovering.disconnect()
         }
@@ -347,23 +347,23 @@ var transcriptPublications = 0
         store.save("restored")
         let draftService = FakeChatService()
         let draftModel = NativeChatModel(sessionID:"test",api:draftService,draftStore:store)
-        precondition(draftModel.draft == "restored")
+        verify(draftModel.draft == "restored")
         await draftModel.load()
         draftModel.draft = "pending"
-        precondition(store.load() == "pending")
+        verify(store.load() == "pending")
         draftService.failStart = true
         await draftModel.send()
-        precondition(store.load() == "pending")
+        verify(store.load() == "pending")
         draftService.failStart = false
         await draftModel.refresh()
-        precondition(draftModel.canResendPending && !draftModel.canSend)
+        verify(draftModel.canResendPending && !draftModel.canSend)
         draftModel.discardPending()
         draftService.delayStart = true
         let saving = Task { await draftModel.send() }
         while draftService.startCalls < 2 { await Task.yield() }
         draftModel.draft = "newer"
         _ = await saving.value
-        precondition(store.load() == "newer")
+        verify(store.load() == "newer")
         draftModel.disconnect()
         draftService.active = nil
         draftService.historyRows = [
@@ -372,7 +372,7 @@ var transcriptPublications = 0
         ]
         await draftModel.load()
         await draftModel.send()
-        precondition(store.load().isEmpty)
+        verify(store.load().isEmpty)
         draftModel.disconnect()
         print("MODEL_PASS draft restore, edits, uncertain preservation, conditional success clear")
         let burst = BurstService()
@@ -382,7 +382,7 @@ var transcriptPublications = 0
         batched.draft = "burst"
         await batched.send()
         try await eventually { batched.uncertain }
-        precondition(burst.checked && batched.transcript.terminal)
+        verify(burst.checked && batched.transcript.terminal)
         burst.inspect = nil
         batched.disconnect()
         print("MODEL_PASS burst batched, 40ms live publication, terminal immediate flush")
@@ -393,7 +393,7 @@ var transcriptPublications = 0
         bounded.draft = "bounded"
         await bounded.send()
         try await eventually { bounded.uncertain && !bounded.reconnecting }
-        precondition(capped.streamCalls == 4 && capped.historyCalls == 4 && capped.startCalls == 1)
+        verify(capped.streamCalls == 4 && capped.historyCalls == 4 && capped.startCalls == 1)
         bounded.disconnect()
         let cancelled = RecoveryService()
         cancelled.neverFinishes = true
@@ -404,7 +404,7 @@ var transcriptPublications = 0
         try await eventually { detached.reconnecting }
         detached.disconnect()
         try await Task.sleep(nanoseconds:400_000_000)
-        precondition(cancelled.streamCalls == 1 && cancelled.historyCalls == 1 && !detached.reconnecting)
+        verify(cancelled.streamCalls == 1 && cancelled.historyCalls == 1 && !detached.reconnecting)
         print("MODEL_PASS three GET retry bound; disconnect cancels reconnect")
         let stale = RecoveryService()
         let revised = NativeChatModel(sessionID:"test",api:stale)
@@ -412,7 +412,7 @@ var transcriptPublications = 0
         stale.holdHistory = true
         revised.draft = "stale GET"
         await revised.send()
-        precondition(revised.transcript.messages.first?.timestamp != nil,"optimistic user message must have local timestamp")
+        verify(revised.transcript.messages.first?.timestamp != nil,"optimistic user message must have local timestamp")
         try await eventually { stale.pendingHistory != nil }
         revised.disconnect()
         stale.holdHistory = false
@@ -424,15 +424,15 @@ var transcriptPublications = 0
         let previousCalls = stale.historyCalls
         let freshLoad = Task { await revised.load() }
         try await eventually { revised.loading || revised.syncing }
-        precondition(stale.historyCalls == previousCalls,
+        verify(stale.historyCalls == previousCalls,
                      "same-session GET must wait for the physical old request")
         stale.pendingHistory?.resume(returning:try ChatSnapshot(data:Data("{\"session_id\":\"test\",\"messages\":[],\"active_stream_id\":\"obsolete\",\"read_only\":true}".utf8)))
         stale.pendingHistory = nil
         await freshLoad.value
-        precondition(stale.historyCalls == previousCalls + 1,
+        verify(stale.historyCalls == previousCalls + 1,
                      "waiting GET must acquire the released physical slot")
         try await Task.sleep(nanoseconds:80_000_000)
-        precondition(revised.streamID == nil && !revised.running && !revised.readOnly && revised.transcript.messages.last?.content == "AB")
+        verify(revised.streamID == nil && !revised.running && !revised.readOnly && revised.transcript.messages.last?.content == "AB")
         revised.disconnect()
         print("MODEL_PASS stale GET cannot overwrite newer revision; optimistic message timestamp")
         let resumedService = RecoveryService()
@@ -445,7 +445,7 @@ var transcriptPublications = 0
         resumed.disconnect()
         await resumed.load()
         try await eventually { resumed.canSend }
-        precondition(resumedService.cursors[1] == "s:1" && resumedService.startCalls == 1)
+        verify(resumedService.cursors[1] == "s:1" && resumedService.startCalls == 1)
         resumedService.inspect = nil
         resumed.disconnect()
         print("MODEL_PASS disconnect/load same stream keeps cursor and text deduplication")
@@ -466,31 +466,31 @@ var transcriptPublications = 0
         let reopened = registry.claim(key, presentation: secondLease) {
             fatalError("in-flight runtime must not be reconstructed")
         }
-        precondition(reopened === runtime && reopened.submitting)
+        verify(reopened === runtime && reopened.submitting)
         registry.detach(key, presentation: firstLease)
-        precondition(registry.owns(key, presentation: secondLease))
-        precondition(!registry.mayWriteDraft(key, presentation: firstLease))
-        precondition(registry.mayWriteDraft(key, presentation: secondLease))
-        precondition(!registry.reattach(key, presentation: firstLease, model: runtime))
+        verify(registry.owns(key, presentation: secondLease))
+        verify(!registry.mayWriteDraft(key, presentation: firstLease))
+        verify(registry.mayWriteDraft(key, presentation: secondLease))
+        verify(!registry.reattach(key, presentation: firstLease, model: runtime))
         registry.detach(key, presentation: secondLease)
         registry.pruneDetached(excluding: nil, limit: 0)
-        precondition(registry.contains(key), "in-flight POST may not be evicted")
-        precondition(registry.reattach(key, presentation: secondLease, model: runtime))
+        verify(registry.contains(key), "in-flight POST may not be evicted")
+        verify(registry.reattach(key, presentation: secondLease, model: runtime))
         let otherKey = ConversationRuntimeRegistry.Key(instanceID: "other", accountScope: "b", sessionID: "test")
         let otherLease = UUID()
         let other = registry.claim(otherKey, presentation: otherLease) {
             NativeChatModel(sessionID: "test", api: FakeChatService())
         }
         registry.detachScope(instanceID: "a", accountScope: "b")
-        precondition(registry.contains(key) && !runtime.runtimeRetired)
-        precondition(registry.owns(otherKey, presentation: otherLease))
+        verify(registry.contains(key) && !runtime.runtimeRetired)
+        verify(registry.owns(otherKey, presentation: otherLease))
         registry.retireScope(instanceID: "a", accountScope: "b")
-        precondition(registry.contains(otherKey) && !other.runtimeRetired)
+        verify(registry.contains(otherKey) && !other.runtimeRetired)
         runtimeService.accepted = true
         runtimeService.pending?.resume(returning: "accepted-stream")
         runtimeService.pending = nil
         _ = await runtimePost.value
-        precondition(runtime.runtimeRetired && runtime.activeTurnRecovery == nil &&
+        verify(runtime.runtimeRetired && runtime.activeTurnRecovery == nil &&
             !registry.contains(key), "late POST cannot mutate a retired runtime")
         let recoveryKey = ConversationRuntimeRegistry.Key(instanceID: "cold", accountScope: "b", sessionID: "test")
         let recoveryService = FakeChatService()
@@ -500,13 +500,13 @@ var transcriptPublications = 0
         await cold.load()
         cold.draft = "never submit from recovery"
         let coldSent = await cold.send()
-        precondition(!coldSent && recoveryService.startCalls == 0 && !cold.canSend)
+        verify(!coldSent && recoveryService.startCalls == 0 && !cold.canSend)
         cold.resumeQueueAfterRecovery()
-        precondition(cold.queueAutomaticDispatchPaused)
+        verify(cold.queueAutomaticDispatchPaused)
         let coldClaim = registry.claim(recoveryKey, presentation: UUID()) {
             fatalError("cold owner should be reused")
         }
-        precondition(coldClaim === cold && !cold.recoveryOnly && cold.queueAutomaticDispatchPaused)
+        verify(coldClaim === cold && !cold.recoveryOnly && cold.queueAutomaticDispatchPaused)
         registry.retireAll()
         print("MODEL_PASS runtime lease handoff, scope isolation, cold recovery no POST and retired POST fencing")
 
@@ -522,7 +522,7 @@ var transcriptPublications = 0
         acceptedService.pending?.resume(returning:"accepted-stream")
         acceptedService.pending = nil
         _ = await acceptedPost.value
-        precondition(acceptedModel.transcript.messages.contains { $0.id == "accepted-user" },"reentry before first event must restore accepted user message from history")
+        verify(acceptedModel.transcript.messages.contains { $0.id == "accepted-user" },"reentry before first event must restore accepted user message from history")
         acceptedModel.disconnect()
         print("MODEL_PASS late POST acceptance restores history before first event")
         let cursorlessService = CursorlessRecoveryService()
@@ -532,7 +532,7 @@ var transcriptPublications = 0
         cursorless.draft = "accepted"
         await cursorless.send()
         try await eventually { cursorlessService.secondStreamVerified }
-        precondition(cursorlessService.startCalls == 1 && cursorlessService.cursors == [nil,nil])
+        verify(cursorlessService.startCalls == 1 && cursorlessService.cursors == [nil,nil])
         cursorless.disconnect()
         cursorlessService.inspect = nil
         print("MODEL_PASS EOF before first cursor recovers canonical accepted history without POST replay")
@@ -545,7 +545,7 @@ var transcriptPublications = 0
             stopped.disconnect()
             staleStopService.active = "new-stream"
             await stopped.load()
-            precondition(stopped.stopping && stopped.streamID == "old-stream" && !stopped.canSend,
+            verify(stopped.stopping && stopped.streamID == "old-stream" && !stopped.canSend,
                          "a different active history alone cannot supersede an unconfirmed STOP")
             staleStopService.confirmsOldTerminal = true
             await stopped.load()
@@ -553,28 +553,28 @@ var transcriptPublications = 0
             else { staleStopService.pending?.resume(returning:()) }
             staleStopService.pending = nil
             await stopTask.value
-            precondition(stopped.streamID == "new-stream" && stopped.running && !stopped.stopping)
-            precondition(stopped.error == nil && staleStopService.historyCalls == 2)
+            verify(stopped.streamID == "new-stream" && stopped.running && !stopped.stopping)
+            verify(stopped.error == nil && staleStopService.historyCalls == 2)
             stopped.disconnect()
         }
         print("MODEL_PASS old stop success/error cannot overwrite a newer loaded stream")
         // ---- A09: AttachmentResetPolicy 四种组合 ----
-        precondition(AttachmentResetPolicy.shouldReset(accepted:true, hasError:false, uncertain:false), "accepted and clean send resets attachments")
-        precondition(!AttachmentResetPolicy.shouldReset(accepted:false, hasError:false, uncertain:false), "guard-rejected send keeps attachments")
-        precondition(!AttachmentResetPolicy.shouldReset(accepted:true, hasError:true, uncertain:false), "failed send keeps attachments")
-        precondition(!AttachmentResetPolicy.shouldReset(accepted:true, hasError:false, uncertain:true), "uncertain send keeps attachments")
+        verify(AttachmentResetPolicy.shouldReset(accepted:true, hasError:false, uncertain:false), "accepted and clean send resets attachments")
+        verify(!AttachmentResetPolicy.shouldReset(accepted:false, hasError:false, uncertain:false), "guard-rejected send keeps attachments")
+        verify(!AttachmentResetPolicy.shouldReset(accepted:true, hasError:true, uncertain:false), "failed send keeps attachments")
+        verify(!AttachmentResetPolicy.shouldReset(accepted:true, hasError:false, uncertain:true), "uncertain send keeps attachments")
         // ---- A09: send 返回 Bool ----
         let rejectedService = FakeChatService()
         let rejectedModel = NativeChatModel(sessionID:"test", api:rejectedService)
         await rejectedModel.load()
         let emptyAccepted = await rejectedModel.send()
-        precondition(emptyAccepted == false && rejectedService.startCalls == 0, "empty draft without attachments is rejected and returns false")
+        verify(emptyAccepted == false && rejectedService.startCalls == 0, "empty draft without attachments is rejected and returns false")
         rejectedService.delayStart = true
         rejectedModel.draft = "in flight"
         let inflight = Task { await rejectedModel.send() }
         while rejectedService.startCalls < 1 { await Task.yield() }
         let busyAccepted = await rejectedModel.send()
-        precondition(busyAccepted == false && rejectedService.startCalls == 1, "a send while a POST is in flight returns false")
+        verify(busyAccepted == false && rejectedService.startCalls == 1, "a send while a POST is in flight returns false")
         _ = await inflight.value
         rejectedService.delayStart = false
         rejectedService.active = nil
@@ -583,10 +583,10 @@ var transcriptPublications = 0
             ["id": "sent-answer", "role": "assistant", "content": "completed"]
         ]
         await rejectedModel.refresh()
-        precondition(rejectedModel.canSend && !rejectedModel.uncertain)
+        verify(rejectedModel.canSend && !rejectedModel.uncertain)
         rejectedModel.draft = "normal"
         let normalAccepted = await rejectedModel.send()
-        precondition(normalAccepted == true, "an accepted send returns true")
+        verify(normalAccepted == true, "an accepted send returns true")
         rejectedModel.disconnect()
         let unknownService = FakeChatService()
         unknownService.failStart = true
@@ -594,9 +594,9 @@ var transcriptPublications = 0
         await unknownModel.load()
         unknownModel.draft = "uncertain"
         let unknownAccepted = await unknownModel.send()
-        precondition(unknownAccepted == true && unknownModel.uncertain, "a dispatched POST whose outcome is unknown still reports accepted")
+        verify(unknownAccepted == true && unknownModel.uncertain, "a dispatched POST whose outcome is unknown still reports accepted")
         await unknownModel.refresh()
-        precondition(unknownModel.canResendPending && !unknownModel.canSend && !unknownModel.uncertain,
+        verify(unknownModel.canResendPending && !unknownModel.canSend && !unknownModel.uncertain,
                      "refresh settles absence but preserves the explicit retry/discard decision")
         unknownModel.disconnect()
         print("MODEL_PASS send reports accepted/rejected; attachment reset policy holds")
@@ -605,21 +605,21 @@ var transcriptPublications = 0
         pageService.deferHistory = false
         let pagedModel = NativeChatModel(sessionID:"cache", api:pageService)
         await pagedModel.load()
-        precondition(pagedModel.olderOffset == 2 && pagedModel.transcript.messages.map(\.id) == ["fresh"])
+        verify(pagedModel.olderOffset == 2 && pagedModel.transcript.messages.map(\.id) == ["fresh"])
         await pagedModel.loadOlder()
-        precondition(pagedModel.transcript.messages.map(\.id) == ["older-0", "older-1", "fresh"], "loadOlder pages earlier rows in")
+        verify(pagedModel.transcript.messages.map(\.id) == ["older-0", "older-1", "fresh"], "loadOlder pages earlier rows in")
         pageService.deferHistory = true
         let foreground = Task { await pagedModel.resumeForeground() }
         try await eventually { pageService.pending != nil }
         pageService.pending?.resume(returning: try ChatSnapshot(data: Data(#"{"session_id":"cache","read_only":false,"_messages_offset":2,"messages":[{"id":"fresh","role":"assistant","content":"network history"}]}"#.utf8)))
         pageService.pending = nil
         await foreground.value
-        precondition(pagedModel.transcript.messages.map(\.id) == ["older-0", "older-1", "fresh"], "resumeForeground must not discard older paged messages")
+        verify(pagedModel.transcript.messages.map(\.id) == ["older-0", "older-1", "fresh"], "resumeForeground must not discard older paged messages")
         // The foreground GET above consumed the deferred continuation; the
         // default-path refresh must not park on another one nobody resumes.
         pageService.deferHistory = false
         await pagedModel.refresh()
-        precondition(pagedModel.transcript.messages.map(\.id) == ["fresh"], "default refresh path without preserveLoadedOlder is unchanged")
+        verify(pagedModel.transcript.messages.map(\.id) == ["fresh"], "default refresh path without preserveLoadedOlder is unchanged")
         pagedModel.disconnect()
         print("MODEL_PASS resumeForeground preserves loaded older pages")
     }
@@ -635,19 +635,19 @@ var transcriptPublications = 0
         let model = NativeChatModel(sessionID: "cache", api: service, historyStore: store)
         let loading = Task { await model.load() }
         try await eventually { service.pending != nil }
-        precondition(model.cachedHistoryDate != nil && model.transcript.messages.first?.content == "cached history")
-        precondition(!model.loading && model.syncing && model.readOnly && !model.canSend)
-        precondition(model.streamID == nil && !model.running && service.cursors.isEmpty,
+        verify(model.cachedHistoryDate != nil && model.transcript.messages.first?.content == "cached history")
+        verify(!model.loading && model.syncing && model.readOnly && !model.canSend)
+        verify(model.streamID == nil && !model.running && service.cursors.isEmpty,
                      "a cached active stream must never be attached or unlock actions")
         model.draft = "do not send while offline"
         await model.send()
         await model.loadOlder()
-        precondition(service.startCalls == 0 && service.historyCalls == 1)
+        verify(service.startCalls == 0 && service.historyCalls == 1)
         service.pending?.resume(throwing: URLError(.notConnectedToInternet))
         service.pending = nil
         await loading.value
-        precondition(model.cachedHistoryDate != nil && model.error != nil && model.notice != nil && !model.canSend)
-        precondition(model.transcript.messages.first?.content == "cached history", "offline errors must preserve readable cache")
+        verify(model.cachedHistoryDate != nil && model.error != nil && model.notice != nil && !model.canSend)
+        verify(model.transcript.messages.first?.content == "cached history", "offline errors must preserve readable cache")
         print("MODEL_PASS cached history appears before GET, stays read-only after offline failure")
 
         // build185: a freshly opened chat reads the confirmed local window
@@ -656,29 +656,29 @@ var transcriptPublications = 0
         let earlyService = CachedHistoryService()
         let earlyModel = NativeChatModel(sessionID: "cache", api: earlyService, historyStore: store)
         await earlyModel.warmupCachedHistory()
-        precondition(earlyModel.cachedHistoryDate != nil &&
+        verify(earlyModel.cachedHistoryDate != nil &&
                      earlyModel.transcript.messages.map(\.id) == ["cached"] &&
                      earlyModel.readOnly && !earlyModel.canSend,
                      "prewarm paints only read-only confirmed history")
-        precondition(earlyService.historyCalls == 0 && earlyService.startCalls == 0 &&
+        verify(earlyService.historyCalls == 0 && earlyService.startCalls == 0 &&
                      earlyModel.streamID == nil && earlyService.cursors.isEmpty,
                      "prewarm never issues GET/POST/stream or restores stale run identity")
         await earlyModel.warmupCachedHistory()
-        precondition(earlyService.historyCalls == 0, "prewarm does not repeat remote I/O")
+        verify(earlyService.historyCalls == 0, "prewarm does not repeat remote I/O")
         let earlyLoad = Task { await earlyModel.load() }
         try await eventually { earlyService.pending != nil }
-        precondition(earlyService.historyCalls == 1 &&
+        verify(earlyService.historyCalls == 1 &&
                      earlyModel.cachedHistoryDate != nil && earlyModel.syncing &&
                      earlyModel.transcript.messages.first?.id == "cached",
                      "remote GET preserves the painted cache until authority arrives")
         earlyService.pending?.resume(throwing: URLError(.notConnectedToInternet))
         earlyService.pending = nil
         await earlyLoad.value
-        precondition(earlyModel.cachedHistoryDate != nil && !earlyModel.canSend,
+        verify(earlyModel.cachedHistoryDate != nil && !earlyModel.canSend,
                      "offline error keeps local content visible but send remains locked")
         earlyService.deferHistory = false
         await earlyModel.refresh()
-        precondition(earlyModel.cachedHistoryDate == nil && earlyModel.canSend &&
+        verify(earlyModel.cachedHistoryDate == nil && earlyModel.canSend &&
                      earlyModel.transcript.messages.map(\.id) == ["fresh"],
                      "authoritative recovery replaces cached history and restores permission")
         earlyModel.disconnect()
@@ -686,20 +686,20 @@ var transcriptPublications = 0
 
         service.deferHistory = false
         await model.refresh()
-        precondition(model.cachedHistoryDate == nil && model.canSend && !model.readOnly)
-        precondition(model.transcript.messages.map(\.id) == ["fresh"] && model.olderOffset == 2)
-        precondition(model.sessionModel == nil && model.transcript.usage?.outputTokens == nil,
+        verify(model.cachedHistoryDate == nil && model.canSend && !model.readOnly)
+        verify(model.transcript.messages.map(\.id) == ["fresh"] && model.olderOffset == 2)
+        verify(model.sessionModel == nil && model.transcript.usage?.outputTokens == nil,
                      "network metadata must replace cached model/usage rather than retain stale values")
         await model.loadOlder()
         await store.flush()
         let paged = await store.load()
-        precondition(paged?.messages.map(\.id) == ["older-0", "older-1", "fresh"] && paged?.olderOffset == 0)
+        verify(paged?.messages.map(\.id) == ["older-0", "older-1", "fresh"] && paged?.olderOffset == 0)
         model.draft = "an optimistic row must remain memory-only"
         await model.send()
         await store.flush()
         let confirmedOnly = await store.load()
-        precondition(model.transcript.messages.contains { $0.id.hasPrefix("local-") })
-        precondition(confirmedOnly?.messages.contains { $0.id.hasPrefix("local-") } == false)
+        verify(model.transcript.messages.contains { $0.id.hasPrefix("local-") })
+        verify(confirmedOnly?.messages.contains { $0.id.hasPrefix("local-") } == false)
         model.disconnect()
         print("MODEL_PASS authoritative GET replaces cache, confirmed pagination persists, optimistic rows stay memory-only")
 
@@ -709,9 +709,9 @@ var transcriptPublications = 0
         let resumed = NativeChatModel(sessionID: "cache", api: streamService, historyStore: store)
         await resumed.load()
         try await eventually { !streamService.cursors.isEmpty }
-        precondition(streamService.cursors.count == 1 && streamService.cursors[0] == nil,
+        verify(streamService.cursors.count == 1 && streamService.cursors[0] == nil,
                      "cold restore must begin an authoritative active stream without a cached event cursor")
-        precondition(resumed.running && resumed.streamID == "live-new" && resumed.cachedHistoryDate == nil && !resumed.canSend)
+        verify(resumed.running && resumed.streamID == "live-new" && resumed.cachedHistoryDate == nil && !resumed.canSend)
         resumed.disconnect()
         print("MODEL_PASS only current GET can attach a stream and its first SSE cursor is nil")
 
@@ -727,10 +727,10 @@ var transcriptPublications = 0
         let longModel = NativeChatModel(sessionID: "long-cache", api: longService, historyStore: longStore)
         let longLoading = Task { await longModel.load() }
         try await eventually { longService.pending != nil }
-        precondition(longModel.transcript.messages.count == 60 && longModel.transcript.messages.first?.id == "long-40")
-        precondition(longModel.transcript.tools.map(\.id) == ["visible"] && longModel.olderOffset == 60)
+        verify(longModel.transcript.messages.count == 60 && longModel.transcript.messages.first?.id == "long-40")
+        verify(longModel.transcript.tools.map(\.id) == ["visible"] && longModel.olderOffset == 60)
         let fullDiskRecord = await longStore.load()
-        precondition(fullDiskRecord?.messages.count == 100, "bounded first display must not discard the larger disk snapshot")
+        verify(fullDiskRecord?.messages.count == 100, "bounded first display must not discard the larger disk snapshot")
         longService.pending?.resume(throwing: URLError(.notConnectedToInternet))
         longService.pending = nil
         await longLoading.value
@@ -743,12 +743,12 @@ var transcriptPublications = 0
         protected.onAuthenticationRequired = { authenticationCalls += 1 }
         let authLoading = Task { await protected.load() }
         try await eventually { authService.pending != nil }
-        precondition(protected.cachedHistoryDate != nil)
+        verify(protected.cachedHistoryDate != nil)
         authService.pending?.resume(throwing: CacheTestError.unauthorized)
         authService.pending = nil
         await authLoading.value
-        precondition(authenticationCalls == 1 && protected.transcript.messages.isEmpty && protected.cachedHistoryDate == nil)
-        precondition(protected.readOnly && !protected.canSend && protected.streamID == nil)
+        verify(authenticationCalls == 1 && protected.transcript.messages.isEmpty && protected.cachedHistoryDate == nil)
+        verify(protected.readOnly && !protected.canSend && protected.streamID == nil)
         protected.disconnect()
         let streamAuth = CachedHistoryService()
         streamAuth.deferHistory = false
@@ -758,9 +758,9 @@ var transcriptPublications = 0
         streamProtected.onAuthenticationRequired = { authenticationCalls += 1 }
         await streamProtected.load()
         try await eventually { authenticationCalls == 2 }
-        precondition(streamAuth.historyCalls == 1 && streamAuth.cursors.count == 1,
+        verify(streamAuth.historyCalls == 1 && streamAuth.cursors.count == 1,
                      "a 401 stream response must terminate without GET reconnect retries")
-        precondition(streamProtected.transcript.messages.isEmpty && !streamProtected.canSend && !streamProtected.reconnecting)
+        verify(streamProtected.transcript.messages.isEmpty && !streamProtected.canSend && !streamProtected.reconnecting)
         streamProtected.disconnect()
         print("MODEL_PASS authentication expiry clears displayed cache, reports once and stops stream recovery")
     }
@@ -817,12 +817,12 @@ enum CacheTestError: Error { case unauthorized }
         for index in 0..<1000 {
             _ = try await onFrame(SSEFrame(event:"token",data:"{\"text\":\"x\"}",id:"b:\(index)"))
         }
-        precondition(transcriptPublications - before < 10,"burst must not publish once per token")
+        verify(transcriptPublications - before < 10,"burst must not publish once per token")
         try await Task.sleep(nanoseconds:70_000_000)
-        precondition(inspect?().messages.last?.content.count == 1000,"live buffer must publish within 50ms")
+        verify(inspect?().messages.last?.content.count == 1000,"live buffer must publish within 50ms")
         _ = try await onFrame(SSEFrame(event:"token",data:"{\"text\":\"x\"}",id:"b:1000"))
         _ = try await onFrame(SSEFrame(event:"stream_end",data:"{}",id:"b:1001"))
-        precondition(inspect?().terminal == true && inspect?().messages.last?.content.count == 1001,"terminal must flush immediately")
+        verify(inspect?().terminal == true && inspect?().messages.last?.content.count == 1001,"terminal must flush immediately")
         checked = true
     }
 }
@@ -888,7 +888,7 @@ enum CacheTestError: Error { case unauthorized }
         _ = try await onFrame(SSEFrame(event:"token",data:"{\"text\":\"B\"}",id:"s:2"))
         try await Task.sleep(nanoseconds:70_000_000)
         if let inspect {
-            precondition(inspect().messages.last?.content == "AB","replayed frames must not duplicate in-memory text before history reconciliation")
+            verify(inspect().messages.last?.content == "AB","replayed frames must not duplicate in-memory text before history reconciliation")
         }
         active = nil
         _ = try await onFrame(SSEFrame(event:"stream_end",data:"{\"status\":\"completed\"}",id:"s:3"))
@@ -919,7 +919,7 @@ enum CacheTestError: Error { case unauthorized }
         streamCalls += 1
         cursors.append(lastEventID)
         if streamCalls == 1 { return }
-        precondition(inspect?().messages.contains(where: { $0.id == "canonical-user" }) == true)
+        verify(inspect?().messages.contains(where: { $0.id == "canonical-user" }) == true)
         secondStreamVerified = true
         try await Task.sleep(nanoseconds:30_000_000_000)
     }
@@ -990,13 +990,13 @@ enum CacheTestError: Error { case unauthorized }
         if accepted { continuation.resume(returning: "old-run") }
         else { continuation.resume(throwing: URLError(.networkConnectionLost)) }
         _ = await request.value
-        precondition(model.phase == .needsLogin && model.streamID == nil,
+        verify(model.phase == .needsLogin && model.streamID == nil,
                      "retired POST cannot clear a newer authentication phase")
-        precondition(model.draft == "new unsent draft",
+        verify(model.draft == "new unsent draft",
                      "retired POST cannot delete a newer draft")
-        precondition(model.pendingSend?.id == oldPendingID && oldPendingID != nil,
+        verify(model.pendingSend?.id == oldPendingID && oldPendingID != nil,
                      "retired POST retains pre-POST evidence for GET reconciliation")
-        precondition(service.startCalls == 1 && !model.canSend,
+        verify(service.startCalls == 1 && !model.canSend,
                      "retired callback must not unlock or replay POST")
         model.disconnect()
     }
@@ -1019,10 +1019,10 @@ enum CacheTestError: Error { case unauthorized }
         if accepted { continuation.resume(returning: "obsolete-run") }
         else { continuation.resume(throwing: URLError(.timedOut)) }
         _ = await request.value
-        precondition(model.phase == .streaming(connected: true)
+        verify(model.phase == .streaming(connected: true)
                      && model.streamID == "current-run",
                      "retired POST cannot detach an unrelated active run")
-        precondition(model.draft == "new draft" && service.startCalls == 1,
+        verify(model.draft == "new draft" && service.startCalls == 1,
                      "retired callback cannot reset current composer or resubmit")
         model.disconnect()
     }
@@ -1044,12 +1044,15 @@ enum CacheTestError: Error { case unauthorized }
         service.pending = nil
         continuation.resume(returning: "accepted-but-retired")
         _ = await dispatch.value
-        precondition(model.queuedTurns.first?.id == queued.id
+        verify(model.queuedTurns.first?.id == queued.id
                      && model.queuedTurns.first?.delivery == .uncertain,
                      "late acceptance must not erase the queue's delivery evidence")
-        precondition(service.startCalls == 1 && !model.canSend,
+        verify(service.startCalls == 1 && !model.canSend,
                      "retired queue must remain locked until explicit reconciliation")
         model.disconnect()
     }
     print("MODEL_PASS delayed POST success/failure cannot mutate new auth or run")
+
+    // 所有套件跑完后统一报告：一次 CI 给出全部失败点，而不是崩溃在第一条。
+    TestRecorder.finish()
 }

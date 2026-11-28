@@ -19,11 +19,11 @@ extension ModelTests {
             _ = await model.send(attachments: [payload])
             await model.refresh()
             let users = model.transcript.messages.filter { $0.role == "user" }
-            precondition(users.count == 1, "expected exactly one user row, got \(users.count)")
+            verify(users.count == 1, "expected exactly one user row, got \(users.count)")
             let row = users[0]
-            precondition(row.id == "srv-1", "expected the server row, got \(row.id)")
+            verify(row.id == "srv-1", "expected the server row, got \(row.id)")
             let marks = ChatAttachmentPlaceholderStore.shared.markedIDs(scope: scope, sessionID: "s1")
-            precondition(ChatAttachmentPlaceholder.hidesBody(
+            verify(ChatAttachmentPlaceholder.hidesBody(
                 messageID: row.id, content: row.content, role: row.role,
                 attachmentCount: row.attachmentPaths.count, markedIDs: marks),
                 "the confirmed server row must keep hiding the placeholder")
@@ -49,15 +49,15 @@ extension ModelTests {
             await model.refresh()
             let marks = ChatAttachmentPlaceholderStore.shared.markedIDs(scope: scope, sessionID: "s2")
             let rows = model.transcript.messages.filter { $0.role == "user" }
-            precondition(rows.count == 2, "expected the old row and the new one, got \(rows.count)")
+            verify(rows.count == 2, "expected the old row and the new one, got \(rows.count)")
             let old = rows.first { $0.id == "srv-old" }
             let fresh = rows.first { $0.id == "srv-1" }
-            precondition(old != nil && fresh != nil, "expected both server rows")
-            precondition(!ChatAttachmentPlaceholder.hidesBody(
+            verify(old != nil && fresh != nil, "expected both server rows")
+            verify(!ChatAttachmentPlaceholder.hidesBody(
                 messageID: "srv-old", content: old!.content, role: old!.role,
                 attachmentCount: old!.attachmentPaths.count, markedIDs: marks),
                 "the earlier identical row keeps its text: historyEnd excludes it")
-            precondition(ChatAttachmentPlaceholder.hidesBody(
+            verify(ChatAttachmentPlaceholder.hidesBody(
                 messageID: "srv-1", content: fresh!.content, role: fresh!.role,
                 attachmentCount: fresh!.attachmentPaths.count, markedIDs: marks),
                 "only this send's row is bound")
@@ -78,9 +78,9 @@ extension ModelTests {
             await model.refresh()
             let marks = ChatAttachmentPlaceholderStore.shared.markedIDs(scope: scope, sessionID: "s2b")
             let rows = model.transcript.messages.filter { $0.role == "user" }
-            precondition(rows.count == 2, "expected two ambiguous rows, got \(rows.count)")
+            verify(rows.count == 2, "expected two ambiguous rows, got \(rows.count)")
             for row in rows {
-                precondition(!ChatAttachmentPlaceholder.hidesBody(
+                verify(!ChatAttachmentPlaceholder.hidesBody(
                     messageID: row.id, content: row.content, role: row.role,
                     attachmentCount: row.attachmentPaths.count, markedIDs: marks),
                     "ambiguous matches must never hide text (row \(row.id))")
@@ -102,7 +102,7 @@ extension ModelTests {
             await model.refresh()
             let marks = ChatAttachmentPlaceholderStore.shared.markedIDs(scope: scope, sessionID: "s3")
             for row in model.transcript.messages where row.role == "user" {
-                precondition(!ChatAttachmentPlaceholder.hidesBody(
+                verify(!ChatAttachmentPlaceholder.hidesBody(
                     messageID: row.id, content: row.content, role: row.role,
                     attachmentCount: row.attachmentPaths.count, markedIDs: marks),
                     "a row without the sent attachment must not be bound (row \(row.id))")
@@ -122,9 +122,9 @@ extension ModelTests {
             _ = await model.send(attachments: [payload])
             await model.refresh()
             let marks = ChatAttachmentPlaceholderStore.shared.markedIDs(scope: scope, sessionID: "s4")
-            precondition(marks.isEmpty, "manual text must not create a marker")
+            verify(marks.isEmpty, "manual text must not create a marker")
             for row in model.transcript.messages where row.role == "user" {
-                precondition(!ChatAttachmentPlaceholder.hidesBody(
+                verify(!ChatAttachmentPlaceholder.hidesBody(
                     messageID: row.id, content: row.content, role: row.role,
                     attachmentCount: row.attachmentPaths.count, markedIDs: marks),
                     "manually typed placeholder text stays visible")
@@ -144,16 +144,16 @@ extension ModelTests {
             model.draft = ""
             _ = await model.send(attachments: [payload])
             await model.refresh()
-            precondition(model.canResendPending, "expected a resendable pending send")
+            verify(model.canResendPending, "expected a resendable pending send")
             service.failStart = false
             service.nextID = "srv-retry"
             _ = await model.resendPending()
             await model.refresh()
             let marks = ChatAttachmentPlaceholderStore.shared.markedIDs(scope: scope, sessionID: "s5")
-            precondition(marks == ["srv-retry"], "the retried row owns the marker, got \(marks)")
+            verify(marks == ["srv-retry"], "the retried row owns the marker, got \(marks)")
             for row in model.transcript.messages where row.role == "user" {
-                precondition(row.id == "srv-retry", "only the retried row remains, got \(row.id)")
-                precondition(ChatAttachmentPlaceholder.hidesBody(
+                verify(row.id == "srv-retry", "only the retried row remains, got \(row.id)")
+                verify(ChatAttachmentPlaceholder.hidesBody(
                     messageID: row.id, content: row.content, role: row.role,
                     attachmentCount: row.attachmentPaths.count, markedIDs: marks),
                     "the retried row keeps hiding the placeholder")

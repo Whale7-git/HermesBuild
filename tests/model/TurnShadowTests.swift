@@ -43,7 +43,7 @@ extension ModelTests {
         var checks = 0
         func expect(_ condition: @autoclosure () -> Bool, _ label: String) {
             checks += 1
-            precondition(condition(), label)
+            verify(condition(), label)
         }
 
         // MARK: - 1. 初始态：影子是 idle，没有分歧
