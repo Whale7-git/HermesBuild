@@ -730,6 +730,7 @@ extension NativeChatModel {
                                slashCommand: ChatSlashCommand.Match?, queuedTurnID: String? = nil) async -> SubmitResult {
         guard !runtimeRetired, !recoveryOnly else { return SubmitResult(accepted: false, completed: false) }
         let originalDraft: String? = consumeDraft ? draft : nil
+        cancelArchiveBackfill()
         publishTask?.cancel()
         publishTask = nil
         revision &+= 1

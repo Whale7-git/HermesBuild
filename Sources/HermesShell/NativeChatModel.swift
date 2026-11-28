@@ -590,6 +590,8 @@ final class NativeChatModel: ObservableObject {
     /// Completed Run content is display-only and never a source of admission.
     /// Each record has its own protected storage lifetime.
     private(set) var archivedRunReplies: [RunReplyArchive] = []
+    var archiveBackfillTask: Task<Void, Never>?
+    var archiveBackfillTicket: UUID?
     /// Runtime-only proof for the current explicit send's visual anchor.
     var latestSubmissionFocus: ChatTurnFocusProof?
     /// Latest authoritative tail, retained only for bounded read-only recovery.
@@ -1100,10 +1102,18 @@ final class NativeChatModel: ObservableObject {
         var projections: [ChatTranscript] = []
         // The checkpoint's receipt predates terminal evidence. Compare all
         // immutable submission fields, ignoring only the terminal additions.
-        if let bytes = store.loadCheckpoint().value,
-           let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
-           checkpoint.version == 1, checkpoint.scope == displayScope,
-           checkpoint.sessionID == sessionID {
+        let checkpointRead = store.loadCheckpoint()
+        guard checkpointRead.result.succeeded else {
+            recordLocalWrite(checkpointRead.result, record: .runArchive)
+            return false
+        }
+        if let bytes = checkpointRead.value {
+            guard let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
+                  checkpoint.version == 1, checkpoint.scope == displayScope,
+                  checkpoint.sessionID == sessionID else {
+                recordLocalWrite(.failed(.corruptFile), record: .runArchive)
+                return false
+            }
             var preTerminal = receipt
             preTerminal.terminalStatus = checkpoint.receipt.terminalStatus
             preTerminal.terminalAllowsEmptyReply = checkpoint.receipt.terminalAllowsEmptyReply
@@ -1126,6 +1136,28 @@ final class NativeChatModel: ObservableObject {
         archivedRunReplies.sort { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
         recordSuccessfulLocalWrite(record: .runArchive)
         return true
+    }
+
+    /// Remove only copies proven present in canonical, contiguous history.
+    /// If association or durable removal fails, keep the independent archive.
+    func retireSynchronizedArchives(in snapshot: ChatSnapshot) {
+        guard snapshot.sessionID == sessionID, !runtimeRetired, let store = draftStore,
+              !archivedRunReplies.isEmpty else { return }
+        let candidates = archivedRunReplies
+        for record in candidates {
+            guard !candidates.contains(where: {
+                $0.receipt.runID != record.receipt.runID &&
+                    $0.receipt.historyEnd == record.receipt.historyEnd &&
+                    $0.receipt.text == record.receipt.text &&
+                    $0.receipt.attachmentPaths == record.receipt.attachmentPaths
+            }), record.isRepresented(in: snapshot) else { continue }
+            let result = store.removeRunArchive(runID: record.receipt.runID)
+            if result.succeeded {
+                archivedRunReplies.removeAll { $0.receipt.runID == record.receipt.runID }
+            } else {
+                recordLocalWrite(result, record: .runArchive)
+            }
+        }
     }
 
     /// A clear is authoritative only after its protected-file removal succeeds.
@@ -1956,7 +1988,17 @@ struct RunReplyArchive: Codable, Sendable {
                 } else { messages.append(row) }
             }
             let ids = Set(messages.map(\.id))
-            for tool in projection.tools where tool.afterMessageID.map({ ids.contains($0) }) == true {
+            let canonicalUser = projection.messages.first {
+                $0.role == "user" && $0.sourceIndex != nil && $0.sourceIndex == receipt.historyEnd &&
+                    !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                    Set($0.attachmentPaths) == receipt.attachmentPaths
+            }?.id
+            for var tool in projection.tools {
+                guard let anchor = tool.afterMessageID,
+                      ids.contains(anchor) || anchor == canonicalUser else { continue }
+                if anchor == canonicalUser {
+                    tool.afterMessageID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+                }
                 if let index = tools.firstIndex(where: { $0.id == tool.id }) {
                     if !tools[index].done || tool.done { tools[index] = tool }
                 } else { tools.append(tool) }
@@ -1984,6 +2026,46 @@ struct RunReplyArchive: Codable, Sendable {
         }
         return Self(version: 1, scope: scope, sessionID: sessionID, receipt: receipt,
             outcome: outcome, createdAt: createdAt, messages: messages, tools: tools)
+    }
+
+    /// Exact boundary plus ordered content and stable tool identities. A
+    /// partial tail or another matching user cannot retire this archive.
+    func isRepresented(in snapshot: ChatSnapshot) -> Bool {
+        guard snapshot.sessionID == sessionID, let boundary = receipt.historyEnd,
+              snapshot.olderOffset <= boundary, snapshot.rawMessageEndIndex > boundary,
+              let index = snapshot.messages.firstIndex(where: {
+                  $0.sourceIndex == boundary && $0.role == "user" &&
+                  !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                  Set($0.attachmentPaths) == receipt.attachmentPaths
+              }) else { return false }
+        let canonicalUser = snapshot.messages[index]
+        let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+        // A steer or other additional local user cannot be associated by
+        // matching its text alone. Retain that protected evidence.
+        guard messages.filter({ $0.role == "user" }).allSatisfy({ $0.id == originalID }) else { return false }
+        let replies = snapshot.messages.dropFirst(index + 1).prefix { $0.role != "user" }
+        let assistantRows = messages.filter { $0.role == "assistant" }
+        if assistantRows.isEmpty, outcome == .completed,
+           receipt.terminalAllowsEmptyReply != true, receipt.commandAllowsEmptyReply != true,
+           !replies.contains(where: { $0.role == "assistant" }) { return false }
+        var remaining = replies[...]
+        var aliases = [originalID: canonicalUser.id]
+        for row in assistantRows {
+            guard let match = remaining.firstIndex(where: {
+                $0.role == "assistant" && $0.content == row.content &&
+                    $0.attachmentPaths == row.attachmentPaths
+            }) else { return false }
+            aliases[row.id] = remaining[match].id
+            remaining = remaining.dropFirst(remaining.distance(from: remaining.startIndex, to: match) + 1)
+        }
+        return tools.allSatisfy { saved in
+            snapshot.tools.contains { canonical in
+                canonical.id == saved.id && canonical.name == saved.name &&
+                    canonical.args == saved.args && canonical.result == saved.result &&
+                    canonical.done == saved.done && canonical.isError == saved.isError &&
+                    canonical.afterMessageID == saved.afterMessageID.flatMap { aliases[$0] }
+            }
+        }
     }
 
     /// Display overlay only: canonical history and the live accumulator
@@ -2017,8 +2099,8 @@ struct RunReplyArchive: Codable, Sendable {
             if let user, let index = canonical.firstIndex(where: { $0.id == user.id }) {
                 aliases[originalID] = user.id
                 replyRows = canonical.dropFirst(index + 1).prefix { $0.role != "user" }
-                if let last = replyRows.last ?? Optional(user),
-                   let visible = rows.firstIndex(where: { $0.id == last.id }) {
+                let last = replyRows.last ?? user
+                if let visible = rows.firstIndex(where: { $0.id == last.id }) {
                     insertion = visible + 1
                 }
             }

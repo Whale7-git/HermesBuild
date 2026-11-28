@@ -435,7 +435,8 @@ extension NativeChatModel {
               streamID == nil || streamID == runID else { return false }
         if let history {
             guard history.sessionID == sessionID, !history.readOnly,
-                  history.activeStreamID == nil else { return false }
+                  history.activeStreamID == nil,
+                  history.unavailableRunID == nil || history.unavailableRunID == runID else { return false }
         } else if readOnly { return false }
         if let pending = pendingSend {
             guard pending.id == receipt.pendingSendID,
@@ -479,11 +480,11 @@ extension NativeChatModel {
         // This safety pause is not user intent. Never auto-dispatch an
         // unresolved queue from an incomplete local history handoff.
         pauseQueueForRecovery()
-        historyLoadFailurePending = true
+        historyLoadFailurePending = false
         notice = outcome == .completed ? nil : outcome.notice
         if outcome == .completed { completedReplies &+= 1 }
         flush()
-        scheduleAutomaticReconciliation()
+        scheduleArchiveBackfill()
         return !uncertain
     }
 
@@ -581,12 +582,13 @@ extension NativeChatModel {
     /// Display a server-owned history window while execution status is unknown.
     /// This never writes confirmedHistoryEnd, retires a receipt or grants
     /// sending permission. Preserve a contiguous older prefix when possible.
-    private func displayUnverifiedHistory(_ snap: ChatSnapshot) {
-        guard canDisplayUnverifiedHistory else { return }
+    @discardableResult
+    private func displayUnverifiedHistory(_ snap: ChatSnapshot) -> Bool {
+        guard canDisplayUnverifiedHistory else { return false }
         let existing = buffer.messages
         let oldTail = existing.last?.sourceIndex
         if let oldTail {
-            guard snap.rawMessageEndIndex > oldTail else { return }
+            guard snap.rawMessageEndIndex > oldTail else { return false }
             let oldByIndex = Dictionary(existing.compactMap { message in
                 message.sourceIndex.map { ($0, message.id) }
             }, uniquingKeysWith: { first, _ in first })
@@ -601,7 +603,7 @@ extension NativeChatModel {
             }), existing.allSatisfy({ message in
                 guard let index = message.sourceIndex, index >= snap.olderOffset else { return true }
                 return newByIndex[index] == message.id
-            }) else { return }
+            }) else { return false }
         }
         let contiguous = oldTail.map { snap.olderOffset <= $0 + 1 } ?? false
         let prefix = contiguous ? existing.filter { ($0.sourceIndex ?? Int.max) < snap.olderOffset } : []
@@ -618,7 +620,7 @@ extension NativeChatModel {
         let toolsChanged = buffer.tools != tools
         let newOffset = prefix.isEmpty ? snap.olderOffset : min(olderOffset, snap.olderOffset)
         guard messagesChanged || toolsChanged || buffer.usage != snap.usage ||
-              olderOffset != newOffset || cachedHistoryDate != nil else { return }
+              olderOffset != newOffset || cachedHistoryDate != nil else { return true }
         if messagesChanged { buffer.messages = messages }
         if toolsChanged { buffer.tools = tools }
         if buffer.usage != snap.usage { buffer.usage = snap.usage }
@@ -629,6 +631,7 @@ extension NativeChatModel {
         }
         if cachedHistoryDate != nil { transition(to: .idle) }
         flush()
+        return true
     }
 
     func applySnapshot(_ snap:ChatSnapshot, preserveLoadedOlder: Bool = false,
@@ -912,6 +915,10 @@ extension NativeChatModel {
         }
         confirmedHistory = record
         historyStore?.schedule(record)
+        // A canonical history refresh may retire a display archive but never
+        // use that archive to infer a Run's execution state.
+        retireSynchronizedArchives(in: snap)
+        if !archivedRunReplies.isEmpty { confirmedHistoryEnd = nil }
         flush()
     }
 
@@ -1050,7 +1057,7 @@ extension NativeChatModel {
     /// 不欠任何 GET，不该被这条拉起来轮询。
     var needsAutomaticReconciliation: Bool {
         uncertain || pendingSend != nil || activeTurnRecovery != nil
-            || (!gate.historyFresh && historyReadAttempted)
+            || (!gate.historyFresh && historyReadAttempted && archivedRunReplies.isEmpty)
     }
 
     /// Single foreground GET-only owner. Time controls rate, not safety.
@@ -1352,11 +1359,78 @@ extension NativeChatModel {
         }
     }
 
+    /// One display-only backfill owner. No phase change, Run probe, POST,
+    /// queue mutation or receipt retirement; users can send while GET waits.
+    func cancelArchiveBackfill() {
+        archiveBackfillTicket = nil
+        archiveBackfillTask?.cancel()
+        archiveBackfillTask = nil
+    }
+
+    func scheduleArchiveBackfill() {
+        guard archiveBackfillTask == nil, !archivedRunReplies.isEmpty,
+              !runtimeRetired, !suspended, !readOnly, !uncertain,
+              phase == .idle, !reconciling, pendingSend == nil,
+              activeTurnRecovery == nil else { return }
+        let ticket = UUID()
+        let generation = revision
+        archiveBackfillTicket = ticket
+        archiveBackfillTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.archiveBackfillTicket == ticket {
+                    self.archiveBackfillTicket = nil
+                    self.archiveBackfillTask = nil
+                }
+            }
+            let delays: [UInt64] = [1, 2, 4, 8, 15, 30, 60]
+            var attempt = 0
+            while !Task.isCancelled && self.archiveBackfillTicket == ticket {
+                do { try await Task.sleep(nanoseconds: delays[min(attempt, delays.count - 1)] * 1_000_000_000) }
+                catch { return }
+                guard self.revision == generation, !self.runtimeRetired, !self.suspended,
+                      self.phase == .idle, !self.reconciling, self.pendingSend == nil,
+                      self.activeTurnRecovery == nil, !self.uncertain,
+                      !self.archivedRunReplies.isEmpty else { return }
+                do {
+                    let snap = try await self.api.readHistoryPage(sessionID: self.sessionID, before: nil)
+                    guard self.archiveBackfillTicket == ticket, self.revision == generation,
+                          !Task.isCancelled, self.phase == .idle, !self.reconciling,
+                          self.pendingSend == nil, self.activeTurnRecovery == nil,
+                          snap.sessionID == self.sessionID, !snap.readOnly else { return }
+                    // A late/rewritten window must not erase newer content.
+                    guard self.displayUnverifiedHistory(snap) else {
+                        attempt = min(attempt + 1, delays.count - 1)
+                        continue
+                    }
+                    self.retireSynchronizedArchives(in: snap)
+                    self.confirmedHistoryEnd = self.archivedRunReplies.isEmpty ? snap.rawMessageEndIndex : nil
+                    var record = ChatHistoryRecord(snapshot: snap)
+                    record.messages = self.buffer.messages
+                    record.tools = self.buffer.tools
+                    record.olderOffset = self.olderOffset
+                    self.confirmedHistory = record
+                    self.historyStore?.schedule(record)
+                    self.gate.historyFresh = self.archivedRunReplies.isEmpty
+                    self.flush()
+                    if self.archivedRunReplies.isEmpty { return }
+                } catch {
+                    guard self.archiveBackfillTicket == ticket, self.revision == generation,
+                          !Task.isCancelled else { return }
+                    // Content failure does not turn a settled Run into unknown.
+                    if self.handleAuthenticationFailure(error) { return }
+                }
+                attempt = min(attempt + 1, delays.count - 1)
+            }
+        }
+    }
+
     func flush() {
         publishTask?.cancel()
         publishTask = nil
         transcript = RunReplyArchive.project(buffer, archives: archivedRunReplies)
         reasoning = buffer.reasoning
+        scheduleArchiveBackfill()
     }
 
     private func schedulePublication(generation:UInt) {
@@ -1955,6 +2029,7 @@ extension NativeChatModel {
     func refresh(silent: Bool = false, preserveLoadedOlder: Bool = false,
                  resetReconciling: Bool = true) async {
         guard !runtimeRetired, !resetReconciling || !reconciling else { return }
+        cancelArchiveBackfill()
         if stopping {
             // A manual status check must not convert STOP into an ordinary
             // history load or accidentally reopen ordinary sending.
@@ -1980,6 +2055,7 @@ extension NativeChatModel {
     }
 
     func disconnect() {
+        cancelArchiveBackfill()
         persistRecoveryCheckpoint(force: true)
         automaticReconciliationTask?.cancel()
         automaticReconciliationTask = nil
