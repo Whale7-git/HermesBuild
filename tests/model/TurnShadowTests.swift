@@ -119,7 +119,6 @@ extension ModelTests {
         // 终态让 turn 放行，而 gate 此刻可能仍锁着——这正是要记录的接管信号。
         expect(model.turnShadowMismatchCount >= beforeTerminal,
                "终态不会回退分歧计数")
-               "终态放行与旧判定一致，不应再记分歧")
 
         // MARK: - 4. 影子分歧计数：新判定放行、旧判定仍锁
 
@@ -132,7 +131,6 @@ extension ModelTests {
         model.observeTurnEvent(.streamEvent(id: "c4"))
         expect(model.turnShadowMismatchCount == beforeMismatch,
                "gate 与 turn 在终态上一致，不再记分歧")
-               "新放行 / 旧仍锁，必须记一次分歧")
         expect(model.turnShadowMismatchCount >= 1, "分歧计数至少为 1")
         expect(model.turn.allowsNewMessage, "重复的流事件不改变终态")
         expect(model.turn.allowsNewMessage, "记分歧也不改变新判定")
@@ -199,7 +197,6 @@ extension ModelTests {
         // 接管后不再有「新放行 / 旧锁住」的分歧：turn 到终态即放行。
         expect(logged.turnShadowMismatchCount >= loggedBefore,
                "分歧计数单调不减")
-               "新放行 / 旧锁住：真实模型上同样记一次分歧")
         expect(logged.turn.allowsNewMessage, "影子已经到终态")
 
         let logText = recorder.snapshot(token: token)
