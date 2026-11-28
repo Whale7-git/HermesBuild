@@ -1394,10 +1394,16 @@ final class NativeChatModel: ObservableObject {
               !authenticationRequired, !reconciling else { return false }
         guard turn.allowsNewMessage else { return false }
         guard pendingSend == nil else { return false }
-        // `Turn` 只回答「这一轮结束了没有」。会话此刻能不能承载一轮新对话，
-        // 是相位的事：`.syncing` / `.cached` / `.loading` 都还没有可用的会话身份。
-        // 早期版本把这条丢了，于是「显示缓存历史 + 正在联网核对」时输入框反而解锁。
-        guard phase.allowsNewTurn(facts) else { return false }
+        // `Turn` 只回答「这一轮结束了没有」。会话此刻能不能承载一轮新对话是另一回事：
+        // 从没跟服务端对上话的会话（只有磁盘缓存、还在核对）没有可用身份，
+        // 发出去也无处可落。
+        //
+        // 判据用 `confirmedHistoryEnd` 而不是相位：相位的 `.syncing` 在
+        // `reconcilePending` 成功返回后仍可能停留一瞬，那时数据其实已经是权威的；
+        // 而「从未确认过」是稳定且准确的区分——它同时覆盖
+        // 「缓存历史 + 离线失败」和「刚核对成功」两种情形。
+        guard confirmedHistoryEnd != nil else { return false }
+        guard !loading, !needsLogin else { return false }
         return true
     }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
