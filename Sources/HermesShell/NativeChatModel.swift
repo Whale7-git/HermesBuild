@@ -514,13 +514,9 @@ final class NativeChatModel: ObservableObject {
 
     /// Do not export server response bodies or localized errors into diagnostics.
     static func runtimeErrorCategory(_ error: Error) -> String {
-        if let apiError = error as? APIError {
-            if case .http(let code, _) = apiError { return "http:\(code)" }
-            return "api-error"
-        }
         if let urlError = error as? URLError { return "url:\(urlError.code.rawValue)" }
         if error is CancellationError { return "cancelled" }
-        return "other"
+        return String(describing: type(of: error))
     }
 
     func recordRuntimeLog(_ level: RuntimeLogRecorder.Level, _ tag: String, _ message: String) {
