@@ -342,7 +342,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                   root["session_id"] as? String == sessionID,
                   let status = root["status"] as? String,
                   let terminal = RunTerminalStatus(rawValue: status) else { return .unresolved }
-            return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal)
+            return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                           output: Self.terminalOutput(from: root))
                 ? .terminal(terminal) : .unknown
         } catch let error as APIError {
             if case .http(let code, _) = error, code == 401 || code == 403 { throw error }
@@ -465,9 +466,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             clearFailedRunProbes(runID: runID)
             // The Run's own final reply. Persisted with the terminal outcome so
             // a conversation can be settled even while history lags behind.
-            let rawOutput = (root["output"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let output = (rawOutput?.isEmpty ?? true) ? nil : rawOutput
+            let output = Self.terminalOutput(from: root)
             guard let terminal = RunTerminalStatus(rawValue: status),
                   runStore.recordTerminal(runID: runID, sessionID: sessionID,
                                           outcome: terminal, output: output) else { return .unknown }
@@ -579,7 +578,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
               let status = root["status"] as? String,
               let outcome = RunTerminalStatus(rawValue: status),
               runStore.ownsUnknownResolutionCandidate(sessionID: offer.sessionID, runID: offer.runID),
-              runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID, outcome: outcome) else { return .unknown }
+              runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID, outcome: outcome,
+                                      output: Self.terminalOutput(from: root)) else { return .unknown }
         clearFailedRunProbes(runID: offer.runID)
         return .terminal(outcome)
     }
@@ -623,7 +623,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             // Only an explicit terminal status can retire the recovery record.
             clearFailedRunProbes(runID: runID)
             guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal) else {
+                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                          output: Self.terminalOutput(from: root)) else {
                 return try unresolvedRun(runID: runID)
             }
             return nil
@@ -714,7 +715,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         case "completed", "failed", "cancelled", "interrupted":
             clearFailedRunProbes(runID: runID)
             guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal) else {
+                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                          output: Self.terminalOutput(from: root)) else {
                 return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
             }
             return GatewayActiveRunHistory(evidence: .absent, pendingControls: nil)
@@ -722,6 +724,11 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             _ = recordProbeFailure(runID: runID)
             return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
         }
+    }
+
+    private static func terminalOutput(from root: [String: Any]) -> String? {
+        guard let output = root["output"] as? String, !output.isEmpty else { return nil }
+        return output
     }
 
     private static func canonicalUnknown(_ root: [String: Any]) -> Bool {

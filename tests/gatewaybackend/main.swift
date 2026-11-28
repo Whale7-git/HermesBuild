@@ -19,6 +19,7 @@ actor ConcurrencyProbe {
     var rows: [[String: Any]] = (0..<121).map { ["id": $0 + 1, "role": "user", "content": "row \($0)"] }
     var countHint = 121
     var status = "running"
+    var statusOutput: String?
     var statusSessionID = "s"
     var statusCode = 200
     var unknownResolutionSupported = false
@@ -66,6 +67,7 @@ actor ConcurrencyProbe {
             body = ["run_id": "run-fixture", "status": "queued"]
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
+            if let statusOutput { body["output"] = statusOutput }
             if let pendingControls { body["pending_controls"] = pendingControls }
             if let unknownAdmission { body["admission_id"] = unknownAdmission }
             if let unknownGeneration { body["execution_generation"] = unknownGeneration }
@@ -343,6 +345,7 @@ actor ConcurrencyProbe {
               "backoff suppresses the status probe while allowing transcript GET")
         transport.statusCode = 200
         transport.status = "completed"
+        transport.statusOutput = "  final reply before history catches up\n"
         let terminalFromFreshReader = try await backend(scope: failureScope)
             .history(sessionID: "s", before: nil)
         check(terminalFromFreshReader.activeStreamID == nil,
@@ -353,6 +356,9 @@ actor ConcurrencyProbe {
         transport.statusCode = 404
         let persistedTerminal = try await backend(scope: failureScope).probeActiveRun(sessionID: "s", runID: run)
         check(persistedTerminal == .terminal(.completed), "terminal evidence survives an expired status endpoint")
+        check(backend(scope: failureScope).runTerminalOutput(sessionID: "s", runID: run) == transport.statusOutput,
+              "terminal GET through history retains exact output across backend recreation and 404")
+        transport.statusOutput = nil
         transport.statusCode = 200
 
         // build224: 404 is distinct from transient 5xx.
@@ -382,6 +388,7 @@ actor ConcurrencyProbe {
             $0.url?.path == "/v1/runs" && $0.httpMethod == "POST"
         }.count == beforeProbePOSTs, "verification cannot submit a second POST")
         transport.status = "completed"
+        transport.statusOutput = "recovered after tombstone"
         let confirmedHistory = try await backend(scope: missingScope).history(sessionID: "s", before: nil)
         check(confirmedHistory.activeRunEvidence == .absent
               && missingStore.unresolvedRunID(for: "s") == nil,
@@ -389,6 +396,22 @@ actor ConcurrencyProbe {
         let confirmedTerminal = try await missing.probeActiveRun(sessionID: "s", runID: run)
         check(confirmedTerminal == .terminal(.completed),
               "exact terminal evidence remains available after tombstone retirement")
+        check(backend(scope: missingScope).runTerminalOutput(sessionID: "s", runID: run) == transport.statusOutput,
+              "tombstone verification preserves the terminal output")
+        transport.statusOutput = nil
+
+        // Old status callbacks must not overwrite the next completed Run.
+        let orderedStore = GatewayRunStore(scope: "ordered-terminals|account", defaults: defaults)
+        orderedStore.remember(runID: "old-run", sessionID: "s")
+        check(orderedStore.recordTerminal(runID: "old-run", sessionID: "s", outcome: .completed, output: "old reply"),
+              "old terminal stored")
+        orderedStore.remember(runID: "new-run", sessionID: "s")
+        check(orderedStore.recordTerminal(runID: "new-run", sessionID: "s", outcome: .completed, output: "new reply"),
+              "new terminal stored")
+        check(!orderedStore.recordTerminal(runID: "old-run", sessionID: "s", outcome: .completed),
+              "unowned late terminal cannot replace the newer receipt")
+        check(orderedStore.terminalOutput(sessionID: "s", runID: "new-run") == "new reply",
+              "late callback leaves newer reply intact")
 
         // Legacy missing status requires explicit external confirmation;
         // a fresh live/unknown response may never clear the local identity.

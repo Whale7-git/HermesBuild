@@ -188,8 +188,18 @@ final class GatewayRunStore {
               current()[sessionID].map({ $0 == runID }) ?? true,
               unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
         var records = currentTerminals()
-        if let old = records[sessionID], old.runID == runID, old.outcome != outcome { return false }
-        let keptOutput = (output?.isEmpty ?? true) ? records[sessionID]?.output : output
+        if let old = records[sessionID] {
+            if old.runID == runID {
+                guard old.outcome == outcome else { return false }
+            } else {
+                // A late response for an older, unowned Run cannot replace a
+                // newer terminal receipt after the active index has retired.
+                guard current()[sessionID] == runID ||
+                      unresolvedRunID(for: sessionID) == runID else { return false }
+            }
+        }
+        let previousOutput = records[sessionID].flatMap { $0.runID == runID ? $0.output : nil }
+        let keptOutput = (output?.isEmpty ?? true) ? previousOutput : output
         records[sessionID] = TerminalReceipt(runID: runID, outcome: outcome,
                                             output: keptOutput)
         guard persistTerminals(records) else { persistenceFailed = true; return false }

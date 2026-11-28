@@ -910,32 +910,10 @@ extension NativeChatModel {
             }
             self.error = error.localizedDescription
             recordRuntimeLog(.error, "send", "post fail err=\(error.localizedDescription)")
-            // 官方幂等保证：同一个 `Idempotency-Key` 的重试是安全的。服务端在
-            // ledger 里已有 reservation 时返回 202 replay，带**原来的 run_id**，
-            // 不会执行第二次（docs: "An identical retry returns the original
-            // run_id with HTTP 202 and Idempotency-Replayed: true"）。
-            // 所以「响应丢了」不需要变成「请用户核对」，补一次就够。
-            //
-            // 只在可重试的失败上做：409 `idempotency_key_conflict` 说明同一个 key
-            // 配了不同 payload（这是 bug，重试也只会再冲突）；401 走认证分支；
-            // 400/422 是请求本身不合法。超过 ledger 的 24 小时保留期后再重试会
-            // 真的新建一轮，因此这里只补一次、且必须有 key。
-            if let key = submissionKey, Self.isRetryableSubmitFailure(error),
-               let replayed = try? await api.startNativeTurn(
-                   sessionID: sessionID, text: text, attachments: attachments,
-                   reasoningEffort: effort, submissionKey: key) {
-                // 事实：同一个 key 的重放被受理，服务端返回原来的 run id（202 replay）。
-                observeTurnEvent(.submitAccepted(runID: replayed), "post-replay")
-                recordRuntimeLog(.info, "send", "post fail recovered by idempotent replay")
-                self.error = nil
-                setDelivery(.accepted, for: pendingID)
-                gate.pending = .none
-                syncUncertain()
-                transition(to: .streaming(connected: false))
-                attach(streamID: replayed)
-                flush()
-                return SubmitResult(accepted: true, completed: true)
-            }
+            // A key alone is not proof of durable server-side idempotency.
+            // Keep the original durable transaction for read-only recovery.
+            // The old retry path also bypassed the accepted-receipt handoff.
+            // Do not submit again until a verified protocol can safely recover it.
             // POST 结果不明：退回静止态，用 pending 锁住发送。
             // 不保留 `.submitting`——那会让界面永远停在「正在发送…」。
             //
