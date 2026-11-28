@@ -341,7 +341,10 @@ final class NativeChatModel: ObservableObject {
               let store = draftStore, let receipt = activeTurnRecovery,
               receipt.terminalStatus == nil, pendingSend == nil,
               streamID == receipt.runID, let cursor = lastEventID,
-              buffer.canResume(at: cursor), let historyEnd = confirmedHistoryEnd else { return }
+              buffer.canResume(at: cursor) else { return }
+        // A preceding archive may still be awaiting its canonical boundary.
+        // Save the exact cursor and local projection even in that case.
+        let historyEnd = confirmedHistoryEnd
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastCheckpointWrite >= 2 else { return }
         lastCheckpointWrite = now
@@ -958,7 +961,7 @@ final class NativeChatModel: ObservableObject {
             knownIDs: knownIDs, text: text,
             attachmentPaths: Set(attachments.map(\.path)),
             pendingSendID: pendingSend?.id, queuedTurnID: pendingSend?.queuedTurnID,
-            submissionKey: pendingSend?.submissionKey)
+            submissionKey: pendingSend?.submissionKey, submittedAt: pendingSend?.createdAt)
         if let command = pendingSlashCommand, attachments.isEmpty {
             switch command.kind {
             case .compress, .reset: receipt.commandAllowsEmptyReply = true
@@ -1023,6 +1026,8 @@ final class NativeChatModel: ObservableObject {
         }.sorted { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
         if invalid {
             recordLocalWrite(.failed(loaded.result.failure ?? .corruptFile), record: .runArchive)
+        } else {
+            recordSuccessfulLocalWrite(record: .runArchive)
         }
         if !archivedRunReplies.isEmpty { flush() }
     }
@@ -1073,7 +1078,15 @@ final class NativeChatModel: ObservableObject {
         }
         archivedRunReplies.append(record)
         archivedRunReplies.sort { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
-        recordSuccessfulLocalWrite(record: .runArchive)
+        // A successful new sibling must not acknowledge a corrupt older one.
+        let verified = store.loadRunArchives()
+        if verified.result.succeeded &&
+            verified.value.allSatisfy({ saved in
+                (try? JSONDecoder().decode(RunReplyArchive.self, from: saved.payload))?
+                    .valid(scope: displayScope, sessionID: sessionID, runID: saved.runID) == true
+            }) {
+            recordSuccessfulLocalWrite(record: .runArchive)
+        }
         return true
     }
 
@@ -1084,7 +1097,10 @@ final class NativeChatModel: ObservableObject {
               !archivedRunReplies.isEmpty else { return }
         let candidates = archivedRunReplies
         for record in candidates {
-            guard !candidates.contains(where: {
+            // Receipt deletion is a separate durable boundary. If a crash
+            // happened before it, this archive still owns the handoff.
+            guard activeTurnRecovery?.runID != record.receipt.runID,
+                  !candidates.contains(where: {
                 $0.receipt.runID != record.receipt.runID &&
                     $0.receipt.historyEnd == record.receipt.historyEnd &&
                     $0.receipt.text == record.receipt.text &&
@@ -1814,7 +1830,7 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
     let scope: String
     let sessionID: String
     let receipt: ActiveTurnRecovery
-    let historyEnd: Int
+    let historyEnd: Int?
     let olderOffset: Int
     let cursor: String
     let projection: ChatTranscript
@@ -1827,7 +1843,17 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
               self.receipt == receipt, receipt.terminalStatus == nil,
               snapshot.sessionID == sessionID, !snapshot.readOnly,
               snapshot.activeRunEvidence == .active(receipt.runID),
-              projection.canResume(at: cursor), historyEnd >= 0, historyEnd < Int.max, olderOffset >= 0,
+              projection.canResume(at: cursor), olderOffset >= 0 else { return nil }
+        // The checkpoint owns a local stream, not a canonical history proof.
+        // Without a boundary, retain it only when the server's known base is
+        // unchanged; never infer a message association by repeated text.
+        guard let historyEnd else {
+            let base = projection.messages.filter { $0.sourceIndex != nil }
+            guard snapshot.messages == base,
+                  snapshot.tools.allSatisfy({ projection.tools.contains($0) }) else { return nil }
+            return projection
+        }
+        guard historyEnd >= 0, historyEnd < Int.max,
               snapshot.rawMessageEndIndex >= historyEnd,
               snapshot.rawMessageEndIndex <= historyEnd + 1 else { return nil }
         var result = projection
@@ -1934,7 +1960,8 @@ struct RunReplyArchive: Codable, Sendable {
             }
         }
         let userID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
-        let createdAt = messages.first(where: { $0.id == userID })?.timestamp ??
+        let createdAt = receipt.submittedAt ??
+            messages.first(where: { $0.id == userID })?.timestamp ??
             messages.first?.timestamp ?? Date().timeIntervalSince1970
         if !messages.contains(where: { $0.id == userID }) {
             messages.insert(ChatMessage(id: userID, role: "user", content: receipt.text,

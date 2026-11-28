@@ -845,6 +845,9 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
     var pendingSendID: String? = nil
     var queuedTurnID: String? = nil
     var submissionKey: String? = nil
+    /// Stable order even when a preceding reply has not reached history.
+    /// Missing for pre-246 receipts; their old projection remains readable.
+    var submittedAt: Double? = nil
 
     /// A single GET can cover the entire turn, or only the newest 60 raw
     /// records. Keep identical evidence rules for both cases.

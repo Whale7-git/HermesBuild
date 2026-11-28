@@ -850,7 +850,12 @@ extension NativeChatModel {
             gate.pending = .none
         }
         // 写盘能力无法从 GET 推得；下一次写失败会重新降级，与旧实现同口径。
-        gate.store = .ok
+        // A GET never repairs a failed durable record. Clear degradation
+        // only when no named record still needs a verified write.
+        if localRecordIssues[.activeRun] == nil && localRecordIssues[.pendingSend] == nil &&
+            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable {
+            gate.store = .ok
+        }
         confirmedHistoryEnd = snap.rawMessageEndIndex
         bindPlaceholderCandidates(in: snap)
         if let pending = pendingSend, !submitting {
@@ -1413,7 +1418,9 @@ extension NativeChatModel {
             }
             let delays: [UInt64] = [1, 2, 4, 8, 15, 30, 60]
             var attempt = 0
-            while !Task.isCancelled && self.archiveBackfillTicket == ticket {
+            // This foreground owner is bounded. Ambiguous legacy records
+            // remain durable; opening/refreshing the session retries them.
+            while attempt < 12 && !Task.isCancelled && self.archiveBackfillTicket == ticket {
                 do { try await Task.sleep(nanoseconds: delays[min(attempt, delays.count - 1)] * 1_000_000_000) }
                 catch { return }
                 guard self.revision == generation, !self.runtimeRetired, !self.suspended,
@@ -1428,7 +1435,7 @@ extension NativeChatModel {
                           snap.sessionID == self.sessionID, !snap.readOnly else { return }
                     // A late/rewritten window must not erase newer content.
                     guard self.displayUnverifiedHistory(snap) else {
-                        attempt = min(attempt + 1, delays.count - 1)
+                        attempt += 1
                         continue
                     }
                     self.retireSynchronizedArchives(in: snap)
@@ -1448,7 +1455,7 @@ extension NativeChatModel {
                     // Content failure does not turn a settled Run into unknown.
                     if self.handleAuthenticationFailure(error) { return }
                 }
-                attempt = min(attempt + 1, delays.count - 1)
+                attempt += 1
             }
         }
     }

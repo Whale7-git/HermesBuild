@@ -34,6 +34,12 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     var rowsAfterProbe: [[String: Any]]?
     var failStart = true
     var carriesRunSubmissionIdentity = false
+    var separatesRunAndHistory = false
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID,
+            evidence: statusUnknown ? .unknown : (active.map(ActiveRunEvidence.active) ?? .absent),
+            pendingControls: nil, unavailableRunID: unavailableRunID)
+    }
     var receivedKeys: [String?] = []
     var beforeStart: (() -> Void)?
     var historyWait: CheckedContinuation<ChatSnapshot, Error>?
@@ -699,6 +705,38 @@ extension ModelTests {
             precondition(restored.transcript.messages.contains { $0.content == "terminal output before history" },
                          "terminal-only output survives a later submission and cold start")
             restored.disconnect()
+        }
+
+        // Independent execution evidence must settle an accepted receipt
+        // before a failed content request can re-lock a writable session.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "split-terminal", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "split-terminal", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            precondition(model.canSend)
+            let receipt = ActiveTurnRecovery(runID: "verified", historyEnd: 1,
+                knownIDs: ["old"], text: "first", attachmentPaths: [], terminalStatus: .completed)
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.activeTurnRecovery = receipt
+            model.gate.observeRun(.settled(runID: "verified", outcome: .completed))
+            service.terminalReplyOutput = "final without history"
+            service.failHistory = true
+            await model.refresh(silent: true)
+            precondition(model.canSend && model.activeTurnRecovery == nil,
+                         "verified terminal and protected archive suffice in an authorized session")
+            precondition(model.transcript.messages.contains { $0.content == "final without history" })
+            precondition(store.loadRunArchives().value.count == 1)
+            precondition(service.startCalls == 0, "terminal recovery is read-only")
+            model.disconnect()
         }
 
         // A lost status record is not authority to send, but must not hide
