@@ -133,10 +133,19 @@ func runWindowTrimTests() async throws {
         let model = NativeChatModel(sessionID: sid, api: service)
         await model.load()
         let visible = model.transcript.messages
+        // 拆成显式步骤：一条长表达式在 Swift 6.0 的约束求解器上会超时，
+        // 而它只是想算「工具条目占多少字节」。行为完全相同。
+        func toolFootprint(_ tool: ChatTool) -> Int {
+            let fixed = 160
+            let idBytes = tool.id.utf8.count
+            let nameBytes = tool.name.utf8.count
+            let argsBytes = tool.args.utf8.count
+            let resultBytes = tool.result.utf8.count
+            let anchorBytes = tool.afterMessageID?.utf8.count ?? 0
+            return fixed + idBytes + nameBytes + argsBytes + resultBytes + anchorBytes
+        }
         let toolBytes = model.transcript.tools.reduce(0) { sum, tool in
-            sum + 160 + tool.id.utf8.count + tool.name.utf8.count +
-                tool.args.utf8.count + tool.result.utf8.count +
-                (tool.afterMessageID?.utf8.count ?? 0)
+            sum + toolFootprint(tool)
         }
         let messageBytes = visible.reduce(0) { sum, row in
             sum + 160 + row.id.utf8.count + row.content.utf8.count

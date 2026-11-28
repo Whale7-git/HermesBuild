@@ -1403,7 +1403,7 @@ final class NativeChatModel: ObservableObject {
         // 而「从未确认过」是稳定且准确的区分——它同时覆盖
         // 「缓存历史 + 离线失败」和「刚核对成功」两种情形。
         guard confirmedHistoryEnd != nil else { return false }
-        guard !loading, !needsLogin else { return false }
+        guard !loading else { return false }
         return true
     }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
