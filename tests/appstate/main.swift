@@ -50,6 +50,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     func remove(identifier: String) async { removed.append(identifier) }
 }
 @MainActor final class HermesAPI {
+    static var lastCreatedModel: String?
     static var createEntered = false
     static var holdCreates = false
     static var pendingCreate: CheckedContinuation<String, Error>?
@@ -72,7 +73,6 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     static var listError: Error?
     let baseURL:String
     init(baseURL:String) { self.baseURL = baseURL }
-    func syncCookiesFromWebKit() async {}
     /// AppState 在账号退役时按域清 cookie；测试替身只需可调用。
     func clearCookies() {}
     func authStatus() async throws -> AuthStatus {
@@ -95,7 +95,6 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         }
         return [try JSONDecoder().decode(SessionSummary.self,from:Data("{\"session_id\":\"\(baseURL.contains("a.example") ? "A" : "B")\",\"title\":\"test\"}".utf8))]
     }
-    func login(password:String) async throws {}
     func createNativeSession() async throws -> String {
         Self.createEntered = true
         if Self.holdCreates {
@@ -293,8 +292,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         print("HOME_NAVIGATION_PASS open, close and cross-instance late-response ownership")
     }
 
-    @MainActor static func webUIHomeModelTests() async throws {
-        let host = HermesInstance(name: "WebUI model test", baseURL: "https://model-home.example", backend: .gateway, apiKey: "test-fixture")
+    @MainActor static func gatewayHomeModelTests() async throws {
+        let host = HermesInstance(name: "Gateway model test", baseURL: "https://model-home.example", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([host], credentials: credentials)
         InstanceStore.activeID = host.id
         let app = AppState(credentials: credentials)
@@ -302,29 +301,18 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         guard let option = app.modelCatalog?.options.first else {
             preconditionFailure("fixture model catalog unavailable")
         }
+        HermesAPI.lastCreatedModel = nil
         HermesAPI.lastModelSet = nil
-        HermesAPI.confirmedModelHistory = true
+        let reads = HermesAPI.modelHistoryCalls
         let ok = await app.createSessionForHomeTurn("model first", model: option)
-        precondition(ok, "WebUI selected model should create verified session")
-        precondition(HermesAPI.lastModelSet?.1 == option.providerID
-            && HermesAPI.lastModelSet?.2 == option.model,
-            "model and provider must reach WebUI session-update request")
+        precondition(ok && HermesAPI.lastCreatedModel == option.model,
+                     "Gateway creates the session with the chosen unambiguous model")
+        precondition(HermesAPI.lastModelSet == nil && HermesAPI.modelHistoryCalls == reads,
+                     "Gateway must not use the retired second model update/history path")
         precondition(app.consumeHomeTurn(for: app.currentSessionID!) == "model first",
-                     "only verified model transition arms automatic first POST")
-        let sid = app.currentSessionID!
-        app.closeSession()
-        HermesAPI.modelHistoryOverride = [
-            "session_id": sid, "messages": [], "model": option.model,
-            "model_provider": "other-provider"]
-        let rejected = await app.createSessionForHomeTurn("do not send", model: option)
-        precondition(!rejected && app.homeSendError?.contains("消息未发送") == true,
-                     "WebUI first turn cannot arm a POST when Provider read-back disagrees")
-        precondition(app.consumeHomeTurn(for: sid) == nil,
-                     "rejected model activation never authorizes first-turn replay")
-        HermesAPI.modelHistoryOverride = nil
-        HermesAPI.confirmedModelHistory = false
-        HermesAPI.lastModelSet = nil
-        print("WEBUI_MODEL_HOME_PASS verified model and provider before first POST; mismatches blocked")
+                     "the first turn is armed only after durable session draft")
+        precondition(app.consumeHomeTurn(for: app.currentSessionID!) == nil)
+        print("GATEWAY_MODEL_HOME_PASS one create model request and one first-turn handoff")
     }
 
     @MainActor static func modelSwitchReadbackTests() async throws {
@@ -831,37 +819,22 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         precondition(HermesAPI.listCalls[api.baseURL] == 1,
                      "gateway refresh spends its request budget on the list itself")
 
-        HermesAPI.capabilitiesOverride = .webUI
-        HermesAPI.authCalls = 0
-        HermesAPI.listCalls = [:]
-        do {
-            _ = try await SessionRefreshLoader.load(
-                api: api, policy: SessionRefreshPolicy(totalTimeout: 0.02))
-            preconditionFailure("a stalled WebUI refresh must hit its total deadline")
-        } catch is SessionRefreshTimeout {
-            // expected
-        }
-        precondition(HermesAPI.authCalls == 1,
-                     "WebUI still checks its dedicated authentication endpoint")
-        precondition(HermesAPI.listCalls[api.baseURL] == 1,
-                     "WebUI proceeds to the real list only after authentication succeeds")
-
-        HermesAPI.authLoggedIn = false
+        HermesAPI.listDelayNanoseconds = 0
+        HermesAPI.listError = APIError.http(401, "unauthorized")
         HermesAPI.authCalls = 0
         HermesAPI.listCalls = [:]
         do {
             _ = try await SessionRefreshLoader.load(
                 api: api, policy: SessionRefreshPolicy(totalTimeout: 1))
-            preconditionFailure("a logged-out WebUI must stop before requesting sessions")
+            preconditionFailure("unauthorized Gateway list must fail")
         } catch let error as APIError {
             guard case .http(401, _) = error else {
-                preconditionFailure("logged-out WebUI must surface an authentication error")
+                preconditionFailure("Gateway must preserve authentication status")
             }
         }
-        precondition(HermesAPI.authCalls == 1 && HermesAPI.listCalls[api.baseURL] == nil,
-                     "logged-out WebUI must not fetch or expose a session list")
+        precondition(HermesAPI.authCalls == 0 && HermesAPI.listCalls[api.baseURL] == 1,
+                     "only the authenticated list request is needed")
 
-        HermesAPI.authLoggedIn = true
         HermesAPI.capabilitiesOverride = .gateway
         HermesAPI.authCalls = 0
         HermesAPI.listDelayNanoseconds = 0
@@ -1399,7 +1372,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         print("HOME_DELIVERY_PASS one-shot, draft, drawer and attachment staging")
 
         try await homeCreateNavigationTests()
-        try await webUIHomeModelTests()
+        try await gatewayHomeModelTests()
         try await modelSwitchReadbackTests()
         try pendingRequestRestartTests()
         try await unifiedSessionNavigationTests()
@@ -1457,10 +1430,10 @@ extension HermesAPI: HermesBackend {
     func performNative(_ request: URLRequest) async throws -> Data { Data() }
     func uploadAttachment(_ request: URLRequest,
                           onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> Data { Data() }
-    func syncCookiesToWebKit() async {}
     func requiresAuthentication(after error: Error) -> Bool { false }
     func createSession(title: String?, model: String?) async throws -> String {
-        try await createNativeSession()
+        Self.lastCreatedModel = model
+        return try await createNativeSession()
     }
     func forkSession(sessionID: String, keepCount: Int?) async throws -> String { "forked" }
     func startNativeTurn(sessionID: String, text: String) async throws -> String { "stream" }

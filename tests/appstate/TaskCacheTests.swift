@@ -211,8 +211,12 @@ extension AppStateTests {
         model.setSessionTaskSignals([.waitingForApproval], for: "a")
         _ = model.sessionTaskSummaries
         let priorScope = model.historyAccountScope
-        let login = Task { await model.signIn(password: "fixture-only") }
+        let login = Task { await model.updateGatewayAPIKey("rotated-fixture-key") }
         await spin { HermesAPI.pendingLists[b.baseURL] != nil }
+        precondition(model.historyAccountScope == priorScope,
+                     "do not retire local data before authenticating the new key")
+        HermesAPI.pendingLists.removeValue(forKey: b.baseURL)!.resume(returning: rows())
+        await spin { model.historyAccountScope != priorScope && HermesAPI.pendingLists[b.baseURL] != nil }
         assertTaskSnapshots(model, "account rotation whole table")
         precondition(model.historyAccountScope != priorScope && model.sessionTaskObservations.isEmpty)
         HermesAPI.pendingLists.removeValue(forKey: b.baseURL)!.resume(returning: rows())

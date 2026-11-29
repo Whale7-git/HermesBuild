@@ -41,7 +41,6 @@ protocol HermesBackend: NativeChatService, SessionService {
     var browserSessionURL: URL? { get }
 
     func authStatus() async throws -> AuthStatus
-    func login(password: String) async throws
     func availableModels() async throws -> ModelCatalog
     func performNative(_ request: URLRequest) async throws -> Data
     /// Gateway 上传必须绑定本实例地址并注入 Bearer，404 不能回退 WebUI。
@@ -50,8 +49,6 @@ protocol HermesBackend: NativeChatService, SessionService {
     /// 默认 `nil` 时实现可以走不带 delegate 的快路径。
     func uploadAttachment(_ request: URLRequest,
                           onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> Data
-    func syncCookiesToWebKit() async
-    func syncCookiesFromWebKit() async
 }
 
 extension HermesBackend {

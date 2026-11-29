@@ -97,29 +97,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         }
     }
 
-    /// 网关模式没有网页登录流程：身份就是实例配置里的 API 密钥。
-    ///
-    /// A-17：原来这里是空实现（`{}`），静默成功。空实现的问题不是「少做了一件事」，
-    /// 而是**骗了调用方**：`AppState.signIn` 拿到成功返回后会走 `retireHistoryAccount()`
-    /// + `needsLogin = false`，等于宣布「登录态已建立」并轮换账号域，而实际上一条
-    /// 认证都没发生。现在明确抛 501，调用方会把它当成错误展示，不会误判成功。
-    /// 改密钥请走 `updateGatewayAPIKey`（先用新密钥做只读探测再保存）。
-    func login(password: String) async throws {
-        throw APIError.http(501, "网关模式使用 API 密钥认证，不支持密码登录")
-    }
-
     func requiresAuthentication(after error: Error) -> Bool {
         if case APIError.http(let code, _) = error { return code == 401 || code == 403 }
         return false
     }
-
-    /// 协议要求（`HermesBackend`），实现即「什么都不做」。
-    ///
-    /// 网关请求带的是 `Authorization: Bearer`，全程不碰 WebKit 的 cookie 罐；
-    /// 但 `HermesBackend` 是网关与 WebUI 共用的聚合协议，AppState 在切换实例后
-    /// 会无条件调用这两个方法，所以必须保留。空实现是正确语义，不是漏写。
-    func syncCookiesToWebKit() async {}
-    func syncCookiesFromWebKit() async {}
 
     var attachmentBaseURL: URL { gatewayBaseURL }
     /// 网关自己提供 OpenAI Files API（`/v1/files`，由 attachments 插件注册）。

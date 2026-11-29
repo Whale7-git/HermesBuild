@@ -37,6 +37,7 @@ actor ConcurrencyProbe {
     var frames: [SSEFrame] = []
     var manySessions = false
     var modelCode = 401
+    var sessionListCode = 200
     var uploadCode = 200
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
@@ -92,6 +93,7 @@ actor ConcurrencyProbe {
             let slice = Array(rows.dropFirst(start).prefix(limit))
             body = ["session_id": "s", "data": slice, "pagination": ["returned": slice.count]]
         } else if url.path == "/api/sessions" {
+            code = sessionListCode
             let start = Int(q["offset"] ?? "0")!, limit = Int(q["limit"] ?? "200")!
             let total = manySessions ? 451 : 0
             var data: [[String: Any]] = start < total ? (start..<min(total, start + limit)).map { ["id": "s\($0)", "title": "session \($0)", "pinned": false] } : []
@@ -746,20 +748,22 @@ actor ConcurrencyProbe {
         catch { check(restarted.requiresAuthentication(after: error) &&
                       transport.requests.count == catalogRequestCount + 1,
                       "401 does not retry a different catalog or authentication path") }
-        // A-17：网关模式没有密码登录。空实现会让调用方以为登录态已建立，
-        // 所以这里必须抛明确错误（501），并且一条请求都不该发出去。
-        let beforeLogin = transport.requests.count
-        do {
-            try await restarted.login(password: "not-a-gateway-password")
-            preconditionFailure("A-17: gateway password login silently succeeded")
-        } catch {
-            guard let apiError = error as? APIError, case .http(let code, _) = apiError else {
-                preconditionFailure("A-17: expected an explicit 501, got \(error)")
-            }
-            check(code == 501, "A-17: gateway password login fails loudly instead of pretending to succeed")
+        // The sole authentication path is a Bearer-authenticated Gateway GET.
+        // Authentication failure must never turn into a cookie/password fallback.
+        for code in [200, 401, 403] {
+            transport.sessionListCode = code
+            let beforeAuth = transport.requests.count
+            let auth = try await restarted.authStatus()
+            check(auth.loggedIn == (code == 200), "Gateway reports exact authentication outcome")
+            check(auth.passwordAuthEnabled == false, "no password login is advertised")
+            check(transport.requests.count == beforeAuth + 1 &&
+                  transport.requests.last?.httpMethod == "GET" &&
+                  transport.requests.last?.url?.path == "/api/sessions" &&
+                  transport.requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-only" &&
+                  transport.requests.last?.value(forHTTPHeaderField: "Cookie") == nil,
+                  "credential verification uses only the authenticated Gateway endpoint")
         }
-        check(transport.requests.count == beforeLogin,
-              "A-17: rejected password login does not send any request")
+        transport.sessionListCode = 200
         let already = GatewayEventMap.map(SSEFrame(event: "message.interim", data: #"{"text":"commentary","already_streamed":true}"#, id: "8"))
         check(already.isEmpty, "already-streamed commentary is not duplicated")
         let snapshot = try GatewayDecode.snapshot(Data(#"{"session_id":"s","active_run_id":"r","data":[]}"#.utf8), offset: 0)

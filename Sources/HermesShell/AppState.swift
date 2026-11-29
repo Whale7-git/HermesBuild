@@ -60,21 +60,13 @@ struct SessionRefreshTimeout: Error {}
 
 /// 认证探测与会话列表读取的唯一入口。
 ///
-/// 独立成纯协调器，便于用替身锁住三件事：WebUI 先探测认证；网关不重复请求；
-/// 不论认证端点还是分页列表，整轮刷新都受同一个总时限约束。
+/// Gateway 的会话列表响应同时提供认证结果；整轮分页受同一个总时限约束。
 @MainActor
 enum SessionRefreshLoader {
     static func load(api: HermesBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
-        let mode = api.capabilities.authProbeMode
         let timeoutNanoseconds = UInt64(max(0.001, policy.totalTimeout) * 1_000_000_000)
         return try await withThrowingTaskGroup(of: [SessionSummary].self) { group in
             group.addTask { @MainActor in
-                if mode == .dedicatedEndpoint {
-                    let status = try await api.authStatus()
-                    if status.loggedIn == false {
-                        throw APIError.http(401, "登录已失效，请重新登录")
-                    }
-                }
                 return try await api.sessions()
             }
             group.addTask {
@@ -2268,7 +2260,6 @@ final class AppState: ObservableObject {
     private func fetchSessions(api requestAPI: HermesBackend, scope: ActionScope, generation: UUID) async {
         defer { if refreshGeneration == generation, isCurrent(scope) { loadingSessions = false } }
         do {
-            await requestAPI.syncCookiesFromWebKit()
             guard isCurrent(scope), refreshGeneration == generation, !Task.isCancelled else { return }
             let rows = try await SessionRefreshLoader.load(
                 api: requestAPI, policy: sessionRefreshPolicy)
@@ -2337,26 +2328,6 @@ final class AppState: ObservableObject {
         return false
     }
 
-    func signIn(password: String) async {
-        // 登录前**不**退役：密码错了就退役，等于一次输错清空本地草稿/历史。
-        // 只有凭证被服务端接受之后才轮换账号域（见下方 login ok 分支）。
-        let scope = actionScope
-        let requestAPI = api
-        do {
-            try await requestAPI.login(password: password)
-            guard isCurrent(scope), !Task.isCancelled else { return }
-            RuntimeLogRecorder.shared.recordApp(.info, "auth", "login ok")
-            retireHistoryAccount()
-            needsLogin = false
-            errorText = nil
-            await refresh()
-        } catch {
-            guard isCurrent(scope), !Task.isCancelled else { return }
-            errorText = error.localizedDescription
-            RuntimeLogRecorder.shared.recordApp(.error, "auth", "login fail err=\(error.localizedDescription)")
-        }
-    }
-
     /// Correct the current gateway credential without requiring removal of an
     /// instance. **先用新密钥做只读探测，验证通过才保存并轮换账号域**——
     /// 密钥打错一个字符不能再清空草稿/历史。
@@ -2422,9 +2393,8 @@ final class AppState: ObservableObject {
             : HomeTurnPolicy.canStartAttachment(creating: creating,
                                                 needsSetup: needsInstanceSetup)
         guard eligible, !clearingHistory, !needsLogin else { return false }
-        if let option, api.capabilities != .webUI {
-            // Gateway create accepts only a model ID. WebUI activation is a
-            // separate provider-aware request after Session creation.
+        if let option {
+            // Gateway create accepts only a model ID; reject ambiguous providers.
             let count = modelCatalog?.options.filter { $0.model == option.model }.count ?? 0
             guard HomeTurnPolicy.modelIsUnambiguous(option.model, matchingCount: count) else {
                 homeSendError = "同名模型无法区分 provider；请先新建会话，再选择模型。"
@@ -2443,26 +2413,13 @@ final class AppState: ObservableObject {
         var createdSID: String?
         do {
             let sid = try await requestAPI.createSession(
-                title: nil, model: requestAPI.capabilities == .webUI ? nil : option?.model)
+                title: nil, model: option?.model)
             createdSID = sid
             guard isCurrent(scope), createGeneration == generation,
                   !Task.isCancelled else {
                 retainKnownCreatedSession(sid, instanceID: instanceID,
                                           accountScope: accountScope)
                 return false
-            }
-            if let option, requestAPI.capabilities == .webUI {
-                // The WebUI create endpoint ignores model/provider. Only a
-                // verified session-update + authoritative history snapshot
-                // may arm the first automatic chat POST.
-                try await HomeModelActivation.confirmWebUI(
-                    backend: requestAPI, sessionID: sid, option: option)
-                guard isCurrent(scope), createGeneration == generation,
-                      !Task.isCancelled else {
-                    retainKnownCreatedSession(sid, instanceID: instanceID,
-                                              accountScope: accountScope)
-                    return false
-                }
             }
             let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
                 sessionID: sid, legacyBaseURL: requestAPI.webConsoleBaseURL.absoluteString,

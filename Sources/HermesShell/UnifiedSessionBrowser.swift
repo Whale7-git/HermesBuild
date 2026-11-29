@@ -83,7 +83,6 @@ struct UnifiedSessionBrowser: View {
             let search: (@MainActor (String) async throws -> [SessionSearchHit])?
             if backend.capabilities.searchesFullBody, let discovery {
                 search = { term in
-                    await backend.syncCookiesFromWebKit()
                     return try await discovery.searchSessions(query: term).hits
                 }
             } else {
@@ -93,7 +92,6 @@ struct UnifiedSessionBrowser: View {
                 identity: identity, instanceName: instance.name,
                 cached: app.unifiedCachedSessions(for: instance),
                 load: {
-                    await backend.syncCookiesFromWebKit()
                     return try await SessionRefreshLoader.load(api: backend, policy: .standard)
                 },
                 searchFullBody: search)
