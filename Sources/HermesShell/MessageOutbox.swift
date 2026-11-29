@@ -236,7 +236,8 @@ struct MessageOutbox: Equatable {
             return .rejected(.missing)
         }
         guard entries[index].delivery != .submitting,
-              entries[index].delivery != .accepted else {
+              entries[index].delivery != .accepted,
+              acceptedReceipt?.queuedTurnID != id else {
             return .rejected(.protected)
         }
         var next = entries
@@ -312,9 +313,20 @@ struct MessageOutbox: Equatable {
         // rows retain the only durable evidence for a possible POST. Preserve
         // the exact protected row instead of rejecting every operation that
         // also includes unrelated mutable rows.
-        let protected = Set(entries.filter {
+        var protected = Set(entries.filter {
             $0.delivery == .submitting || $0.delivery == .accepted
         }.map(\.id))
+        let receiptOwned = acceptedReceipt?.queuedTurnID.flatMap { id in
+            entries.first { $0.id == id }
+        }
+        if let receiptOwned {
+            protected.insert(receiptOwned.id)
+            if turns.contains(where: {
+                $0.id == receiptOwned.id && $0 != receiptOwned
+            }) {
+                return .rejected(.conflicting)
+            }
+        }
         guard protected.isSubset(of: Set(turns.map(\.id))) else {
             return .rejected(.protected)
         }

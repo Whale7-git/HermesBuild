@@ -24,6 +24,9 @@ actor ConcurrencyProbe {
     var statusCode = 200
     var unknownResolutionSupported = false
     var advertisedIdempotency: [String: Any]?
+    var acceptedRunBody: [String: Any] = [
+        "run_id": "run-fixture", "session_id": "s", "status": "queued"
+    ]
     var capabilityCode = 200
     var postFailures: [Int] = []
     var loseCapabilityAfterPost = false
@@ -74,7 +77,7 @@ actor ConcurrencyProbe {
                 code = failureCode
                 body = ["error": ["message": "scripted refusal"]]
             } else {
-                body = ["run_id": "run-fixture", "status": "queued"]
+                body = acceptedRunBody
             }
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
@@ -164,34 +167,67 @@ actor ConcurrencyProbe {
             }
         }
         print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
-        for canonical in [false, true] {
+        let transport = FixtureTransport()
+        transport.unknownResolutionSupported = true
+        transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                           "retention_seconds": 86400]
+        let defaults = UserDefaults(suiteName: "server-fifo-" + UUID().uuidString)!
+        let store = GatewayRunStore(scope: "server-fifo|fixture", defaults: defaults)
+        store.remember(runID: "older-active", sessionID: "s")
+        let service: any NativeChatService = GatewayBackend(
+            gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+            apiKey: "fixture-only", transport: transport, runStore: store)
+        let queued = try await service.enqueueAdmittedNativeTurn(sessionID: "s",
+            text: "follow-up", attachments: [], reasoningEffort: nil,
+            submissionKey: "stable-follow-up", isCurrent: { true })
+        check(queued == nil, "no advertised FIFO contract keeps followers on the local Outbox")
+        check(transport.requests.filter { $0.httpMethod == "POST" }.isEmpty,
+              "unproven server FIFO cannot receive an early POST")
+        check(store.runID(for: "s") == "older-active", "queue receipt cannot overwrite active Run")
+        print("GATEWAY_FIFO_FAIL_CLOSED_PASS receipt and resolution capability do not imply server FIFO")
+        do {
             let transport = FixtureTransport()
-            transport.unknownResolutionSupported = canonical
-            transport.advertisedIdempotency = ["supported": true, "durable": true, "retention_seconds": 86400]
-            let defaults = UserDefaults(suiteName: "server-fifo-" + UUID().uuidString)!
-            let store = GatewayRunStore(scope: "server-fifo|fixture", defaults: defaults)
-            store.remember(runID: "older-active", sessionID: "s")
-            let service: any NativeChatService = GatewayBackend(
+            transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+            let defaults = UserDefaults(suiteName: "accepted-session-" + UUID().uuidString)!
+            let store = GatewayRunStore(scope: "accepted-session|fixture", defaults: defaults)
+            let service = GatewayBackend(
                 gatewayBaseURL: URL(string: "https://fixture.invalid")!,
                 apiKey: "fixture-only", transport: transport, runStore: store)
-            let queued = try await service.enqueueAdmittedNativeTurn(sessionID: "s",
-                text: "follow-up", attachments: [], reasoningEffort: nil,
-                submissionKey: "stable-follow-up", isCurrent: { true })
-            check(queued == (canonical ? "run-fixture" : nil), "canonical FIFO must be capability-gated")
-            check(transport.requests.filter { $0.httpMethod == "POST" }.count == (canonical ? 1 : 0),
-                  "legacy deployment cannot receive an early POST")
-            check(store.runID(for: "s") == "older-active", "queue receipt cannot overwrite active Run")
-            if canonical {
-                check(!service.adoptServerQueuedRunIdentity(sessionID: "s", runID: "run-fixture"),
-                      "cannot adopt a follower while the previous Run owns the local index")
-                check(store.recordTerminal(runID: "older-active", sessionID: "s", outcome: .completed),
-                      "exact prior terminal can release the active index")
-                check(service.adoptServerQueuedRunIdentity(sessionID: "s", runID: "run-fixture") &&
-                      store.runID(for: "s") == "run-fixture",
-                      "accepted follower becomes the observed Run without a second POST")
+            do {
+                _ = try await service.startAdmittedNativeTurn(sessionID: "other",
+                    text: "wrong session", attachments: [], reasoningEffort: nil,
+                    submissionKey: "wrong-session-key", isCurrent: { true })
+                check(false, "an accepted response for another Session must be rejected")
+            } catch APIError.badResponse {
+                check(store.runID(for: "other") == nil,
+                      "a rejected accepted response cannot persist a Run identity")
             }
+            check(transport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+                  "a Session identity mismatch cannot replay the accepted POST")
         }
-        print("GATEWAY_SERVER_FIFO_PASS canonical capability and independent accepted Run identity")
+        do {
+            let transport = FixtureTransport()
+            transport.acceptedRunBody = ["run_id": "run-fixture", "status": "queued"]
+            transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+            let defaults = UserDefaults(suiteName: "missing-session-" + UUID().uuidString)!
+            let store = GatewayRunStore(scope: "missing-session|fixture", defaults: defaults)
+            let service = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport, runStore: store)
+            do {
+                _ = try await service.startAdmittedNativeTurn(sessionID: "s",
+                    text: "missing session", attachments: [], reasoningEffort: nil,
+                    submissionKey: "missing-session-key", isCurrent: { true })
+                check(false, "an accepted response without its Session identity must be rejected")
+            } catch APIError.badResponse {
+                check(store.runID(for: "s") == nil,
+                      "a missing accepted Session cannot persist a Run identity")
+            }
+            check(transport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+                  "a missing accepted Session cannot replay the POST")
+        }
         // A caller that already parsed a page must get identical filtering
         // and identities without a second JSON deserialization.
         let page = try JSONSerialization.data(withJSONObject: [

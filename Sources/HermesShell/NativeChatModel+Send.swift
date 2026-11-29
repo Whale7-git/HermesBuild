@@ -225,10 +225,7 @@ extension NativeChatModel {
             }
             // Discovery is read-only. A deployment lacking canonical authority
             // remains on the same local FIFO without any extra POST.
-            guard let capability = try? await self.api.runRecoveryCapabilities(),
-                  capability.unknownResolutionSupported, capability.idempotencySupported,
-                  capability.durableStatusRetentionSeconds != nil,
-                  !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
+            guard !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
                   self.canSendWhileRunning, self.streamID == current,
                   let initialIndex = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   self.queuedTurns[..<initialIndex].allSatisfy({ $0.delivery == .accepted }) else { return }
@@ -644,7 +641,9 @@ extension NativeChatModel {
     func removeQueuedTurn(id: String) {
         guard attachmentPreparationID != id, queueEditingTurnID == nil, !reconciling else { return }
         guard case .replacement(let next) = messageOutbox.removingQueuedTurn(id: id) else { return }
-        commitQueueMutation(next)
+        if commitQueueMutation(next) {
+            retireDiscardedPendingTransactions(ids: [id])
+        }
     }
 
     /// Explicit recovery for a queue turn whose POST result was lost. The
@@ -935,19 +934,45 @@ extension NativeChatModel {
         guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling else { return }
         switch messageOutbox.replacingQueuedTurns(turns) {
         case .replacement(let next):
+            let discardedIDs = Set(queuedTurns.map(\.id))
+                .subtracting(next.map(\.id))
             if commitQueueMutation(next) {
                 queueClearRefusal = nil
+                retireDiscardedPendingTransactions(ids: discardedIDs)
             } else {
                 queueClearRefusal = "无法保存队列变更，原记录已保留。"
             }
         case .rejected(.protected):
-            let inFlight = queuedTurns.filter {
-                $0.delivery == .submitting || $0.delivery == .accepted
+            let protected = queuedTurns.filter {
+                $0.delivery == .submitting || $0.delivery == .accepted ||
+                    $0.id == activeTurnRecovery?.queuedTurnID
             }.count
-            queueClearRefusal = "有 \(inFlight) 条消息正在发送，无法清除；请等结果出来再试。"
+            queueClearRefusal = "有 \(protected) 条消息正在发送或等待确认，无法清除；请等结果出来再试。"
         case .rejected:
             return
         }
+    }
+
+    /// An explicitly deleted uncertain row owns the last local trace of its
+    /// potentially sent POST. Retire only the matching pre-POST evidence.
+    /// An accepted Run receipt remains the independent execution owner and
+    /// keeps network mutation closed until its existing terminal path settles.
+    private func retireDiscardedPendingTransactions(ids: Set<String>) {
+        guard !ids.isEmpty, activeTurnRecovery?.queuedTurnID.map(ids.contains) != true,
+              let pending = pendingSend,
+              let queuedTurnID = pending.queuedTurnID,
+              ids.contains(queuedTurnID) else { return }
+        guard clearPendingSend(expectedID: pending.id) else { return }
+        ChatAttachmentPlaceholderStore.shared.forgetLocal(
+            scope: displayScope, sessionID: sessionID, id: pending.id)
+        buffer.messages.removeAll { $0.id == pending.id }
+        submissionDisposition = queuedTurns.contains {
+            $0.delivery == .submitting || $0.delivery == .uncertain
+        } ? .awaitingDecision : .none
+        pendingHistoryWalk = nil
+        pendingAbsent = false
+        flush()
+        clearRecoveryPauseAfterQueueProof()
     }
 
     func setQueueAutomaticDispatchPaused(_ paused: Bool) {

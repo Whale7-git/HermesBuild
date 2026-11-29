@@ -223,6 +223,7 @@ var transcriptPublications = 0
         try await outboxAttachmentReceiptTests()
         try await outboxSubmissionBoundaryTests()
         try await acceptedRetirementBoundaryTests()
+        try await uncertainDeletionBoundaryTests()
         try await outboxAttachmentAcceptanceTests()
         officialContractTests()
         try await automaticReconciliationTests()

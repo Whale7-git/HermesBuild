@@ -644,7 +644,11 @@ extension ModelTests {
                 mime: "text/plain", size: 1, isImage: false)], composerText: "keep the accepted message",
             origin: .userInput, automaticAfterStreamID: nil, delivery: .submitting,
             historyEnd: 0, knownIDs: [], submittedAt: 1, submissionKey: key, admittedAt: 1)
-        precondition(MessageOutbox.persist([turn], to: store).succeeded)
+        let follower = ChatQueuedTurn(id: "follower-row", text: "keep the waiting follower",
+            attachments: [], composerText: "keep the waiting follower",
+            origin: .userInput, automaticAfterStreamID: nil, delivery: .waiting,
+            admittedAt: 2)
+        precondition(MessageOutbox.persist([turn, follower], to: store).succeeded)
         let pending = NativeChatModel.PendingSend(id: turn.localMessageID, text: turn.text,
             attachments: turn.attachments, composerText: turn.composerText, historyEnd: 0,
             knownIDs: [], createdAt: 1, origin: .userInput, queuedTurnID: turn.id, submissionKey: key)
@@ -658,19 +662,22 @@ extension ModelTests {
         try Data().write(to: failQueueWrite)
 
         let model = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
-        guard let restoredTurn = model.queuedTurns.first else {
+        guard model.queuedTurns.count == 2,
+              let restoredTurn = model.queuedTurns.first(where: { $0.id == turn.id }) else {
             preconditionFailure("missing restored accepted queue row")
         }
         precondition(restoredTurn.id == turn.id &&
             restoredTurn.delivery == .uncertain &&
             restoredTurn.submissionKey == key,
             "cold recovery normalizes an in-flight queue row to uncertain")
-        model.setQueuedTurns([turn])
-        precondition(model.queuedTurns == [restoredTurn],
+        precondition(model.queuedTurns == [restoredTurn, follower],
+                     "cold recovery keeps the waiting follower behind the uncertain row")
+        model.setQueuedTurns([turn, follower])
+        precondition(model.queuedTurns == [restoredTurn, follower],
             "a stale submitting snapshot cannot rewrite the recovered in-flight row")
         precondition(!model.settleAcceptedReceipt(receipt) &&
             model.pendingSend == pending &&
-            model.queuedTurns == [restoredTurn] &&
+            model.queuedTurns == [restoredTurn, follower] &&
             model.activeTurnRecovery == receipt &&
             model.queueAutomaticDispatchPaused &&
             model.outboxStorageHealth != .ok,
@@ -683,33 +690,221 @@ extension ModelTests {
         }
         let failedQueue = store.loadQueued().flatMap(ChatSendQueueCodec.decode)
         precondition(failedPending == pending && failedReceipt == receipt &&
-            failedQueue == [turn],
+            failedQueue == [turn, follower],
             "a failed queue retirement leaves the exact durable transaction unchanged")
         model.disconnect()
 
         let restored = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
         precondition(restored.activeTurnRecovery == receipt &&
             restored.pendingSend == pending &&
-            restored.queuedTurns == [restoredTurn] &&
+            restored.queuedTurns == [restoredTurn, follower] &&
             restored.queueAutomaticDispatchPaused,
             "cold recovery restores pending, accepted Run and normalized queue evidence")
         try FileManager.default.removeItem(at: failQueueWrite)
+        var settledFollower = follower
+        settledFollower.automaticAfterStreamID = receipt.runID
         precondition(restored.settleAcceptedReceipt(receipt) &&
-            restored.queuedTurns.isEmpty &&
+            restored.queuedTurns == [settledFollower] &&
             restored.pendingSend == nil &&
             restored.activeTurnRecovery == receipt,
             "retry retires only the queue and pending evidence while retaining the accepted Run")
         precondition(store.loadPending().value == nil &&
             store.loadActiveRun().value.flatMap {
                 try? JSONDecoder().decode(ActiveTurnRecovery.self, from: $0)
-            } == receipt,
+            } == receipt &&
+            store.loadQueued().flatMap(ChatSendQueueCodec.decode) == [settledFollower],
             "the accepted receipt remains durable until terminal archive retirement")
-        precondition(restored.clearAcceptedTurnRecovery() &&
-            restored.activeTurnRecovery == nil &&
+        restored.disconnect()
+
+        let restarted = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(),
+            draftStore: store)
+        precondition(restarted.queuedTurns == [settledFollower] &&
+            restarted.pendingSend == nil &&
+            restarted.activeTurnRecovery == receipt,
+            "restart retains the settled follower and its exact accepted Run receipt")
+        precondition(restarted.clearAcceptedTurnRecovery() &&
+            restarted.activeTurnRecovery == nil &&
             store.loadActiveRun().value == nil,
             "terminal retirement owns the final accepted-receipt removal")
-        restored.disconnect()
+        restarted.disconnect()
         print("OUTBOX_ACCEPTED_RETIREMENT_PASS failed queue retirement preserves exact transaction evidence for restart")
+    }
+
+    @MainActor static func uncertainDeletionBoundaryTests() async throws {
+        try await uncertainDeletionBoundaryTest(bulk: false)
+        try await uncertainDeletionBoundaryTest(bulk: true)
+        try await uncertainPendingDeletionFailureTest()
+        print("OUTBOX_UNCERTAIN_DELETION_PASS single and bulk removal retire matching pre-POST evidence without replay")
+    }
+
+    @MainActor private static func uncertainDeletionBoundaryTest(bulk: Bool) async throws {
+        let suffix = bulk ? "bulk" : "single"
+        let sessionID = "uncertain-deletion-\(suffix)"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(
+            instanceID: "uncertain-deletion-\(suffix)", accountScope: "account",
+            sessionID: sessionID, rootDirectory: root)
+        let store = ChatDraftStore(
+            instanceID: "uncertain-deletion-\(suffix)", accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        let key = RunSubmissionIdentity.make()
+        let turn = ChatQueuedTurn(
+            id: "uncertain-row-\(suffix)", text: "possibly delivered \(suffix)",
+            attachments: [], composerText: "possibly delivered \(suffix)",
+            origin: .userInput, automaticAfterStreamID: nil, delivery: .submitting,
+            historyEnd: 0, knownIDs: [], submittedAt: 1,
+            submissionKey: key, admittedAt: 1)
+        precondition(MessageOutbox.persist([turn], to: store).succeeded)
+        let pending = NativeChatModel.PendingSend(
+            id: turn.localMessageID, text: turn.text, attachments: turn.attachments,
+            composerText: turn.composerText, historyEnd: 0, knownIDs: [],
+            createdAt: 1, origin: .userInput, queuedTurnID: turn.id,
+            submissionKey: key)
+        precondition(store.savePending(try JSONEncoder().encode(pending)).succeeded)
+
+        let originalService = DeliveryPolicyService()
+        let model = NativeChatModel(
+            sessionID: sessionID, api: originalService, draftStore: store)
+        await model.load()
+        guard let restored = model.queuedTurns.first else {
+            preconditionFailure("missing restored uncertain queue row")
+        }
+        precondition(model.queuedTurns == [restored] &&
+            restored.delivery == .uncertain &&
+            restored.submissionKey == key &&
+            model.pendingSend == pending &&
+            model.activeTurnRecovery == nil &&
+            model.queueRecoveryPaused &&
+            !model.canSend,
+            "cold recovery must fail closed with uncertain queue and exact pre-POST evidence")
+
+        model.setQueuedTurns([turn])
+        precondition(model.queuedTurns == [restored] &&
+            model.pendingSend == pending &&
+            !model.canSend,
+            "a stale submitting snapshot cannot overwrite recovered uncertain evidence")
+        precondition(originalService.startRequests.isEmpty,
+                     "restoring an uncertain POST must never replay it")
+
+        if bulk {
+            model.setQueuedTurns([])
+        } else {
+            model.removeQueuedTurn(id: restored.id)
+        }
+        precondition(model.queuedTurns.isEmpty &&
+            model.pendingSend == nil &&
+            model.submissionDisposition == .none &&
+            model.queueClearRefusal == nil &&
+            !model.buffer.messages.contains(where: { $0.id == pending.id }) &&
+            store.loadPending().value == nil &&
+            store.loadQueued().value == nil,
+            "explicit removal must retire the matching local PendingSend and placeholder atomically")
+        precondition(originalService.startRequests.isEmpty,
+                     "deleting the uncertain local evidence must not send the old POST")
+        model.disconnect()
+
+        let restartedService = DeliveryPolicyService()
+        let restarted = NativeChatModel(
+            sessionID: sessionID, api: restartedService, draftStore: store)
+        await restarted.load()
+        precondition(restarted.queuedTurns.isEmpty &&
+            restarted.pendingSend == nil &&
+            restarted.activeTurnRecovery == nil &&
+            !restarted.queueRecoveryPaused &&
+            restarted.canSend &&
+            restarted.canAcceptMessage,
+            "restart after explicit removal must no longer inherit the uncertain recovery pause")
+        restarted.draft = "next safe \(suffix)"
+        let admitted = await restarted.acceptMessage()
+        precondition(admitted)
+        try await ModelTests.eventually {
+            restartedService.startRequests.map(\.text) == ["next safe \(suffix)"]
+        }
+        precondition(originalService.startRequests.isEmpty,
+                     "the deleted POST remains retired while a new message sends normally")
+        restarted.disconnect()
+    }
+
+    @MainActor private static func uncertainPendingDeletionFailureTest() async throws {
+        let sessionID = "uncertain-pending-delete-failure"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failPendingReadBack = root.appendingPathComponent("fail-pending-read-back")
+        let files = LocalDataFileStore(
+            instanceID: sessionID, accountScope: "account", sessionID: sessionID,
+            rootDirectory: root, destinationReadBackVerifier: { url, data in
+                return (try? Data(contentsOf: url)) == data
+            }, destinationRemoveVerifier: { url in
+                if url.lastPathComponent.hasPrefix("pending-"),
+                   FileManager.default.fileExists(atPath: failPendingReadBack.path) {
+                    return false
+                }
+                return true
+            })
+        let store = ChatDraftStore(
+            instanceID: sessionID, accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        let key = RunSubmissionIdentity.make()
+        let turn = ChatQueuedTurn(
+            id: "uncertain-delete-failure-row", text: "possible POST evidence",
+            attachments: [], composerText: "possible POST evidence",
+            origin: .userInput, automaticAfterStreamID: nil, delivery: .submitting,
+            historyEnd: 0, knownIDs: [], submittedAt: 1,
+            submissionKey: key, admittedAt: 1)
+        precondition(MessageOutbox.persist([turn], to: store).succeeded)
+        let pending = NativeChatModel.PendingSend(
+            id: turn.localMessageID, text: turn.text, attachments: turn.attachments,
+            composerText: turn.composerText, historyEnd: 0, knownIDs: [],
+            createdAt: 1, origin: .userInput, queuedTurnID: turn.id,
+            submissionKey: key)
+        precondition(store.savePending(try JSONEncoder().encode(pending)).succeeded)
+
+        let originalService = DeliveryPolicyService()
+        let model = NativeChatModel(
+            sessionID: sessionID, api: originalService, draftStore: store)
+        await model.load()
+        guard let restored = model.queuedTurns.first else {
+            preconditionFailure("missing restored uncertain queue row")
+        }
+        precondition(restored.delivery == .uncertain &&
+            model.pendingSend == pending && model.queueRecoveryPaused && !model.canSend,
+            "the deletion-failure fixture starts from exact uncertain evidence")
+
+        try Data().write(to: failPendingReadBack)
+        model.removeQueuedTurn(id: restored.id)
+        precondition(model.queuedTurns.isEmpty &&
+            model.pendingSend == pending &&
+            !model.canSend &&
+            model.outboxStorageHealth != .ok &&
+            store.loadQueued().value == nil &&
+            store.loadPending().value.flatMap {
+                try? JSONDecoder().decode(NativeChatModel.PendingSend.self, from: $0)
+            } == pending,
+            "failed PendingSend deletion keeps the exact evidence and blocks automatic send")
+        precondition(model.queueRecoveryPaused || model.pendingSend != nil,
+                     "failed PendingSend deletion cannot clear the recovery constraint")
+        precondition(originalService.startRequests.isEmpty,
+                     "a failed local evidence deletion must not replay the old POST")
+        model.disconnect()
+
+        let restartedService = DeliveryPolicyService()
+        let restarted = NativeChatModel(
+            sessionID: sessionID, api: restartedService, draftStore: store)
+        await restarted.load()
+        precondition(restarted.queuedTurns.isEmpty &&
+            restarted.pendingSend == pending &&
+            restarted.queueRecoveryPaused &&
+            !restarted.canSend &&
+            restarted.canAcceptMessage,
+            "restart retains the failed deletion and never grants automatic replay")
+        restarted.draft = "accepted while prior evidence remains"
+        let admitted = await restarted.acceptMessage()
+        precondition(admitted && restartedService.startRequests.isEmpty,
+                     "local acceptance remains available while the prior POST stays unresolved")
+        precondition(originalService.startRequests.isEmpty,
+                     "neither runtime may replay the unresolved original POST")
+        restarted.disconnect()
     }
 
     @MainActor static func outboxAttachmentAcceptanceTests() async throws {

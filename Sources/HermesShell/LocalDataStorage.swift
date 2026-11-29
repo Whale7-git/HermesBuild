@@ -78,6 +78,7 @@ struct StoredRunArchive: Codable, Equatable, Sendable {
 /// byte-compared before the caller is told that persistence succeeded.
 struct LocalDataFileStore: Sendable {
     typealias DestinationReadBackVerifier = @Sendable (_ url: URL, _ expected: Data) -> Bool
+    typealias DestinationRemoveVerifier = @Sendable (_ url: URL) -> Bool
 
     struct Statistics: Equatable, Sendable {
         let files: Int
@@ -114,17 +115,20 @@ struct LocalDataFileStore: Sendable {
     let namespaceHash: String
     private let sessionID: String
     private let destinationReadBackVerifier: DestinationReadBackVerifier
+    private let destinationRemoveVerifier: DestinationRemoveVerifier
 
     init(instanceID: String, accountScope: String, sessionID: String,
          rootDirectory: URL = LocalDataFileStore.defaultRoot,
          destinationReadBackVerifier: @escaping DestinationReadBackVerifier = {
              url, expected in (try? Data(contentsOf: url)) == expected
-         }) {
+         },
+         destinationRemoveVerifier: @escaping DestinationRemoveVerifier = { _ in true }) {
         root = rootDirectory
         self.sessionID = sessionID
         scopeHash = Self.digest([instanceID, accountScope, sessionID])
         namespaceHash = Self.digest([instanceID, accountScope])
         self.destinationReadBackVerifier = destinationReadBackVerifier
+        self.destinationRemoveVerifier = destinationRemoveVerifier
     }
 
     static var defaultRoot: URL {
@@ -802,6 +806,9 @@ struct LocalDataFileStore: Sendable {
         do {
             let attributes = try manager.attributesOfItem(atPath: url.path)
             guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                return .failed(.diskWrite)
+            }
+            guard destinationRemoveVerifier(url) else {
                 return .failed(.diskWrite)
             }
             try manager.removeItem(at: url)

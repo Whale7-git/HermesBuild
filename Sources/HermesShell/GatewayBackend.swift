@@ -756,21 +756,17 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
+        let before = try? await runRecoveryCapabilities()
+        if requireFIFO {
+            // Persisted idempotency and unknown resolution do not prove that
+            // this deployment serializes concurrent Runs. Without an explicit
+            // FIFO contract, keep the message on the one local Outbox FIFO.
+            return nil
+        }
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
         let request = try requests.startRun(sessionID: sessionID,
             text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
-        let before = try? await runRecoveryCapabilities()
-        if requireFIFO {
-            // Current official capabilities advertise resolve-unknown only
-            // under canonical session authority; that same authority owns
-            // the Runs FIFO (api_server_runs._admit_run_to_authority).
-            // Durable idempotency alone does not imply FIFO.
-            guard let before, before.unknownResolutionSupported,
-                  before.idempotencySupported,
-                  before.durableStatusRetentionSeconds != nil,
-                  isCurrent(), !Task.isCancelled else { return nil }
-        }
-        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
         let started = ProcessInfo.processInfo.systemUptime
         let data: Data
         do {
@@ -823,8 +819,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     private func decodeAcceptedRun(_ data: Data, sessionID: String) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let runID = root["run_id"] as? String, !runID.isEmpty,
-              root["session_id"].map({ ($0 as? String) == sessionID }) ?? true else {
+              let runID = root["run_id"] as? String,
+              !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              root["session_id"] as? String == sessionID else {
             throw APIError.badResponse
         }
         return runID
