@@ -984,7 +984,7 @@ final class NativeChatModel: ObservableObject {
         return result
     }
 
-    private func replaceAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> LocalStoreWriteResult {
+    func replaceAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> LocalStoreWriteResult {
         let result = outboxDeliveryLedger.replaceAccepted(receipt, in: draftStore)
         if result.succeeded { recordSuccessfulLocalWrite(record: .activeRun) }
         else { recordLocalWrite(result, record: .activeRun) }
