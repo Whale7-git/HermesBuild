@@ -27,6 +27,7 @@ actor ConcurrencyProbe {
     var acceptedRunBody: [String: Any] = [
         "run_id": "run-fixture", "session_id": "s", "status": "queued"
     ]
+    var echoesStartRunSessionID = true
     var capabilityCode = 200
     var postFailures: [Int] = []
     var loseCapabilityAfterPost = false
@@ -77,7 +78,16 @@ actor ConcurrencyProbe {
                 code = failureCode
                 body = ["error": ["message": "scripted refusal"]]
             } else {
-                body = acceptedRunBody
+                var accepted = acceptedRunBody
+                if echoesStartRunSessionID,
+                   accepted["session_id"] is String,
+                   let requestBody = request.httpBody,
+                   let requestRoot = (try? JSONSerialization.jsonObject(with: requestBody))
+                       as? [String: Any],
+                   let requestedSessionID = requestRoot["session_id"] as? String {
+                    accepted["session_id"] = requestedSessionID
+                }
+                body = accepted
             }
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
@@ -187,6 +197,7 @@ actor ConcurrencyProbe {
         print("GATEWAY_FIFO_FAIL_CLOSED_PASS receipt and resolution capability do not imply server FIFO")
         do {
             let transport = FixtureTransport()
+            transport.echoesStartRunSessionID = false
             transport.advertisedIdempotency = ["supported": true, "durable": true,
                                                "retention_seconds": 86400]
             let defaults = UserDefaults(suiteName: "accepted-session-" + UUID().uuidString)!

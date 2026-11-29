@@ -541,14 +541,17 @@ extension ModelTests {
             reservedLongPending.queuedTurnID == admittedLongTurn.id &&
             reservedLongPending.historyEnd == reservedLongTurn.historyEnd &&
             reservedLongPending.knownIDs == reservedLongTurn.knownIDs &&
-            reservedLongPending.createdAt == reservedLongTurn.submittedAt &&
+            reservedLongTurn.submittedAt.map {
+                abs($0 - reservedLongPending.createdAt) <= 0.000_001
+            } == true &&
             reservedLongPending.submissionKey == expectedLongKey &&
             reservedLongPending.text == reservedLongTurn.text &&
             reservedLongPending.attachments == reservedLongTurn.attachments &&
             reservedLongPending.composerText == reservedLongTurn.composerText &&
             reservedLongPending.origin == reservedLongTurn.origin &&
             reservedLongPending.reasoningEffort == "high",
-            "PendingSend copies the reservation instead of resampling mutable history")
+            "PendingSend copies the reservation, including one JSON-precision timestamp, " +
+                "instead of resampling mutable history")
         precondition(longService.startRequests.count == 1 &&
             longService.startRequests[0].text == reservedLongPending.text &&
             longService.startRequests[0].attachments == reservedLongPending.attachments &&
