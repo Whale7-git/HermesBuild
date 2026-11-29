@@ -474,10 +474,10 @@ extension ModelTests {
         oldService.failStart = false
         let oldPendingID = old.pendingSend!.id
         oldService.beforeStart = {
-            let queued = MessageOutbox.restore(from: retryStore).entries!.first!
+            let queued = ChatSendQueueCodec.decode(retryStore.loadQueuedResult().value!)!.first!
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
                 from: retryStore.loadPending().value!)
-            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .uncertain &&
+            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .submitting &&
                          queued.admission.isAdmitted &&
                          queued.submittedAt.map({ abs($0 - pending.createdAt) <= 0.000_001 }) == true &&
                          queued.submissionKey == pending.submissionKey &&
