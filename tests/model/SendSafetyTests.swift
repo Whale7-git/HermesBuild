@@ -529,7 +529,15 @@ import Foundation
         service.pendingCanonicalStart = nil
         continuation?.resume()
         try await ModelTests.eventually { model.streamID == "run-1" && model.running }
-        try await ModelTests.eventually { model.queuedTurns.map(\.acceptedRunID) == ["run-2"] }
+        var fifoProbes = 0
+        try await ModelTests.eventually {
+            fifoProbes += 1
+            if fifoProbes == 1 || fifoProbes % 1000 == 0 {
+                let states = model.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-")" }
+                print("FIFO_DIAGNOSTIC states=\(states) posts=\(service.startCalls) canDeliver=\(model.canSendWhileRunning) run=\(model.gate.run.label) pending=\(model.gate.pending.label) store=\(model.gate.store.label) pendingReceipt=\(model.pendingSend != nil) paused=\(model.queueAutomaticDispatchPaused) userPause=\(model.queueUserPaused) recoveryPause=\(model.queueRecoveryPaused) submittingFIFO=\(model.serverQueueDeliveryID != nil) readonly=\(model.readOnly) reconciling=\(model.reconciling) sendingControl=\(model.sendingWhileRunning) error=\(model.error ?? "-")")
+            }
+            return model.queuedTurns.map(\.acceptedRunID) == ["run-2"]
+        }
         model.draft = "third"
         let thirdAccepted = await model.acceptMessage()
         precondition(thirdAccepted)
