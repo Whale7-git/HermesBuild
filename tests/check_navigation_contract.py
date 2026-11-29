@@ -427,7 +427,8 @@ def violations(contents: dict[str, str], *, message_first: bool) -> list[str]:
         failures.append("Chrome: external browser action was reintroduced")
     if "self.webURL =" in chat or "let webURL: URL" in chat:
         failures.append("NativeChatView: stale external URL initialization returned")
-    if "legacyBaseURL: api.webConsoleBaseURL.absoluteString" not in chat:
+    legacy_base_urls = ("gatewayBaseURL", "webConsoleBaseURL") if message_first else ("webConsoleBaseURL",)
+    if not any(f"legacyBaseURL: api.{name}.absoluteString" in chat for name in legacy_base_urls):
         failures.append("NativeChatView: attachment legacy base URL must survive")
     if ".onTapGesture { onSelect(session) }" not in contents.get("SessionTaskCenterView.swift", ""):
         failures.append("Task center: owner must handle a single dismissal before navigation")
