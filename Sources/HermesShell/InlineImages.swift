@@ -78,7 +78,7 @@ final class RemoteImageLoader {
     /// 这种情况**不缓存**，宁可多请求一次，也不冒跨账号复用图片的风险。
     func load(path raw: String, baseURL: URL, sessionID: String,
               accountScope: String = "",
-              authorization: AttachmentAuthorization = .cookieOnly) async throws -> UIImage {
+              authorization: AttachmentAuthorization = .anonymous) async throws -> UIImage {
         try Task.checkCancellation()
         let policy = try AttachmentPreviewPolicy(baseURL: baseURL, authorization: authorization)
         let internalPath = policy.internalFilePath(from: raw)
@@ -159,7 +159,7 @@ struct InlineImageView: View {
     var ratioScope: String
     var tile: Bool
     /// 预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
 
     @State private var layoutRatio: CGFloat?
     @State private var image: UIImage?
@@ -172,7 +172,7 @@ struct InlineImageView: View {
 
     init(raw: String, baseURL: URL, sessionID: String, ratio: CGFloat? = nil,
          onTap: ((UIImage) -> Void)? = nil, ratioScope: String = "", tile: Bool = false,
-         authorization: AttachmentAuthorization = .cookieOnly) {
+         authorization: AttachmentAuthorization = .anonymous) {
         self.raw = raw
         self.baseURL = baseURL
         self.sessionID = sessionID

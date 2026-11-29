@@ -194,7 +194,7 @@ struct ChatConversationInfo: View {
     let sessionID: String
     let scope: String
     /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
     let ratios: ImageRatioSnapshot
     let canExportFullHistory: Bool
     let onPanel: (ChatPanel) -> Void

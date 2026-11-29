@@ -10,7 +10,7 @@ struct ChatRowCell: View {
     var baseURL: URL? = nil
     var sessionID: String = ""
     /// 附件预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var attachmentAuthorization: AttachmentAuthorization = .cookieOnly
+    var attachmentAuthorization: AttachmentAuthorization = .anonymous
     /// 纯图占位标记的账号作用域；空串时不做隐藏（保守）。
     var placeholderScope: String = ""
     /// 图片比例快照（会话内冻结）与其作用域。

@@ -98,7 +98,7 @@ struct ChatMessageRow: View {
     var attachmentBaseURL: URL? = nil
     var attachmentSessionID: String = ""
     /// 附件预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var attachmentAuthorization: AttachmentAuthorization = .cookieOnly
+    var attachmentAuthorization: AttachmentAuthorization = .anonymous
     /// 纯图占位标记的账号作用域；只在展示层使用，不影响发送与导出。
     var placeholderScope: String = ""
     /// 图片比例快照（会话内冻结）与其作用域。

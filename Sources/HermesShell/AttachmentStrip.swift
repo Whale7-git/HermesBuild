@@ -58,7 +58,7 @@ private struct AttachmentPresentation: Identifiable {
     let lifetime: AttachmentPresentationLifetime
     var images: [HistoryAttachment] = []
     /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
 }
 
 /// The model, route and actual system controller independently retain the file
@@ -113,7 +113,7 @@ private final class AttachmentInteractionController: ObservableObject {
 
     func start(_ item: HistoryAttachment, intent: AttachmentInteractionState.Intent,
                baseURL: URL, sessionID: String, images: [HistoryAttachment] = [],
-               authorization: AttachmentAuthorization = .cookieOnly) {
+               authorization: AttachmentAuthorization = .anonymous) {
         guard let ticket = state.begin(itemID: item.id, intent: intent) else { return }
         guard AttachmentPresentationGate.shared.reserve(ticket.id) else {
             state.fail(ticket, message: "请先完成当前附件操作，再打开其他附件。")
@@ -170,7 +170,7 @@ private final class AttachmentInteractionController: ObservableObject {
 
     private func stage(_ ticket: AttachmentInteractionState.Ticket, item: HistoryAttachment,
                        url: URL?, baseURL: URL, sessionID: String, images: [HistoryAttachment] = [],
-                       authorization: AttachmentAuthorization = .cookieOnly) {
+                       authorization: AttachmentAuthorization = .anonymous) {
         let id = ticket.id
         let lifetime = AttachmentPresentationLifetime {
             if let url { AttachmentDownloadFiles.remove(url) }
@@ -197,7 +197,7 @@ struct AttachmentStrip: View {
     let baseURL: URL
     let sessionID: String
     /// 预览/下载该走哪种认证。网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
     /// 进入会话时冻结的比例快照；加载完成只写缓存，不改行高。
     var imageRatios: ImageRatioSnapshot = .empty
     /// 实例 + 账号作用域，比例缓存按它隔离。
@@ -568,7 +568,7 @@ struct HistoryAttachmentGallery: View {
     let baseURL: URL
     let sessionID: String
     /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
     var accountScope: String = ""
 
     var body: some View {
@@ -585,7 +585,7 @@ private struct HistoryAttachmentPreview: View {
     let path: String
     let baseURL: URL
     let sessionID: String
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
     var accountScope: String = ""
     var isActive = true
     @StateObject private var sharing = ImageOriginalShare()

@@ -38,7 +38,7 @@ check(request.value(forHTTPHeaderField: "Content-Type") == "multipart/form-data;
 check(request.value(forHTTPHeaderField: "Content-Length") == String(multipart.body.count), "length includes overhead")
 check(wire.contains("name=\"session_id\"\r\n\r\ns+1\r\n"), "session_id form field is unmodified")
 rejects("retired upload route cannot build a request") {
-    _ = try multipart.request(baseURL: baseURL, route: "api/upload", authorization: .cookieOnly)
+    _ = try multipart.request(baseURL: baseURL, route: "api/upload", authorization: .anonymous)
 }
 let bearerRequest = try multipart.request(baseURL: baseURL, route: "v1/files",
                                           authorization: .bearer("gw-secret"))
@@ -47,25 +47,22 @@ check(bearerRequest.value(forHTTPHeaderField: "Authorization") == "Bearer gw-sec
 check(bearerRequest.url?.absoluteString == "https://host.example/p/default/v1/files",
       "gateway upload route is v1/files")
 
-let simulatedWebUICookie = HTTPCookie(properties: [
-    .name: "session", .value: "webui-login", .domain: "host.example", .path: "/"
-])!
 var gatewayDownloadRequest = URLRequest(url: baseURL.appendingPathComponent("v1/files/by-path"))
 gatewayDownloadRequest.setValue("session=old", forHTTPHeaderField: "Cookie")
 AttachmentRequestAuthentication.apply(to: &gatewayDownloadRequest,
-                                      authorization: .bearer("gateway-key"),
-                                      cookies: [simulatedWebUICookie])
+                                      authorization: .bearer("gateway-key"))
 check(gatewayDownloadRequest.value(forHTTPHeaderField: "Authorization") == "Bearer gateway-key"
       && gatewayDownloadRequest.value(forHTTPHeaderField: "Cookie") == nil,
       "Gateway image/download uses Bearer without forwarding same-host WebUI cookies")
-var webUIDownloadRequest = URLRequest(url: baseURL.appendingPathComponent("v1/files/by-path"))
-webUIDownloadRequest.setValue("Bearer stale", forHTTPHeaderField: "Authorization")
-AttachmentRequestAuthentication.apply(to: &webUIDownloadRequest,
-                                      authorization: .cookieOnly,
-                                      cookies: [simulatedWebUICookie])
-check(webUIDownloadRequest.value(forHTTPHeaderField: "Authorization") == nil
-      && webUIDownloadRequest.value(forHTTPHeaderField: "Cookie") == nil,
-      "even legacy authorization values cannot attach cookies")
+var anonymousDownloadRequest = URLRequest(url: baseURL.appendingPathComponent("v1/files/by-path"))
+anonymousDownloadRequest.setValue("Bearer stale", forHTTPHeaderField: "Authorization")
+anonymousDownloadRequest.setValue("session=old", forHTTPHeaderField: "Cookie")
+AttachmentRequestAuthentication.apply(to: &anonymousDownloadRequest,
+                                      authorization: .anonymous)
+check(anonymousDownloadRequest.value(forHTTPHeaderField: "Authorization") == nil
+      && anonymousDownloadRequest.value(forHTTPHeaderField: "Cookie") == nil
+      && !anonymousDownloadRequest.httpShouldHandleCookies,
+      "anonymous requests discard stale credentials")
 // One consistent authorization policy must serve inline thumbnails,
  // fullscreen previews and original-byte operations for this Gateway session.
 let gatewayPreviewPolicy = try AttachmentPreviewPolicy(
@@ -78,9 +75,8 @@ let galleryAttachment = UploadedAttachment(
 // stages, rather than incorrectly requiring auth on a raw policy request.
 _ = try gatewayPreviewPolicy.request(sessionID: "s1", attachment: galleryAttachment)
 var galleryRequest = try gatewayPreviewPolicy.gatewayFileRequest(path: galleryAttachment.path)
-AttachmentRequestAuthentication.apply(
-    to: &galleryRequest, authorization: gatewayPreviewPolicy.authorization,
-    cookies: [simulatedWebUICookie])
+galleryRequest.setValue("session=old", forHTTPHeaderField: "Cookie")
+AttachmentRequestAuthentication.apply(to: &galleryRequest, authorization: gatewayPreviewPolicy.authorization)
 check(galleryRequest.url?.path == "/p/default/v1/files/by-path",
       "Gateway fullscreen image uses its authenticated Files API route")
 check(galleryRequest.value(forHTTPHeaderField: "Authorization") == "Bearer gateway-key",
@@ -89,12 +85,11 @@ check(galleryRequest.value(forHTTPHeaderField: "Cookie") == nil,
       "Gateway image preview never silently inherits WebUI cookies")
 let missingGatewayKey = AttachmentAuthorization.bearer("")
 check(missingGatewayKey.requiresBearer && missingGatewayKey.header == nil
-      && missingGatewayKey != .cookieOnly,
-      "empty Gateway key does not silently switch authentication to cookie mode")
+      && missingGatewayKey != .anonymous,
+      "missing Gateway credentials retain their authentication scope")
 var missingKeyRequest = URLRequest(url: baseURL.appendingPathComponent("v1/files/by-path"))
 missingKeyRequest.setValue("session=old", forHTTPHeaderField: "Cookie")
-AttachmentRequestAuthentication.apply(to: &missingKeyRequest, authorization: missingGatewayKey,
-                                      cookies: [simulatedWebUICookie])
+AttachmentRequestAuthentication.apply(to: &missingKeyRequest, authorization: missingGatewayKey)
 check(missingKeyRequest.value(forHTTPHeaderField: "Cookie") == nil
       && missingKeyRequest.value(forHTTPHeaderField: "Authorization") == nil,
       "Gateway with no key refuses inherited WebUI cookie instead of leaking it")

@@ -692,8 +692,7 @@ enum AttachmentSessionConfiguration {
 /// Gateway file requests never attach ambient cookies, including when no API key exists.
 enum AttachmentRequestAuthentication {
     static func apply(to request: inout URLRequest,
-                      authorization: AttachmentAuthorization,
-                      cookies _: [HTTPCookie] = []) {
+                      authorization: AttachmentAuthorization) {
         request.httpShouldHandleCookies = false
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         request.setValue(nil, forHTTPHeaderField: "Cookie")
@@ -869,7 +868,7 @@ enum AttachmentFileImport {
 }
 
 /// Dedicated preview session: no URL cache, no credential storage, no automatic cookies,
-/// no redirects. Only a cookie snapshot for the already-approved internal URL is attached.
+/// no redirects. Internal requests attach only the current Gateway credential.
 struct AttachmentPreviewLoader: Sendable {
     let policy: AttachmentPreviewPolicy
     private let configuration: URLSessionConfiguration
