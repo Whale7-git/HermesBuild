@@ -295,6 +295,9 @@ extension NativeChatModel {
         return true
     }
 
+    #if !canImport(SwiftUI)
+    // Offline migration fixtures exercise pre-build247 direct receipts.
+    // This historical entry point is not compiled into the iOS product.
     @discardableResult
     func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
         guard canAcceptMessage else { return false }
@@ -367,6 +370,8 @@ extension NativeChatModel {
         }
     }
 
+    #endif
+
     private func enqueue(text: String, attachments: [ChatAttachmentPayload], composerText: String,
                          origin: ChatSendOrigin, notice: String,
                          freezeRequest: Bool = false,
@@ -418,6 +423,7 @@ extension NativeChatModel {
     /// steer：不打断当前轮，交给服务端在工具边界注入。
     /// 服务端可能拒收（没有活跃 agent、流已结束等），此时降级成排队并明确告知，
     /// 不能假装已经送达。
+    #if !canImport(SwiftUI)
     func steer(text: String, composerText: String) async -> Bool {
         let generation = revision
         sendingWhileRunning = true
@@ -478,6 +484,8 @@ extension NativeChatModel {
         }
         return "\(reason)，已改为排队，本轮结束后自动发出。"
     }
+
+    #endif
 
     /// Dispatch the oldest eligible turn. The rest remain queued; each later
     /// completion can dispatch the next turn in order.
@@ -1006,6 +1014,7 @@ extension NativeChatModel {
         let completed: Bool
     }
 
+    #if !canImport(SwiftUI)
     func submit(text: String, attachments: [ChatAttachmentPayload],
                 composerText: String, consumeDraft: Bool,
                 origin: ChatSendOrigin,
@@ -1014,6 +1023,8 @@ extension NativeChatModel {
                             consumeDraft: consumeDraft, origin: origin,
                             slashCommand: slashCommand).completed
     }
+
+    #endif
 
     /// A queued dispatch removes its durable record only after this method
     /// reports an accepted POST. Keeping acceptance separate from the legacy
@@ -1434,20 +1445,35 @@ extension NativeChatModel {
             }
             return await dispatchSelectedQueuedTurn(id: id)
         }
+        // Upgrade a legacy direct-send receipt to the same durable Outbox
+        // dispatcher used by every new message. Write the successor first:
+        // interruption before retiring the old receipt must never lose text.
+        let retryID = "legacy-retry-" + pending.id
+        let retry = ChatQueuedTurn(id: retryID, text: pending.text,
+            attachments: pending.attachments, composerText: pending.composerText,
+            origin: pending.origin, automaticAfterStreamID: nil,
+            submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil,
+            admittedAt: pending.createdAt, admittedReasoningEffort: pending.reasoningEffort)
+        if let existing = queuedTurns.first(where: { $0.id == retryID }) {
+            // A prior interrupted migration owns this exact row. Never
+            // create a second admission or change the frozen request.
+            guard queuedTurns.first?.id == retryID, existing.isUnsubmittedAdmission,
+                  existing.text == retry.text, existing.attachments == retry.attachments,
+                  existing.composerText == retry.composerText, existing.origin == retry.origin,
+                  existing.admittedAt == retry.admittedAt,
+                  existing.admittedReasoningEffort == retry.admittedReasoningEffort else { return false }
+        } else {
+            guard queuedTurns.first.map({ $0.isWaiting }) ?? true,
+                  commitQueueMutation([retry] + queuedTurns) else { return false }
+        }
         guard clearPendingSend(expectedID: pending.id) else { return false }
-        buffer.messages.removeAll { $0.id == pending.id }
-        // 证据已清：这一刻起没有未结算的 POST（随即 submit 会重新写 pending）。
         submissionDisposition = .none
-        // A new draft typed while the first POST waited belongs to the next
-        // turn. Retrying the original payload must not overwrite or send it.
-        let consumeDraft = draft == pending.composerText
-        // 旧气泡已经移除，对应的临时标记一并作废；重发沿用同一来源判定。
+        buffer.messages.removeAll { $0.id == pending.id }
         ChatAttachmentPlaceholderStore.shared.forgetLocal(
             scope: displayScope, sessionID: sessionID, id: pending.id)
+        clearOriginalDraft(pending.composerText)
         flush()
-        return await submit(text: pending.text, attachments: pending.attachments,
-                            composerText: pending.composerText, consumeDraft: consumeDraft,
-                            origin: pending.origin)
+        return await flushQueuedIfNeeded(expectedTurnID: retryID)
     }
 
     /// 放弃这条待核对消息：只清本地占位与待核对状态，不触碰服务端历史。

@@ -421,7 +421,15 @@ extension ModelTests {
         corrupt.disconnect()
         // An identical OLD user message is never proof that THIS POST arrived.
         let oldService = PendingRecoveryService()
-        let old = NativeChatModel(sessionID: "test", api: oldService)
+        let retrySuite = "HermesLegacyRetry-" + UUID().uuidString
+        let retryDefaults = UserDefaults(suiteName: retrySuite)!
+        defer { retryDefaults.removePersistentDomain(forName: retrySuite) }
+        let retryRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: retryRoot) }
+        let retryStore = ChatDraftStore(instanceID: "legacy-retry", accountScope: "account", sessionID: "test",
+            defaults: retryDefaults, fileStore: LocalDataFileStore(instanceID: "legacy-retry", accountScope: "account",
+                sessionID: "test", rootDirectory: retryRoot))
+        let old = NativeChatModel(sessionID: "test", api: oldService, draftStore: retryStore)
         await old.load()
         old.draft = "same"
         await old.send(attachments: [attachment])
@@ -432,6 +440,15 @@ extension ModelTests {
         precondition(old.transcript.messages.filter { $0.delivery == .unconfirmed }.count == 1)
         precondition(old.draft == "new draft" && oldService.startCalls == 1)
         oldService.failStart = false
+        let oldPendingID = old.pendingSend!.id
+        oldService.beforeStart = {
+            let queued = MessageOutbox.restore(from: retryStore).entries!.first!
+            let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
+                from: retryStore.loadPending().value!)
+            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .submitting &&
+                         pending.queuedTurnID == queued.id && pending.id == queued.localMessageID &&
+                         queued.attachments == [attachment], "legacy retry uses durable Outbox before network mutation")
+        }
         let resent = await old.resendPending()
         precondition(resent && oldService.startCalls == 2)
         precondition(oldService.sent.last?.0 == "same" && oldService.sent.last?.1 == [attachment])
