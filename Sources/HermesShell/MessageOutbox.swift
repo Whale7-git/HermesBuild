@@ -201,6 +201,15 @@ struct MessageOutbox: Equatable {
         }
     }
 
+    /// A failed persistence attempt may still leave a possible network mutation
+    /// in memory as uncertain. This changes no stored snapshot and cannot grant
+    /// a retry or dispatch permission.
+    mutating func failClosedAfterPersistenceFailure(id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].delivery = .uncertain
+        entries[index].automaticAfterStreamID = nil
+    }
+
     func indexOfSteerableTurn(_ id: String) -> Int? {
         entries.firstIndex {
             $0.id == id && $0.isUnsubmittedAdmission && $0.origin == .userInput &&
