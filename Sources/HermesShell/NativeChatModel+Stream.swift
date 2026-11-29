@@ -1149,6 +1149,12 @@ extension NativeChatModel {
     /// Immediate wake replaces a sleeping timer, never an in-flight GET.
     func scheduleAutomaticReconciliation(immediate: Bool = false) {
         guard !runtimeRetired else { return }
+        if immediate || exhaustedUnavailableRunID != unavailableRunStatusID {
+            exhaustedUnavailableRunID = nil
+        }
+        if let unavailable = unavailableRunStatusID, exhaustedUnavailableRunID == unavailable {
+            return
+        }
         // A manual authoritative refresh can establish absence while an older
         // automatic owner is asleep (or has not started yet). Release that
         // owner now; absence is an explicit user-choice boundary.
@@ -1190,6 +1196,8 @@ extension NativeChatModel {
             let began = DispatchTime.now().uptimeNanoseconds
             var attempt = 0
             var failures = 0
+            var unavailableID: String?
+            var unavailableAttempts = 0
             var lastDeepHistoryEnd: Int?
             var lastDeepAttemptAt: UInt64?
             while !Task.isCancelled && self.automaticReconciliationTicket == ticket {
@@ -1220,7 +1228,8 @@ extension NativeChatModel {
                     self.pendingSend == nil && self.activeTurnRecovery == nil &&
                     self.reapedTransportRunID == nil { return }
                 if self.loading || self.syncing || self.reconciling || self.submitting ||
-                    self.loadingOlder || self.streamTask != nil || self.activeRunProbeTask != nil {
+                    self.loadingOlder || self.streamTask != nil || self.activeRunProbeTask != nil ||
+                    self.historyContentReadGeneration == self.revision {
                     attempt += 1
                     continue
                 }
@@ -1272,6 +1281,26 @@ extension NativeChatModel {
                 }
                 if self.running || !self.needsAutomaticReconciliation { return }
                 if self.pendingAbsent && self.activeTurnRecovery == nil { return }
+                // Only completed recovery passes reporting the same missing
+                // status consume this budget. Neither a long live Run nor a
+                // transport outage is mistaken for a missing execution record.
+                if let missing = self.unavailableRunStatusID {
+                    if unavailableID != missing {
+                        unavailableID = missing
+                        unavailableAttempts = 0
+                    }
+                    unavailableAttempts += 1
+                    if unavailableAttempts >= self.automaticUnavailableProbeLimit {
+                        self.exhaustedUnavailableRunID = missing
+                        self.automaticRecoveryQuiet = false
+                        self.notice = "暂未取得任务状态，已保留消息。可手动同步状态。"
+                        self.recordRuntimeLog(.info, "run-status", "unavailable recovery budget exhausted")
+                        return
+                    }
+                } else {
+                    unavailableID = nil
+                    unavailableAttempts = 0
+                }
                 attempt += 1
             }
         }

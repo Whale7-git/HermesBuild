@@ -578,6 +578,10 @@ final class NativeChatModel: ObservableObject {
     var automaticReconciliationSteadyNanoseconds: UInt64 = 3_000_000_000
     var automaticReconciliationOffscreenNanoseconds: UInt64 = 10_000_000_000
     var automaticReconciliationUnavailableNanoseconds: UInt64 = 20_000_000_000
+    /// Missing status is distinct from an ordinary outage or a known live
+    /// task. Bound automatic attempts per exact unavailable Run in foreground.
+    var exhaustedUnavailableRunID: String?
+    let automaticUnavailableProbeLimit = 6
     var automaticDeepRecoveryRetryNanoseconds: UInt64 = 30_000_000_000
 
     /// Duration of a healthy task is deliberately not an input. Only
