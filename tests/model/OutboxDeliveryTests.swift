@@ -926,24 +926,13 @@ extension ModelTests {
     }
 
     @MainActor private static func outboxEightAttachmentRestartTests() async throws {
-        let fixture = try await OutboxAttachmentFixture(sessionID: "outbox-eight", itemCount: 8)
+        let fixture = try await OutboxAttachmentFixture(
+            sessionID: "outbox-eight", itemCount: 8, rejectStageRemoval: true)
         defer { fixture.removeRoot() }
         let stageURL = fixture.files.outboxAttachmentURL(turnID: fixture.turnID)
         guard let stageBytes = fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value else {
             preconditionFailure("missing original attachment stage")
         }
-        let blockedDelete = fixture.root.appendingPathComponent("blocked-stage-delete")
-        try FileManager.default.createDirectory(at: blockedDelete, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: blockedDelete) }
-        try FileManager.default.removeItem(at: stageURL)
-        try FileManager.default.createDirectory(
-            at: stageURL,
-            withIntermediateDirectories: true)
-        precondition((try? FileManager.default.attributesOfItem(atPath: stageURL.path))?[.type]
-            as? FileAttributeType == .typeDirectory,
-            "the stage fixture must be a directory before adding the blocked file")
-        try Data("not an attachment envelope".utf8).write(
-            to: stageURL.appendingPathComponent("stage.json"))
 
         let first = OutboxAttachmentModel(sessionID: fixture.sessionID,
             store: fixture.store, service: fixture.service)
@@ -953,6 +942,8 @@ extension ModelTests {
         let loaded = fixture.store.loadOutboxAttachment(turnID: fixture.turnID)
         precondition(!loaded.result.succeeded,
                      "the fixture must exercise a real stage removal failure")
+        precondition(fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value == stageBytes,
+                     "the rejected removal must preserve every staged byte for recovery")
         precondition(first.model.queuedTurns.isEmpty && first.model.pendingSend == nil &&
             first.model.activeTurnRecovery?.attachmentPaths == Set(fixture.expectedPayloads.map(\.path)),
             "an obsolete stage cannot roll back the durably submitted queue or accepted receipt")
@@ -969,7 +960,7 @@ extension ModelTests {
         precondition(MessageOutbox.restore(from: fixture.store).entries == nil &&
             fixture.store.loadActiveRun().value != nil)
         precondition(recovered.model.stageCleanupFailed && !recovered.model.queuePersistenceFailed,
-            "cold restart must retain the cleanup failure while the stage is unreadable")
+            "cold restart must retain the cleanup failure while the stage remains owned")
         let failedRepair = recovered.model.retryQueuePersistence()
         precondition(!failedRepair.succeeded && recovered.model.stageCleanupFailed &&
             !recovered.model.queuePersistenceFailed,
@@ -978,13 +969,12 @@ extension ModelTests {
         precondition(!blockedRetry && fixture.service.posts.count == 1,
                      "recovery must not issue a duplicate chat POST while the accepted receipt is unresolved")
         recovered.model.disconnect()
-        try FileManager.default.removeItem(at: stageURL)
-        precondition(fixture.store.saveOutboxAttachment(turnID: fixture.turnID,
-            value: stageBytes).succeeded)
+        try FileManager.default.removeItem(
+            at: fixture.root.appendingPathComponent("reject-stage-removal"))
         let restarted = OutboxAttachmentModel(sessionID: fixture.sessionID,
             store: fixture.store, service: fixture.service)
         precondition(restarted.model.stageCleanupFailed && !restarted.model.queuePersistenceFailed,
-            "a readable stale stage must still wait for verified cleanup after cold restart")
+            "the restart must retain cleanup debt until the exact stale stage is removed")
         precondition(restarted.model.retryQueuePersistence().succeeded &&
             !restarted.model.stageCleanupFailed,
             "the recovered model reconstructs exact accepted ownership before deleting the stage")
@@ -1120,11 +1110,21 @@ private struct OutboxAttachmentFixture {
     let references: [OutboxAttachmentReference]
     let expectedPayloads: [ChatAttachmentPayload]
 
-    @MainActor init(sessionID: String, itemCount: Int) async throws {
+    @MainActor init(sessionID: String, itemCount: Int,
+                    rejectStageRemoval: Bool = false) async throws {
         self.sessionID = sessionID
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let rejectMarker = root.appendingPathComponent("reject-stage-removal")
         let files = LocalDataFileStore(instanceID: sessionID, accountScope: "account",
-            sessionID: sessionID, rootDirectory: root)
+            sessionID: sessionID, rootDirectory: root,
+            destinationRemoveVerifier: { url in
+                if rejectStageRemoval,
+                   url.lastPathComponent.hasPrefix("outbox-attachment-"),
+                   FileManager.default.fileExists(atPath: rejectMarker.path) {
+                    return false
+                }
+                return true
+            })
         self.files = files
         store = ChatDraftStore(instanceID: sessionID, accountScope: "account",
             sessionID: sessionID, fileStore: files)
@@ -1151,6 +1151,9 @@ private struct OutboxAttachmentFixture {
             ModelTests.fixturePayload(name: $0.name, body: $0.data)
         }
         model.disconnect()
+        if rejectStageRemoval {
+            try Data().write(to: rejectMarker)
+        }
         precondition(store.loadOutboxAttachment(turnID: turnID).value != nil &&
             store.loadAttachmentDraft().value == nil && service.uploaded.isEmpty,
             "the fixture must admit durable staged bytes before any upload")
