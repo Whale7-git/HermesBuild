@@ -1,6 +1,43 @@
 import Foundation
 
 extension NativeChatModel {
+    /// Production message admission. Return after the local transaction,
+    /// not after a network receipt. The dispatcher alone owns ordinary POST.
+    @discardableResult
+    func acceptMessage(attachments: [ChatAttachmentPayload] = []) async -> Bool {
+        guard canAcceptMessage else { return false }
+        // Explicit in-run controls retain their old safety contract until
+        // they have a separate durable control receipt.
+        if running, canSendWhileRunning, sendMode != .queue {
+            return await send(attachments: attachments)
+        }
+        let original = draft
+        let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty || !attachments.isEmpty else { return false }
+        let origin: ChatSendOrigin = typed.isEmpty ? .systemPlaceholder : .userInput
+        let text = typed.isEmpty ? Self.attachmentOnlyText : typed
+        let accepted = enqueue(text: text, attachments: attachments,
+            composerText: original, origin: origin,
+            notice: "消息已保存，等待发送。", freezeRequest: true)
+        if accepted { requestOutboxDispatch() }
+        return accepted
+    }
+
+    /// An automatic callback may dispatch only the exact waiting head.
+    /// Recheck user pause and authority after the actor yields.
+    func requestOutboxDispatch() {
+        guard canSend, !queueAutomaticDispatchPaused, !runtimeRetired,
+              let head = queuedTurns.first, head.isWaiting,
+              head.admittedAt != nil, head.automaticAfterStreamID == nil else { return }
+        let id = head.id
+        Task { [weak self] in
+            guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
+                  self.canSend, self.queuedTurns.first?.id == id,
+                  self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
+            await self.flushQueuedIfNeeded(expectedTurnID: id)
+        }
+    }
+
     @discardableResult
     func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
         guard canAcceptMessage else { return false }
@@ -74,7 +111,8 @@ extension NativeChatModel {
     }
 
     private func enqueue(text: String, attachments: [ChatAttachmentPayload], composerText: String,
-                         origin: ChatSendOrigin, notice: String) -> Bool {
+                         origin: ChatSendOrigin, notice: String,
+                         freezeRequest: Bool = false) -> Bool {
         guard queuedTurns.count < ChatQueuedTurn.maximumCount else {
             error = "队列已满（最多 \(ChatQueuedTurn.maximumCount) 条），本次草稿和附件已保留。"
             return false
@@ -83,7 +121,12 @@ extension NativeChatModel {
                                   composerText: composerText, origin: origin,
                                   automaticAfterStreamID: streamID,
                                   historyEnd: confirmedHistoryEnd,
-                                  knownIDs: Self.recoveryKnownIDs(in: buffer.messages))
+                                  knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
+                                  submissionKey: freezeRequest && api.carriesRunSubmissionIdentity
+                                      ? RunSubmissionIdentity.make() : nil,
+                                  admittedAt: freezeRequest ? Date().timeIntervalSince1970 : nil,
+                                  admittedReasoningEffort: freezeRequest && api.supportsReasoningEffort
+                                      ? requestedReasoningEffort : nil)
         // Publish and consume the draft only after the complete queue write
         // succeeds. Failed persistence is a rejected local acceptance, not
         // an accepted message that might disappear on restart.
@@ -96,7 +139,8 @@ extension NativeChatModel {
         clearOriginalDraft(composerText)
         self.notice = notice
         error = nil
-        settledAttachmentPaths = attachments.map(\.path)
+        if freezeRequest { settleAcceptedAttachments(attachments.map(\.path)) }
+        else { settledAttachmentPaths = attachments.map(\.path) }
         recordRuntimeLog(.info, "send",
             "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
         return true
@@ -208,7 +252,11 @@ extension NativeChatModel {
         submittingQueue[0].historyEnd = confirmedHistoryEnd
         submittingQueue[0].knownIDs = Self.recoveryKnownIDs(in: buffer.messages)
         submittingQueue[0].submittedAt = Date().timeIntervalSince1970
-        submittingQueue[0].submissionKey = api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil
+        if api.carriesRunSubmissionIdentity {
+            // Reuse the identity allocated at admission, not a new one for
+            // each attempt or a later composer/model selection.
+            submittingQueue[0].submissionKey = queued.submissionKey ?? RunSubmissionIdentity.make()
+        } else { submittingQueue[0].submissionKey = nil }
         submittingQueue[0].delivery = .submitting
         // Do not send without a durable pre-POST boundary and delivery state.
         guard commitQueueMutation(submittingQueue) else {
@@ -755,7 +803,10 @@ extension NativeChatModel {
                 submissionKey = key
             } else { submissionKey = RunSubmissionIdentity.make() }
         } else { submissionKey = nil }
-        let effort = api.supportsReasoningEffort ? requestedReasoningEffort : nil
+        let queuedRequest = queuedTurnID.flatMap { id in queuedTurns.first(where: { $0.id == id }) }
+        let effort = api.supportsReasoningEffort
+            ? (queuedRequest?.admittedAt != nil ? queuedRequest?.admittedReasoningEffort : requestedReasoningEffort)
+            : nil
         // 记下这次 POST 的完整快照：失败后视图才有东西可核对、可重发、可放弃。
         settledAttachmentPaths = []
         let knownIDs = Set(buffer.messages.map(\.id))

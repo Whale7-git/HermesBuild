@@ -102,6 +102,7 @@ extension NativeChatModel {
                     scheduleAutomaticReconciliation()
                 }
                 scheduleArchiveBackfill()
+                requestOutboxDispatch()
             }
         }
         // The page may prewarm and paint this same scoped history before GET.

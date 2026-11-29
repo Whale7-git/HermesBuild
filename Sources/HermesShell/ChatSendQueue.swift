@@ -42,13 +42,18 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var submittedAt: Double?
     /// Persisted before POST; optional in older version-4 records.
     var submissionKey: String?
+    /// New message admissions freeze request options before any network work.
+    /// nil identifies a pre-migration record whose options were not captured.
+    var admittedAt: Double?
+    var admittedReasoningEffort: String?
 
     init(id: String = "queued-" + UUID().uuidString, text: String,
          attachments: [ChatAttachmentPayload], composerText: String,
          origin: ChatSendOrigin, automaticAfterStreamID: String?,
          delivery: ChatQueuedDelivery = .waiting,
          historyEnd: Int? = nil, knownIDs: Set<String> = [],
-         submittedAt: Double? = nil, submissionKey: String? = nil) {
+         submittedAt: Double? = nil, submissionKey: String? = nil,
+         admittedAt: Double? = nil, admittedReasoningEffort: String? = nil) {
         self.id = id
         self.text = text
         self.attachments = attachments
@@ -60,6 +65,8 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.knownIDs = knownIDs
         self.submittedAt = submittedAt
         self.submissionKey = submissionKey
+        self.admittedAt = admittedAt
+        self.admittedReasoningEffort = admittedReasoningEffort
     }
 
     var isWaiting: Bool { delivery == .waiting }
@@ -281,6 +288,10 @@ enum ChatSendQueueCodec {
          "known_ids": turn.knownIDs.sorted(),
          "submitted_at": turn.submittedAt ?? NSNull()]
         if let key = turn.submissionKey { value["submission_key"] = key }
+        if let admitted = turn.admittedAt {
+            value["admitted_at"] = admitted
+            value["admitted_reasoning_effort"] = turn.admittedReasoningEffort as Any? ?? NSNull()
+        }
         return value
     }
 
@@ -340,6 +351,22 @@ enum ChatSendQueueCodec {
                   key.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
             submissionKey = key
         } else { submissionKey = nil }
+        let admittedAt: Double?
+        let admittedReasoningEffort: String?
+        if let raw = object["admitted_at"] {
+            guard let time = raw as? Double, time.isFinite, time > 0 else { return nil }
+            admittedAt = time
+            if object["admitted_reasoning_effort"] is NSNull {
+                admittedReasoningEffort = nil
+            } else if let effort = object["admitted_reasoning_effort"] as? String,
+                      ReasoningEffortPolicy.allowed(effort) {
+                admittedReasoningEffort = effort
+            } else { return nil }
+        } else {
+            guard object["admitted_reasoning_effort"] == nil else { return nil }
+            admittedAt = nil
+            admittedReasoningEffort = nil
+        }
         return ChatQueuedTurn(id: id, text: text, attachments: attachments,
                               composerText: composerText,
                               origin: object["system_placeholder"] as? Bool == true
@@ -347,7 +374,8 @@ enum ChatSendQueueCodec {
                               automaticAfterStreamID: automatic,
                               delivery: delivery, historyEnd: historyEnd,
                               knownIDs: knownIDs, submittedAt: submittedAt,
-                              submissionKey: submissionKey)
+                              submissionKey: submissionKey, admittedAt: admittedAt,
+                              admittedReasoningEffort: admittedReasoningEffort)
     }
 }
 

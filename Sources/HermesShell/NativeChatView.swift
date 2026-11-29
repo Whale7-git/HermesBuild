@@ -358,11 +358,11 @@ struct NativeChatView: View {
             }
             if let firstText = app.consumeHomeTurn(for: sessionID) {
                 // Claim BEFORE send. A failed/unknown POST cannot be replayed.
-                if model.canSend && !model.uncertain && model.draft == firstText {
+                if model.canAcceptMessage && model.draft == firstText {
                     syncedDraft = firstText
                     userIDBeforeSend = model.latestSubmissionFocus?.localID
                     pendingUserTurnFocus = true
-                    let submitted = await model.send()
+                    let submitted = await model.acceptMessage()
                     if !submitted { pendingUserTurnFocus = false }
                 } else {
                     pendingUserTurnFocus = false
@@ -391,9 +391,9 @@ struct NativeChatView: View {
                 model.draft = plan.text
                 syncedDraft = plan.text
                 draftSync = ChatComposerDraftSync(token: token, text: plan.text)
-                if plan.sendImmediately && model.canSend {
+                if plan.sendImmediately && model.canAcceptMessage {
                     // A03：历史附件是服务端已上传引用，分支重发原样带回，不重新上传。
-                    await model.send(attachments: plan.attachmentPaths.map { ChatAttachmentPayload(historyPath: $0) })
+                    await model.acceptMessage(attachments: plan.attachmentPaths.map { ChatAttachmentPayload(historyPath: $0) })
                 }
                 else if plan.sendImmediately { model.notice = "分支已建立；状态尚未确认，请核对后点击发送。" }
                 else { composerFocused = true }

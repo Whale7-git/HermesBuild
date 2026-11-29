@@ -391,6 +391,36 @@ import Foundation
         print("LOCAL_ACCEPTANCE_PASS twenty durable messages without another POST")
     }
 
+    // Exercise the production composer entry point, not the legacy direct
+    // send helper. Local acknowledgement must precede the real HTTP attempt.
+    do {
+        let suite = "HermesProductionOutbox-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesProductionOutbox-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "production", accountScope: "account",
+                                      sessionID: "s", rootDirectory: root)
+        let store = ChatDraftStore(instanceID: "production", accountScope: "account",
+                                   sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.draft = "first durable production message"
+        let accepted = await model.acceptMessage()
+        precondition(accepted && model.draft.isEmpty && service.startCalls == 0)
+        let persisted = MessageOutbox.restore(from: store)
+        precondition(persisted.result.succeeded && persisted.entries?.count == 1 &&
+                     persisted.entries?.first?.admittedAt != nil &&
+                     persisted.entries?.first?.text == "first durable production message")
+        try await ModelTests.eventually { service.startCalls == 1 && model.running }
+        precondition(service.sent.first?.0 == "first durable production message")
+        precondition(model.queuedTurns.isEmpty && model.pendingSend == nil)
+        model.disconnect()
+        print("PRODUCTION_OUTBOX_PASS durable admission before real POST")
+    }
+
     // Recovery and enqueue must never silently override a user's pause.
     do {
         let service = SendSafetyService()

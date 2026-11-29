@@ -116,7 +116,7 @@ extension NativeChatView {
                     pendingUserTurnFocus = !model.running
                     // A rejected/uncertain POST preserves the draft and ready
                     // attachment references. No automatic replay of the POST.
-                    let accepted = await model.send(attachments: payloads)
+                    let accepted = await model.acceptMessage(attachments: payloads)
                     if !accepted { pendingUserTurnFocus = false }
                     if objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
                        AttachmentResetPolicy.shouldReset(accepted: accepted,
