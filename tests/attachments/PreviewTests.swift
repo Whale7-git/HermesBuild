@@ -17,7 +17,7 @@ import FoundationNetworking
     let mediaArtifact = try policy.mediaRequest(sessionID: "s", path: agentArtifactPath)
     let gatewayArtifact = try policy.gatewayFileRequest(path: agentArtifactPath)
     check(pathQuery(mediaArtifact) == agentArtifactPath,
-          "valid absolute Agent Artifact path remains available through WebUI media")
+          "historical artifact path normalizes to Gateway Files")
     check(pathQuery(gatewayArtifact) == agentArtifactPath,
           "valid absolute Agent Artifact path remains available through Gateway Files")
     for unsafePath in [

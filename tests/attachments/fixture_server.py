@@ -8,7 +8,7 @@ import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 # 客户端允许的两条同源路由：file/raw（workspace/会话附件）与 media（agent 产物）。
-ALLOWED_PATHS = ("/p/default/api/file/raw", "/p/default/api/media")
+ALLOWED_PATHS = ("/p/default/v1/files/by-path",)
 
 class Handler(http.server.BaseHTTPRequestHandler):
     outside_requests = 0
@@ -23,12 +23,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         external = parsed.path.startswith("/p/default/external-")
         if parsed.path not in ALLOWED_PATHS and not external:
             Handler.outside_requests += 1
+        if not external and self.headers.get("Cookie"):
+            Handler.credential_leaks += 1
         path = parse_qs(parsed.query).get("path", [""])[0]
         if external:
             path = "/" + parsed.path.rsplit("/", 1)[-1]
             if self.headers.get("Cookie") or self.headers.get("Authorization"):
                 Handler.credential_leaks += 1
-        media = parsed.path.endswith("/api/media")
+        media = parsed.path.endswith("/v1/files/by-path")
         if parsed.path.endswith("/api/file/raw") and path in ("/media-denied", "/media-unauth", "/media-error", "/media-big", "/media-network"):
             Handler.raw_forbidden += 1
         if path == "/media-network":
@@ -44,7 +46,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/media-error":
             status = 500 if media else 200
         if path == "/normalized-scope":
-            status = 200 if parse_qs(parsed.query).get("session_id", [""])[0] == "scope-current" else 409
+            status = 200 if "session_id" not in parse_qs(parsed.query) and media else 409
         if path.startswith("/fallback-"):
             status = int(path.rsplit("-", 1)[-1]) if media else 200
         if path == "/external-redirect":

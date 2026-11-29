@@ -54,8 +54,8 @@ protocol HermesBackend: NativeChatService, SessionService {
 extension HermesBackend {
     /// 默认就是 WebUI 的形态：上传走 `api/upload`、认证靠 cookie。
     /// 网关覆盖这两个，其他 conformer（含测试替身）不必跟着改。
-    var attachmentUploadRoute: String { "api/upload" }
-    var attachmentAuthorization: AttachmentAuthorization { .cookieOnly }
+    var attachmentUploadRoute: String { "v1/files" }
+    var attachmentAuthorization: AttachmentAuthorization { .bearer("") }
     var browserSessionURL: URL? { webConsoleBaseURL }
 
     /// 预览/下载用的认证方式。
@@ -63,7 +63,7 @@ extension HermesBackend {
     /// 预览与上传必须走同一个附件来源（attachmentBaseURL），而不是会话浏览器的
     /// webConsoleBaseURL。网关实例可配置配套 WebUI，但其附件 Files API 仍属于网关。
     /// 认证只发送给匹配的实例：WebUI 用 cookie，网关用 Bearer。
-    var attachmentPreviewAuthorization: AttachmentAuthorization { .cookieOnly }
+    var attachmentPreviewAuthorization: AttachmentAuthorization { .bearer("") }
 }
 
 /// 会话生命周期与列表元数据。

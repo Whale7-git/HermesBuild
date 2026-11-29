@@ -47,14 +47,19 @@ import FoundationNetworking
     let normalizedImageData = try await AttachmentPreviewLoader(policy: policy).imageData(sessionID: "scope-current", attachment: normalizedImage)
     check(normalizedImageData == Data([1, 2, 3]), "absolute image link rebinds current session on real loopback request")
     for code in [404, 405, 501] {
-        let url = try await loader.download(sessionID: "s", path: "/fallback-\(code)", name: "fallback.bin")
-        check((try? Data(contentsOf: url)) == Data([1, 2, 3]), "file fallback accepts compatible media \(code)")
-        try await Task.sleep(nanoseconds: 10_000_000)
-        check(FileManager.default.fileExists(atPath: url.path), "late media completion cannot delete raw success \(code)")
-        AttachmentDownloadFiles.remove(url)
+        do {
+            _ = try await loader.download(sessionID: "s", path: "/fallback-\(code)", name: "fallback.bin")
+            check(false, "Gateway Files HTTP \(code) must not fall back")
+        } catch AttachmentError.http(let actual) {
+            check(actual == code, "file preserves Gateway Files HTTP \(code)")
+        }
         let image = UploadedAttachment(name: "a.png", path: "/fallback-\(code)", size: 3, mime: "image/png", isImage: true)
-        let data = try await AttachmentPreviewLoader(policy: policy).imageData(sessionID: "s", attachment: image)
-        check(data == Data([1, 2, 3]), "image fallback accepts compatible media \(code)")
+        do {
+            _ = try await AttachmentPreviewLoader(policy: policy).imageData(sessionID: "s", attachment: image)
+            check(false, "Gateway image HTTP \(code) must not fall back")
+        } catch AttachmentError.http(let actual) {
+            check(actual == code, "image preserves Gateway Files HTTP \(code)")
+        }
     }
     let original = try await loader.download(sessionID: "s", path: "/same-a", name: "protected.pdf")
     for (path, expected) in [("/media-unauth", 401), ("/media-denied", 403), ("/media-error", 500)] {

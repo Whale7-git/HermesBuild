@@ -32,17 +32,14 @@ let bytes = Data([0, 10, 13, 255])
 let multipart = try AttachmentMultipart(sessionID: "s+1", filename: "../dir/a\"\r\nX-Evil: yes.png", mime: "image/png", data: bytes, boundary: "test-boundary")
 let request = try multipart.request(baseURL: baseURL)
 let wire = String(decoding: multipart.body, as: UTF8.self)
-check(request.url?.absoluteString == "https://host.example/p/default/api/upload", "upload preserves base prefix")
+check(request.url?.absoluteString == "https://host.example/p/default/v1/files", "upload preserves base prefix")
 check(request.httpMethod == "POST" && request.httpBody == multipart.body, "multipart POST has exact body")
 check(request.value(forHTTPHeaderField: "Content-Type") == "multipart/form-data; boundary=test-boundary", "boundary header matches")
 check(request.value(forHTTPHeaderField: "Content-Length") == String(multipart.body.count), "length includes overhead")
 check(wire.contains("name=\"session_id\"\r\n\r\ns+1\r\n"), "session_id form field is unmodified")
-// 网关的 `/v1/files` 只认 Bearer，WebUI 的 `api/upload` 靠 cookie。
-// 上传请求此前不带任何认证头，纯网关实例必然 401——预览路径早就分好了，
-// 只有上传这一跳漏了，所以这里按两种后端各钉一条。
-let cookieRequest = try multipart.request(baseURL: baseURL, route: "api/upload", authorization: .cookieOnly)
-check(cookieRequest.value(forHTTPHeaderField: "Authorization") == nil,
-      "webui upload must not send an Authorization header")
+rejects("retired upload route cannot build a request") {
+    _ = try multipart.request(baseURL: baseURL, route: "api/upload", authorization: .cookieOnly)
+}
 let bearerRequest = try multipart.request(baseURL: baseURL, route: "v1/files",
                                           authorization: .bearer("gw-secret"))
 check(bearerRequest.value(forHTTPHeaderField: "Authorization") == "Bearer gw-secret",
@@ -61,14 +58,14 @@ AttachmentRequestAuthentication.apply(to: &gatewayDownloadRequest,
 check(gatewayDownloadRequest.value(forHTTPHeaderField: "Authorization") == "Bearer gateway-key"
       && gatewayDownloadRequest.value(forHTTPHeaderField: "Cookie") == nil,
       "Gateway image/download uses Bearer without forwarding same-host WebUI cookies")
-var webUIDownloadRequest = URLRequest(url: baseURL.appendingPathComponent("api/file/raw"))
+var webUIDownloadRequest = URLRequest(url: baseURL.appendingPathComponent("v1/files/by-path"))
 webUIDownloadRequest.setValue("Bearer stale", forHTTPHeaderField: "Authorization")
 AttachmentRequestAuthentication.apply(to: &webUIDownloadRequest,
                                       authorization: .cookieOnly,
                                       cookies: [simulatedWebUICookie])
 check(webUIDownloadRequest.value(forHTTPHeaderField: "Authorization") == nil
-      && webUIDownloadRequest.value(forHTTPHeaderField: "Cookie")?.contains("session=webui-login") == true,
-      "WebUI image/download uses cookie without forwarding Gateway Bearer")
+      && webUIDownloadRequest.value(forHTTPHeaderField: "Cookie") == nil,
+      "even legacy authorization values cannot attach cookies")
 // One consistent authorization policy must serve inline thumbnails,
  // fullscreen previews and original-byte operations for this Gateway session.
 let gatewayPreviewPolicy = try AttachmentPreviewPolicy(
@@ -126,9 +123,9 @@ check(!dirtyMime.mime.contains("\r") && !dirtyMime.mime.contains("\n"), "server 
 let policy = try AttachmentPreviewPolicy(baseURL: baseURL)
 let raw = try policy.request(sessionID:"s+1&二", attachment:attachment)
 let query = URLComponents(url:raw.url!, resolvingAgainstBaseURL:false)!.queryItems!
-check(raw.url?.path == "/p/default/api/file/raw", "preview uses authenticated raw route under prefix")
+check(raw.url?.path == "/p/default/v1/files/by-path", "preview uses only Gateway Files under prefix")
 check(query.first(where:{$0.name == "path"})?.value == attachment.path, "preview keeps absolute server path in query, not URL host")
-check(query.first(where:{$0.name == "session_id"})?.value == "s+1&二" && raw.url!.absoluteString.contains("%2B"), "raw query escapes literal plus for parse_qs")
+check(query.first(where:{$0.name == "session_id"}) == nil, "Gateway Files uses path and authenticated account, not a legacy session query")
 check(policy.allows(raw.url!), "policy accepts generated raw URL")
 for unsafe in ["https://host.example.evil/api/file/raw", "http://host.example/p/default/api/file/raw", "https://host.example:444/p/default/api/file/raw", "https://user@host.example/p/default/api/file/raw", "https://host.example/api/file/raw", "https://host.example/p/default/api/auth/status", "file:///etc/passwd", "https://tracker.invalid/pixel.png"] {
     check(!policy.allows(URL(string:unsafe)!), "reject untrusted preview URL: \(unsafe)")
