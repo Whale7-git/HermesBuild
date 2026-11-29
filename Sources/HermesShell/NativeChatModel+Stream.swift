@@ -59,7 +59,7 @@ extension NativeChatModel {
             return
         }
         if submitting { resumeRequested = true; return }
-        guard !syncing, !loading else { return }
+        guard !syncing, !loading, historyContentReadGeneration != revision else { return }
         // A-07：核对流程自己持有 `reconciling`，只有它能带 allowWhileReconciling 进来。
         guard allowWhileReconciling || !reconciling else { return }
         if running && streamTask != nil { return }
@@ -89,6 +89,9 @@ extension NativeChatModel {
         // 只清「本次 load 自己置起的」过渡态。若 load 过程中已挂上流
         // （`.streaming`）或仍在显示缓存（`.cached`），那不是本函数该收的尾。
         defer {
+            if historyContentReadGeneration == generation {
+                historyContentReadGeneration = nil
+            }
             if generation == revision, !phase.isRunning {
                 if let savedAt = phase.cachedSince, syncing {
                     transition(to: .cached(savedAt: savedAt, syncing: false))
@@ -98,6 +101,7 @@ extension NativeChatModel {
                 if needsAutomaticReconciliation {
                     scheduleAutomaticReconciliation()
                 }
+                scheduleArchiveBackfill()
             }
         }
         // The page may prewarm and paint this same scoped history before GET.
@@ -135,6 +139,18 @@ extension NativeChatModel {
                         // Never keep the composer waiting on a final GET.
                         if !readOnly { return }
                     }
+                }
+                // Once a previously authorized session has an exact settled
+                // Run and no outstanding transaction, message I/O cannot
+                // own its composer. A new POST invalidates this page by revision.
+                if case .settled = gate.run, run.evidence == .absent,
+                   !readOnly, !gate.blocksNewTurn, !recoveryRecordsUnreadable,
+                   activeTurnRecovery == nil, pendingSend == nil, !reconciling,
+                   !sendingWhileRunning {
+                    historyContentReadGeneration = generation
+                    confirmedHistoryEnd = nil
+                    gate.historyFresh = false
+                    transition(to: .idle)
                 }
                 let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
                 guard generation == revision, !Task.isCancelled, !suspended else { return }
@@ -1419,7 +1435,8 @@ extension NativeChatModel {
     }
 
     func scheduleArchiveBackfill() {
-        guard archiveBackfillTask == nil, !archivedRunReplies.isEmpty,
+        guard archiveBackfillTask == nil, historyContentReadGeneration != revision,
+              !archivedRunReplies.isEmpty,
               !runtimeRetired, !suspended, !readOnly, !uncertain,
               phase == .idle, !reconciling, pendingSend == nil,
               activeTurnRecovery == nil else { return }
@@ -2107,7 +2124,8 @@ extension NativeChatModel {
     /// reconciliation lock. An ordinary refresh cannot revoke that ownership.
     func refresh(silent: Bool = false, preserveLoadedOlder: Bool = false,
                  resetReconciling: Bool = true) async {
-        guard !runtimeRetired, !resetReconciling || !reconciling else { return }
+        guard !runtimeRetired, !resetReconciling || !reconciling,
+              historyContentReadGeneration != revision else { return }
         cancelArchiveBackfill()
         if stopping {
             // A manual status check must not convert STOP into an ordinary

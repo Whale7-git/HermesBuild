@@ -545,6 +545,9 @@ final class NativeChatModel: ObservableObject {
     private(set) var archivedRunReplies: [RunReplyArchive] = []
     var archiveBackfillTask: Task<Void, Never>?
     var archiveBackfillTicket: UUID?
+    /// A message-only refresh owns no execution state or admission lock.
+    /// A new submission advances revision and invalidates this owner.
+    var historyContentReadGeneration: UInt?
     /// Runtime-only proof for the current explicit send's visual anchor.
     var latestSubmissionFocus: ChatTurnFocusProof?
     /// Latest authoritative tail, retained only for bounded read-only recovery.

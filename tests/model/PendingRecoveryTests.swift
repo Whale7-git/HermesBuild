@@ -766,6 +766,54 @@ extension ModelTests {
         }
         print("PENDING_PASS twenty distinct completed submissions with missing history and restart")
 
+        // A slow message GET on a settled, already authorized Gateway
+        // session must not take ownership of the next original POST.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "slow-history", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "slow-history", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            model.draft = "first"
+            let first = await model.send()
+            precondition(first)
+            try await eventually { model.activeTurnRecovery == nil && model.canSend }
+            service.holdHistory = true
+            let refresh = Task { await model.refresh(silent: true) }
+            try await eventually { service.historyWait != nil }
+            precondition(model.canSend && model.phase == .idle && !model.uncertain,
+                         "message-only I/O cannot disable an authorized settled composer")
+            let requests = service.historyCalls
+            await model.refresh(silent: true)
+            precondition(service.historyCalls == requests, "only one content owner per revision")
+            model.draft = "second"
+            let second = await model.send()
+            precondition(second && service.startCalls == 2)
+            try await eventually { model.activeTurnRecovery == nil && model.canSend }
+            service.holdHistory = false
+            let stale = try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
+                "session_id": "test", "messages": service.rows, "_messages_offset": 0
+            ]))
+            let waiting = service.historyWait
+            service.historyWait = nil
+            waiting?.resume(returning: stale)
+            await refresh.value
+            precondition(model.canSend && service.startCalls == 2)
+            precondition(model.transcript.messages.contains { $0.content == "answer for run-2" },
+                         "stale message GET must not overwrite the newer reply")
+            precondition(store.loadRunArchives().value.count == 2)
+            model.disconnect()
+        }
+        print("PENDING_PASS settled history request cannot lock or replace a new turn")
+
         // Independent execution evidence must settle an accepted receipt
         // before a failed content request can re-lock a writable session.
         do {
