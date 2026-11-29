@@ -12,6 +12,51 @@ extension ChatQueuedTurn {
     }
 }
 
+/// The exact request reserved immediately before a POST may leave the device.
+///
+/// This belongs to the Outbox rather than to the UI model. `PendingSend` is
+/// retained as a model-scoped compatibility alias so existing callers and
+/// persisted records keep the same encoded shape.
+struct OutboxPendingSend: Codable, Equatable {
+    let id: String
+    let text: String
+    let attachments: [ChatAttachmentPayload]
+    let composerText: String
+    let historyEnd: Int?
+    let knownIDs: Set<String>
+    let createdAt: Double
+    /// Whether the user typed this message or the client supplied the
+    /// attachment-only placeholder. Retry preserves the original decision.
+    let origin: ChatSendOrigin
+    /// Dismissing the provisional bubble cannot destroy POST evidence.
+    /// Optional preserves decoding of durable records created by old builds.
+    var hiddenFromTranscript: Bool? = nil
+    // Optional for backward compatibility. Text and attachment equality never
+    // grants ownership of another queued transaction.
+    var queuedTurnID: String? = nil
+    /// Optional so old protected records never falsely claim a keyed POST.
+    var submissionKey: String? = nil
+    var reasoningEffort: String? = nil
+
+    func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult {
+        resolution(in: [snapshot])
+    }
+
+    func deliveryEvidence(in pages: [ChatSnapshot]) -> PendingReconcileResult {
+        DeliveryReconciliationPolicy.resolve(
+            text: text, attachments: attachments, historyEnd: historyEnd,
+            knownIDs: knownIDs, pages: pages)
+    }
+
+    func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult {
+        // Without a returned Run ID, an empty local Gateway index cannot prove
+        // either absence or execution completion. A matched user row proves
+        // delivery, not that the agent has finished.
+        guard submissionKey == nil else { return .failed }
+        return deliveryEvidence(in: pages)
+    }
+}
+
 /// Disposition of the exact pending delivery receipt. It does not describe
 /// Gateway execution, history loading or composer admission.
 enum OutboxDeliveryDisposition: Equatable, Sendable {
@@ -135,10 +180,10 @@ struct MessageOutbox: Equatable {
     /// Queue entries and delivery receipts share one transactional owner.
     /// Persistence results are reported by the owning model, never duplicated
     /// into a second ledger object.
-    var pendingSend: NativeChatModel.PendingSend?
+    var pendingSend: OutboxPendingSend?
     var acceptedReceipt: ActiveTurnRecovery?
 
-    mutating func commitPending(_ pending: NativeChatModel.PendingSend,
+    mutating func commitPending(_ pending: OutboxPendingSend,
                                 in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard let data = try? JSONEncoder().encode(pending) else { return .failed(.encoding) }
         let result = store?.savePending(data) ?? .ok
@@ -151,7 +196,7 @@ struct MessageOutbox: Equatable {
         return commitPending(pendingSend, in: store)
     }
 
-    mutating func restorePending(_ pending: NativeChatModel.PendingSend?) {
+    mutating func restorePending(_ pending: OutboxPendingSend?) {
         pendingSend = pending
     }
 
@@ -199,7 +244,7 @@ struct MessageOutbox: Equatable {
         return receipt
     }
 
-    mutating func acknowledgeDelivered(_ pending: NativeChatModel.PendingSend,
+    mutating func acknowledgeDelivered(_ pending: OutboxPendingSend,
                                        in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard let id = pending.queuedTurnID else { return .ok }
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return .ok }

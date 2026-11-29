@@ -112,6 +112,9 @@ enum PendingReconcileResult: Equatable {
 
 @MainActor
 final class NativeChatModel: ObservableObject {
+    /// Compatibility spelling for the Outbox-owned pre-POST request record.
+    typealias PendingSend = OutboxPendingSend
+
     // 这些状态分散在 `NativeChatModel+Send/Stream/Control` 三个扩展文件里被写入。
     // Swift 的 `private(set)` 只允许同文件写入，跨文件就会编译失败；而 `internal(set)`
     // 在 internal 类型上又是冗余修饰符（本工程开了 warnings-as-errors）。
@@ -854,47 +857,6 @@ final class NativeChatModel: ObservableObject {
     /// 只有附件时服务端仍要求 message 非空；气泡里显示真实内容，正文用这个占位。
     /// 展示层用同一份定义判断是否隐藏，避免两处字符串漂移。
     static let attachmentOnlyText = ChatAttachmentPlaceholder.systemText
-    /// 一次 POST 失败时的发送快照。仅用于「核对 / 重发 / 放弃」，
-    /// 不参与发送结果判定；附件是服务端引用，重发时原样带回、不重新上传。
-    struct PendingSend: Codable, Equatable {
-        let id: String
-        let text: String
-        let attachments: [ChatAttachmentPayload]
-        let composerText: String
-        let historyEnd: Int?
-        let knownIDs: Set<String>
-        let createdAt: Double
-        /// 这条消息是用户输入的，还是系统为「只有附件」补的占位。
-        /// 重发必须沿用同一次判定的结果，不能看最终文字重新推断。
-        let origin: ChatSendOrigin
-        /// Dismissing the provisional bubble cannot destroy POST evidence.
-        /// Optional preserves decoding of durable records created by old builds.
-        var hiddenFromTranscript: Bool? = nil
-        // Optional for backward compatibility. Text and attachment equality
-        // never grants ownership of another queued transaction.
-        var queuedTurnID: String? = nil
-        /// Optional so old protected records never falsely claim a keyed POST.
-        var submissionKey: String? = nil
-        var reasoningEffort: String? = nil
-
-        func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult {
-            resolution(in: [snapshot])
-        }
-
-        func deliveryEvidence(in pages: [ChatSnapshot]) -> PendingReconcileResult {
-            DeliveryReconciliationPolicy.resolve(
-                text: text, attachments: attachments, historyEnd: historyEnd,
-                knownIDs: knownIDs, pages: pages)
-        }
-
-        func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult {
-            // Without a returned Run ID, an empty local Gateway index cannot
-            // prove either absence or execution completion. A matched user row
-            // proves delivery, NOT that the agent has finished.
-            guard submissionKey == nil else { return .failed }
-            return deliveryEvidence(in: pages)
-        }
-    }
     @Published var pendingRecoveryUnreadable = false
     @Published private(set) var queueRecoveryUnreadable = false
     var recoveryRecordsUnreadable: Bool {
