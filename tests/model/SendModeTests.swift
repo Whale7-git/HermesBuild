@@ -59,7 +59,7 @@ func runSendModeTests() async {
         model.draft = "先跑着"
         _ = await model.send()
         precondition(model.running, "首条应进入运行态")
-        precondition(model.gate.run == .active(runID: "test-stream") &&
+        precondition(model.observedRun == .active(runID: "test-stream") &&
                      !model.uncertain && !model.canSend && model.canSendWhileRunning,
                      "live authority blocks a new POST without disabling in-run controls")
 
