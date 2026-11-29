@@ -142,6 +142,18 @@ struct OutboxTimelineOverlay {
 }
 
 struct MessageOutbox: Equatable {
+    enum QueueMutation: Equatable {
+        case rejected(QueueMutationRejection)
+        case replacement([ChatQueuedTurn])
+    }
+
+    enum QueueMutationRejection: Equatable {
+        case missing
+        case protected
+        case invalid
+        case conflicting
+    }
+
     private(set) var entries: [ChatQueuedTurn] = []
     var disposition: OutboxDeliveryDisposition = .none
     var submissionInFlight = false
@@ -206,6 +218,101 @@ struct MessageOutbox: Equatable {
             $0.id == id && $0.isUnsubmittedAdmission && $0.origin == .userInput &&
             $0.attachments.isEmpty && $0.stagedAttachments.isEmpty && !$0.text.isEmpty
         }
+    }
+
+    /// Queue editing and reordering are pure Outbox policy. Callers own only
+    /// runtime exclusion and the durable publish of a returned replacement.
+    func removingQueuedTurn(id: String) -> QueueMutation {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return .rejected(.missing)
+        }
+        guard entries[index].delivery != .submitting,
+              entries[index].delivery != .accepted else {
+            return .rejected(.protected)
+        }
+        var next = entries
+        next.remove(at: index)
+        return .replacement(next)
+    }
+
+    func editingQueuedTurn(id: String, composerText: String,
+                           attachmentOnlyText: String) -> QueueMutation {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return .rejected(.missing)
+        }
+        guard let edited = entries[index].edited(
+            composerText: composerText, attachmentOnlyText: attachmentOnlyText) else {
+            return .rejected(.invalid)
+        }
+        var next = entries
+        next[index] = edited
+        return .replacement(next)
+    }
+
+    func updatingQueuedTurn(id: String, text: String) -> QueueMutation {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .rejected(.invalid) }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return .rejected(.missing)
+        }
+        switch entries[index].delivery {
+        case .submitting, .accepted:
+            return .rejected(.protected)
+        case .uncertain:
+            return .rejected(.conflicting)
+        case .waiting:
+            break
+        }
+        var next = entries
+        next[index].text = trimmed
+        next[index].composerText = trimmed
+        next[index].origin = .userInput
+        next[index].delivery = .waiting
+        next[index].automaticAfterStreamID = nil
+        next[index].historyEnd = nil
+        next[index].knownIDs = []
+        next[index].submittedAt = nil
+        next[index].submissionKey = nil
+        return .replacement(next)
+    }
+
+    func movingQueuedTurn(id: String, before targetID: String) -> QueueMutation {
+        guard id != targetID else { return .rejected(.invalid) }
+        guard !entries.contains(where: { $0.delivery == .submitting }) else {
+            return .rejected(.protected)
+        }
+        guard let source = entries.firstIndex(where: {
+            $0.id == id && $0.delivery != .accepted
+        }) else { return .rejected(.missing) }
+        guard let target = entries.firstIndex(where: { $0.id == targetID }) else {
+            return .rejected(.missing)
+        }
+        var next = entries
+        let turn = next.remove(at: source)
+        let insertion = source < target ? target - 1 : target
+        next.insert(turn, at: insertion)
+        return .replacement(ChatQueueOrdering.prioritize(next))
+    }
+
+    func replacingQueuedTurns(_ turns: [ChatQueuedTurn]) -> QueueMutation {
+        guard turns.count <= ChatQueuedTurn.maximumCount,
+              Set(turns.map(\.id)).count == turns.count,
+              !turns.contains(where: { $0.delivery == .submitting }) else {
+            return .rejected(.invalid)
+        }
+        // A bulk replacement cannot erase or rewrite an in-flight row. Those
+        // rows retain the only durable evidence for a possible POST.
+        let protected = Set(entries.filter {
+            $0.delivery == .submitting || $0.delivery == .accepted
+        }.map(\.id))
+        guard protected.isSubset(of: Set(turns.map(\.id))) else {
+            return .rejected(.protected)
+        }
+        let oldAccepted = entries.filter { $0.delivery == .accepted }
+        guard turns.filter({ $0.delivery == .accepted }) == oldAccepted else {
+            return .rejected(.conflicting)
+        }
+        return .replacement(ChatQueueOrdering.prioritize(turns))
     }
 
     /// Publish the snapshot only after the verified write. The durable queue

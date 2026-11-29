@@ -643,11 +643,7 @@ extension NativeChatModel {
 
     func removeQueuedTurn(id: String) {
         guard attachmentPreparationID != id, queueEditingTurnID == nil, !reconciling else { return }
-        guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
-        guard queuedTurns[index].delivery != .submitting,
-              queuedTurns[index].delivery != .accepted else { return }
-        var next = queuedTurns
-        next.remove(at: index)
+        guard case .replacement(let next) = messageOutbox.removingQueuedTurn(id: id) else { return }
         commitQueueMutation(next)
     }
 
@@ -871,12 +867,9 @@ extension NativeChatModel {
 
     func commitQueuedTurnEdit(id: String, composerText: String) -> Bool {
         guard queueEditingTurnID == id,
-              let index = queuedTurns.firstIndex(where: { $0.id == id }),
-              let edited = queuedTurns[index].edited(
-                  composerText: composerText, attachmentOnlyText: Self.attachmentOnlyText)
-        else { return false }
-        var next = queuedTurns
-        next[index] = edited
+              case .replacement(let next) = messageOutbox.editingQueuedTurn(
+                  id: id, composerText: composerText,
+                  attachmentOnlyText: Self.attachmentOnlyText) else { return false }
         // Edit and enqueue share the same durable snapshot transaction.
         guard commitQueueMutation(next) else { return false }
         queueEditingTurnID = nil
@@ -885,30 +878,15 @@ extension NativeChatModel {
 
     func updateQueuedTurn(id: String, text: String) -> Bool {
         guard attachmentPreparationID != id, queueEditingTurnID == nil else { return false }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let index = queuedTurns.firstIndex(where: { $0.id == id }) else {
-            return false
-        }
-        guard queuedTurns[index].delivery != .submitting,
-              queuedTurns[index].delivery != .accepted else { return false }
-        // Editing a turn whose POST may already have reached the server would
-        // bypass the recovery evidence: the edited text can no longer match the
-        // delivered row. Require explicit reconcile/discard first.
-        guard queuedTurns[index].delivery != .uncertain else {
+        switch messageOutbox.updatingQueuedTurn(id: id, text: text) {
+        case .replacement(let next):
+            return commitQueueMutation(next)
+        case .rejected(.conflicting):
             error = "这条消息尚未确认是否送达，暂不能编辑。"
             return false
+        case .rejected:
+            return false
         }
-        var next = queuedTurns
-        next[index].text = trimmed
-        next[index].composerText = trimmed
-        next[index].origin = .userInput
-        next[index].delivery = .waiting
-        next[index].automaticAfterStreamID = nil
-        next[index].historyEnd = nil
-        next[index].knownIDs = []
-        next[index].submittedAt = nil
-        next[index].submissionKey = nil
-        return commitQueueMutation(next)
     }
 
     /// Restored legacy and uncertain rows can create a recovery pause even
@@ -947,38 +925,27 @@ extension NativeChatModel {
 
     func moveQueuedTurn(id: String, before targetID: String) {
         guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling,
-              !queuedTurns.contains(where: { $0.delivery == .submitting }), id != targetID,
-              let source = queuedTurns.firstIndex(where: { $0.id == id && $0.delivery != .accepted }),
-              let target = queuedTurns.firstIndex(where: { $0.id == targetID }) else { return }
-        var next = queuedTurns
-        let turn = next.remove(at: source)
-        let insertion = source < target ? target - 1 : target
-        next.insert(turn, at: insertion)
-        commitQueueMutation(ChatQueueOrdering.prioritize(next))
+              case .replacement(let next) = messageOutbox.movingQueuedTurn(
+                  id: id, before: targetID) else { return }
+        commitQueueMutation(next)
     }
 
     func setQueuedTurns(_ turns: [ChatQueuedTurn]) {
         guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling else { return }
-        guard turns.count <= ChatQueuedTurn.maximumCount,
-              Set(turns.map(\.id)).count == turns.count,
-              !turns.contains(where: { $0.delivery == .submitting }) else { return }
-        // P0：已经在途的记录不能被任何批量操作抹掉。
-        //
-        // 上面的守卫只看**新数组**里有没有 `.submitting`，空数组必然通过，
-        // 于是「清空全部排队消息」会把正在 POST 的那条一起删掉。那条记录的
-        // `historyEnd` / `knownIDs` 是重启后核对「到底发出去没有」的唯一证据：
-        // 删了之后只剩两种坏选择——当没发（可能重复执行）或永久卡住。
-        let inFlight = Set(queuedTurns.filter { $0.delivery == .submitting || $0.delivery == .accepted }.map(\.id))
-        let oldAccepted = queuedTurns.filter { $0.delivery == .accepted }
-        guard inFlight.isSubset(of: Set(turns.map(\.id))),
-              turns.filter({ $0.delivery == .accepted }) == oldAccepted else {
-            queueClearRefusal = "有 \(inFlight.count) 条消息正在发送，无法清除；请等结果出来再试。"
+        switch messageOutbox.replacingQueuedTurns(turns) {
+        case .replacement(let next):
+            if commitQueueMutation(next) {
+                queueClearRefusal = nil
+            } else {
+                queueClearRefusal = "无法保存队列变更，原记录已保留。"
+            }
+        case .rejected(.protected):
+            let inFlight = queuedTurns.filter {
+                $0.delivery == .submitting || $0.delivery == .accepted
+            }.count
+            queueClearRefusal = "有 \(inFlight) 条消息正在发送，无法清除；请等结果出来再试。"
+        case .rejected:
             return
-        }
-        if commitQueueMutation(ChatQueueOrdering.prioritize(turns)) {
-            queueClearRefusal = nil
-        } else {
-            queueClearRefusal = "无法保存队列变更，原记录已保留。"
         }
     }
 

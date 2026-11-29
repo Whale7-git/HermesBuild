@@ -219,6 +219,7 @@ var transcriptPublications = 0
         try runSettlementTests()
         outboxDeliveryTests()
         try outboxTimelineOverlayTests()
+        outboxQueueMutationTests()
         try await outboxAttachmentReceiptTests()
         try await outboxSubmissionBoundaryTests()
         try await acceptedRetirementBoundaryTests()
