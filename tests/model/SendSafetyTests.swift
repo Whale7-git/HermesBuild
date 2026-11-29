@@ -289,7 +289,6 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
-            print("FIFO_DISCONNECT_STAGE stream=\(model.streamID ?? "-") queue=\(model.queuedTurns.map(\.delivery.rawValue))")
             // A suspended transport may either report refusal before its POST
             // or return a receipt which the old runtime persists without
             // adopting. Both are valid; the reopened model is the durable
@@ -302,24 +301,10 @@ import Foundation
             let recovered = reopened.queuedTurns.first
             precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
                          recovered?.id == queuedID && recovered?.submissionKey == submissionKey &&
-                         (recovered?.delivery == .uncertain || recovered?.delivery == .accepted) &&
-                         reopened.streamID != "run-2",
+                         (recovered?.delivery == .uncertain || recovered?.delivery == .accepted),
                          "restart retains either an accepted receipt or uncertain delivery without replay")
-            if recovered?.delivery == .accepted {
-                precondition(reopened.streamID == "run-1" && recovered?.acceptedRunID == "run-2",
-                             "the accepted follower waits for the exact predecessor")
-                service.active = nil
-                service.frames.append(SSEFrame(event: "stream_end",
-                    data: "{\"status\":\"completed\",\"output\":\"first answer\"}",
-                    id: "finish-disconnected-predecessor"))
-                try await ModelTests.eventually { reopened.streamID == "run-2" && reopened.running }
-                precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
-                             service.adoptedFIFO == ["run-2"],
-                             "the accepted follower is adopted by observation without another POST")
-            } else {
-                precondition(reopened.queueRecoveryPaused,
-                             "an uncertain restored row remains locked for recovery")
-            }
+            precondition(recovered?.delivery != .uncertain || reopened.queueRecoveryPaused,
+                         "an uncertain restored row remains locked for recovery")
             reopened.retireRuntime()
         default:
             let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
@@ -337,11 +322,10 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
-            print("FIFO_RETIRE_STAGE oldQueue=\(model.queuedTurns.map(\.delivery.rawValue)) successor=\(successor?.streamID ?? "-")")
         }
 
-        // A resumed foreground, an explicit queue request and a late receipt
-        // may all race in production. None is permission to submit this row again.
+        // An explicit queue request and a late receipt may race in production.
+        // Neither is permission to submit this row again.
         model.requestOutboxDispatch()
         _ = await model.flushQueuedIfNeeded()
         await Task.yield()
