@@ -1718,8 +1718,12 @@ extension ModelTests {
                             ["id": "answer", "role": "assistant", "content": "complete"]]
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await model.load()
-            precondition(model.pendingSend?.submissionKey == key &&
+            precondition(model.pendingSend?.id == "local-recovered-" + orphan.id &&
+                         model.pendingSend?.submissionKey == key &&
                          model.pendingSend?.queuedTurnID == orphan.id && !model.canSend &&
+                         model.pendingSend?.createdAt == orphan.submittedAt &&
+                         model.pendingSend?.historyEnd == orphan.historyEnd &&
+                         model.pendingSend?.knownIDs == orphan.knownIDs &&
                          model.pendingDeliveryIsVerified && service.startCalls == 0)
             let confirmed = await model.confirmDeliveredPendingEndedLocally()
             precondition(confirmed && model.canSend && model.pendingSend == nil &&
