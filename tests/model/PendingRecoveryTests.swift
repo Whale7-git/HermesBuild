@@ -857,6 +857,79 @@ extension ModelTests {
         }
         print("PRODUCTION_OUTBOX_PASS idle content failure and stalled GET do not block actual delivery")
 
+        // A never-submitted admission is not an ambiguous POST. Recover it
+        // automatically on reconnect; user pause remains independently durable.
+        for userPaused in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "admitted-restart", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "admitted-restart", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let first = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await first.load()
+            first.setQueueAutomaticDispatchPaused(userPaused)
+            first.suspended = true
+            first.draft = "durable offline follow-up"
+            let accepted = await first.acceptMessage()
+            precondition(accepted && service.startCalls == 0 &&
+                         first.queuedTurns.first?.isUnsubmittedAdmission == true)
+            first.disconnect()
+            let reopened = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await reopened.load()
+            if userPaused {
+                precondition(reopened.queueUserPaused && service.startCalls == 0 &&
+                    reopened.queuedTurns.count == 1)
+                reopened.setQueueAutomaticDispatchPaused(false)
+            }
+            try await eventually { service.startCalls == 1 && reopened.activeTurnRecovery == nil &&
+                reopened.queuedTurns.isEmpty && reopened.canSend }
+            precondition(service.sent.first?.0 == "durable offline follow-up")
+            reopened.disconnect()
+        }
+        print("PRODUCTION_OUTBOX_PASS restart delivers never-submitted entries and respects user pause")
+
+        // Recovered terminal releases a transient safety pause independently
+        // of history. The next admitted user message produces a real POST.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "verified-resume", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "verified-resume", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            let receipt = ActiveTurnRecovery(runID: "previous", historyEnd: 1,
+                knownIDs: ["old"], text: "earlier", attachmentPaths: [], terminalStatus: .completed)
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.activeTurnRecovery = receipt
+            model.gate.observeRun(.settled(runID: "previous", outcome: .completed))
+            model.pauseQueueForRecovery()
+            model.draft = "queued while resolving"
+            let accepted = await model.acceptMessage()
+            precondition(accepted && model.queueRecoveryPaused && service.startCalls == 0)
+            service.failHistory = true
+            service.terminalReplyOutput = "recovered answer"
+            await model.refresh(silent: true)
+            try await eventually { service.startCalls == 1 && model.activeTurnRecovery == nil &&
+                model.queuedTurns.isEmpty && model.canSend }
+            precondition(service.sent.first?.0 == "queued while resolving")
+            model.disconnect()
+        }
+        print("PRODUCTION_OUTBOX_PASS verified completion resumes admitted follow-up without history")
+
         // Independent execution evidence must settle an accepted receipt
         // before a failed content request can re-lock a writable session.
         do {

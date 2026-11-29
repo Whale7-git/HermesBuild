@@ -5,6 +5,11 @@ import Foundation
 /// not a second independently writable queue.
 extension ChatQueuedTurn {
     var localMessageID: String { "local-outbox-" + id }
+
+    /// A new message durably accepted locally but never attempted remotely.
+    var isUnsubmittedAdmission: Bool {
+        admittedAt != nil && isWaiting && submittedAt == nil && steerRunID == nil
+    }
 }
 
 struct MessageOutbox: Equatable {

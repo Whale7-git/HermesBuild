@@ -68,6 +68,8 @@ protocol NativeChatService:AnyObject {
     func retireTerminalOutput(sessionID: String, runID: String)
     /// The Run this session already settled against a validated terminal status.
     func settledTerminalRunID(sessionID: String) -> String?
+    /// Exact persisted terminal receipt, never inferred from messages.
+    func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus?
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus)
     func restoreAcceptedRunIdentity(sessionID: String, runID: String)
     /// Explicit external user confirmation of a missing execution record.
@@ -140,6 +142,7 @@ extension NativeChatService {
     func runTerminalOutput(sessionID: String, runID: String) -> String? { nil }
     func retireTerminalOutput(sessionID: String, runID: String) {}
     func settledTerminalRunID(sessionID: String) -> String? { nil }
+    func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? { nil }
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {}
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {}
     func wasMissingRunReleased(sessionID: String, runID: String) -> Bool { false }

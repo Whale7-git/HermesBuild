@@ -133,23 +133,10 @@ extension ModelTests {
                                       recoveredOutput: "断线前已经生成的回复"),
                "T03 a GET-confirmed terminal settles a reaped stream")
 
-        // MARK: - T04 结算后必须真的能发下一条
-
-        // Test the actual production policy, not the retired duplicate
-        // ChatFacts/ChatPhase admission predicates. The separate asynchronous
-        // recovery tests verify an actual subsequent POST after settlement.
-        let model = NativeChatModel(sessionID: "s1", api: FakeChatService())
-        model.readOnly = false
-        model.transition(to: .idle)
-        model.gate.observeRun(.settled(runID: "run-1", outcome: .completed))
-        expect(model.canSend && model.canAcceptMessage,
-               "T04 a settled idle session allows network dispatch and local admission")
-        model.gate.resetRunForNewTransaction()
-        model.gate.observeRun(.unknown(runID: "run-2"))
-        expect(!model.canSend && model.canAcceptMessage,
-               "T04 unknown execution prevents unsafe POST, not local acceptance")
-        model.disconnect()
-
+        // T04 is tested by the actual NativeChatModel and Outbox in
+        // PendingRecoveryTests: successful terminal handoff, real subsequent
+        // POST, and preserved unknown-delivery protection. The old pure
+        // ChatFacts predicate has no production owner.
         if failures.isEmpty {
             print("PASS runsettlement (\(checks) checks)")
         } else {

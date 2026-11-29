@@ -95,16 +95,40 @@ extension NativeChatModel {
         pauseQueueForRecovery()
     }
 
-    /// An automatic callback may dispatch only the exact waiting head.
-    /// Recheck user pause and authority after the actor yields.
+    /// Resume only a durable, never-submitted head. A dependency is retired
+    /// by exact completed-Run evidence, never by history, EOF or a missing ID.
     func requestOutboxDispatch() {
-        guard canSend, !queueAutomaticDispatchPaused, !runtimeRetired,
-              let head = queuedTurns.first, head.isWaiting,
-              head.admittedAt != nil, head.automaticAfterStreamID == nil else { return }
+        guard canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed,
+              queueEditingTurnID == nil, let head = queuedTurns.first,
+              head.isUnsubmittedAdmission else { return }
+        let completedRun: String?
+        if case .settled(let id, .completed) = gate.run { completedRun = id }
+        else { completedRun = nil }
+        if let dependency = head.automaticAfterStreamID {
+            let verified = completedRun == dependency ||
+                api.verifiedTerminalOutcome(sessionID: sessionID, runID: dependency) == .completed ||
+                archivedRunReplies.contains {
+                    $0.receipt.runID == dependency && $0.outcome == .completed
+                }
+            guard verified else { return }
+            var next = queuedTurns
+            next[0].automaticAfterStreamID = nil
+            guard commitQueueMutation(next) else { return }
+        }
+        if queueRecoveryPaused {
+            guard completedRun != nil, pendingSend == nil, activeTurnRecovery == nil,
+                  localRecordIssues[.queuedTurns] == nil,
+                  localRecordIssues[.pendingSend] == nil,
+                  localRecordIssues[.activeRun] == nil,
+                  localRecordIssues[.queuePause] == nil else { return }
+            resumeQueueAfterRecovery()
+        }
+        guard !queueAutomaticDispatchPaused else { return }
         let id = head.id
         Task { [weak self] in
             guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
                   self.canSend, self.queuedTurns.first?.id == id,
+                  self.queuedTurns.first?.isUnsubmittedAdmission == true,
                   self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
             await self.flushQueuedIfNeeded(expectedTurnID: id)
         }

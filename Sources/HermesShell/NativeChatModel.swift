@@ -868,7 +868,10 @@ final class NativeChatModel: ObservableObject {
             }
             return turn
         })
-        if !queuedTurns.isEmpty { pauseQueueForRecovery() }
+        // Do not treat a durable, never-submitted admission as a failed POST.
+        if queuedTurns.contains(where: { !$0.isUnsubmittedAdmission }) {
+            pauseQueueForRecovery()
+        }
     }
 
     /// A crash can leave the keyed queue record committed just before its

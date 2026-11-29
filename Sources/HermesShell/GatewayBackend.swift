@@ -399,6 +399,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         runStore.retireTerminalOutput(sessionID: sessionID, runID: runID)
     }
 
+    func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? {
+        runStore.terminalOutcome(sessionID: sessionID, runID: runID)
+    }
+
     func settledTerminalRunID(sessionID: String) -> String? {
         runStore.settledRunID(sessionID: sessionID)
     }
