@@ -35,6 +35,7 @@ import Foundation
     var canonicalFIFO = false
     var carriesRunSubmissionIdentity: Bool { canonicalFIFO }
     var separatesRunAndHistory: Bool { canonicalFIFO }
+    var canonicalSubmissionKeys: [String] = []
     var acceptedFIFO: [String] = []
     var adoptedFIFO: [String] = []
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
@@ -50,6 +51,11 @@ import Foundation
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
         submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
         guard canonicalFIFO, isCurrent() else { return nil }
+        guard RunSubmissionIdentity.valid(submissionKey),
+              !canonicalSubmissionKeys.contains(submissionKey) else {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        canonicalSubmissionKeys.append(submissionKey)
         startCalls += 1
         sent.append((text, attachments))
         let run = "run-\(startCalls)"
@@ -86,6 +92,23 @@ import Foundation
         let next = "run-\(startCalls)"
         active = next
         return next
+    }
+    // Canonical fixtures advertise submission identity, so they must supply
+    // the matching protocol witness. The default intentionally rejects keys.
+    func startNativeTurn(sessionID: String, text: String,
+                         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+                         submissionKey: String?) async throws -> String {
+        guard reasoningEffort == nil else { throw NativeChatServiceError.reasoningUnsupported }
+        if canonicalFIFO {
+            guard let key = submissionKey, RunSubmissionIdentity.valid(key),
+                  !canonicalSubmissionKeys.contains(key) else {
+                throw NativeChatServiceError.submissionIdentityUnsupported
+            }
+            canonicalSubmissionKeys.append(key)
+        } else if submissionKey != nil {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        return try await startNativeTurn(sessionID: sessionID, text: text, attachments: attachments)
     }
     func stopNativeTurn(streamID: String) async throws {
         stopCalls += 1
@@ -497,7 +520,9 @@ import Foundation
         }
         try await ModelTests.eventually { model.queuedTurns.map(\.acceptedRunID) == ["run-2", "run-3"] }
         precondition(service.active == "run-1" && model.activeTurnRecovery?.runID == "run-1" &&
-                     service.startCalls == 3, "queued admission must not overwrite the active Run")
+                     service.startCalls == 3 && service.canonicalSubmissionKeys.count == 3 &&
+                     Set(service.canonicalSubmissionKeys).count == 3,
+                     "queued admission must keep distinct submission keys and not overwrite the active Run")
         precondition(MessageOutbox.restore(from: store).entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
         model.setQueueAutomaticDispatchPaused(true)
         let protected = model.queuedTurns
