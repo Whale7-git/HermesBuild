@@ -8,6 +8,7 @@ final class ChatTimelineProjection: ObservableObject {
         let messages: [ChatMessage]
         let tools: [ChatTool]
         let notices: [ChatNotice]
+        let outboxMessages: [ChatMessage]
         let running: Bool
         let toolsAreLive: Bool
         let transcriptRevision: UInt64
@@ -18,6 +19,7 @@ final class ChatTimelineProjection: ObservableObject {
             lhs.messages == rhs.messages && lhs.tools == rhs.tools
                 && lhs.notices == rhs.notices && lhs.running == rhs.running
                 && lhs.toolsAreLive == rhs.toolsAreLive
+                && lhs.outboxMessages == rhs.outboxMessages
         }
 
         var streamingTailSnapshot: ChatStreamingTailSnapshot {
@@ -64,10 +66,11 @@ final class ChatTimelineProjection: ObservableObject {
                 phase.isRunning && phase.isConnected && !uncertain && !suspended
             }
             .removeDuplicates()
-        subscription = model.$transcript.combineLatest(model.$phase, live)
-            .map { transcript, phase, toolsAreLive in
+        subscription = model.$transcript.combineLatest(model.$phase, live, model.$messageOutbox.removeDuplicates())
+            .map { transcript, phase, toolsAreLive, outbox in
                 Source(messages: transcript.messages, tools: transcript.tools,
                        notices: transcript.notices,
+                       outboxMessages: outbox.displayMessages(excluding: transcript.messages),
                        running: phase.isRunning && !transcript.terminal,
                        toolsAreLive: toolsAreLive && !transcript.terminal,
                        transcriptRevision: transcript.transcriptRevision,
@@ -116,7 +119,7 @@ final class ChatTimelineProjection: ObservableObject {
                     completed.insert(tail)
                 }
                 let foldable = completed.subtracting(self.protectedLeadingTurnIDs)
-                let projected = ChatTimeline.build(
+                var projected = ChatTimeline.build(
                     messages: source.messages, tools: source.tools,
                     notices: source.notices, running: source.running,
                     completeTurnIDs: foldable)
@@ -129,6 +132,13 @@ final class ChatTimelineProjection: ObservableObject {
                         } else { toolsAreLive = false }
                         return ChatRowItem(row: row, isStreaming: row.id == "m-\(tail ?? "")", toolsAreLive: toolsAreLive)
                     }
+                // Preserve the active assistant tail and tool grouping even
+                // with waiting messages displayed below the live transcript.
+                projected += source.outboxMessages.map { message in
+                    ChatRowItem(row: ChatRow(id: "m-\(message.id)", kind: .message(message),
+                        showsSender: true, turnID: message.id, delivery: message.delivery),
+                        isStreaming: false)
+                }
                 self.itemIndexByID = Dictionary(
                     projected.enumerated().map { ($0.element.id, $0.offset) },
                     uniquingKeysWith: { first, _ in first })
@@ -165,7 +175,8 @@ final class ChatTimelineProjection: ObservableObject {
     /// the normal full projection path.
     private func fastStreamingUpdate(from previous: Source,
                                      to next: Source) -> [ChatRowItem]? {
-        guard ChatStreamingTailProof.canReplaceTail(
+        guard previous.outboxMessages == next.outboxMessages,
+              ChatStreamingTailProof.canReplaceTail(
                 from: previous.streamingTailSnapshot,
                 to: next.streamingTailSnapshot),
               let newLast = next.messages.last,
@@ -185,6 +196,7 @@ final class ChatTimelineProjection: ObservableObject {
     private func fastToolUpdate(from previous: Source,
                                 to next: Source) -> [ChatRowItem]? {
         guard previous.messages == next.messages,
+              previous.outboxMessages == next.outboxMessages,
               previous.notices == next.notices,
               previous.running == next.running,
               previous.toolsAreLive == next.toolsAreLive,

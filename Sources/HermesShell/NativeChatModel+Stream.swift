@@ -1540,7 +1540,7 @@ extension NativeChatModel {
     func flush() {
         publishTask?.cancel()
         publishTask = nil
-        transcript = RunReplyArchive.project(buffer, archives: archivedRunReplies)
+        transcript = conversationStore.presentation
         reasoning = buffer.reasoning
         scheduleArchiveBackfill()
     }

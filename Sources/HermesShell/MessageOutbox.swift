@@ -3,13 +3,41 @@ import Foundation
 /// One local message list and one verified persistence path. The legacy
 /// queue codec is deliberately retained here for lossless upgrade; it is
 /// not a second independently writable queue.
-struct MessageOutbox {
+extension ChatQueuedTurn {
+    var localMessageID: String { "local-outbox-" + id }
+}
+
+struct MessageOutbox: Equatable {
     private(set) var entries: [ChatQueuedTurn] = []
 
     /// Called only for a restored snapshot or a published model mutation.
     /// Network dispatch remains separate from local message acceptance.
     mutating func adopt(_ snapshot: [ChatQueuedTurn]) {
         entries = snapshot
+    }
+
+    /// Display-only overlay, never included in the confirmed history cache
+    /// or in Run reconciliation. A canonical in-flight row owns the same ID.
+    func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
+        let admitted = entries.filter { $0.admittedAt != nil }
+        guard !admitted.isEmpty else { return [] }
+        let inFlight = Set(admitted.filter { !$0.isWaiting }.map(\.localMessageID))
+        let existing = inFlight.isEmpty ? Set<String>() :
+            Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
+        return admitted.compactMap { entry in
+            guard !existing.contains(entry.localMessageID) else { return nil }
+            let delivery: ChatDeliveryState
+            switch entry.delivery {
+            case .waiting: delivery = .queued
+            case .submitting: delivery = .submitting
+            case .uncertain: delivery = .outboxUncertain
+            }
+            return ChatMessage(id: entry.localMessageID, role: "user",
+                content: entry.text, timestamp: entry.admittedAt,
+                attachmentPaths: entry.attachments.map(\.path),
+                displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
+                delivery: delivery)
+        }
     }
 
     static func persist(_ snapshot: [ChatQueuedTurn],

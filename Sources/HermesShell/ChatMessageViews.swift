@@ -131,6 +131,7 @@ struct ChatMessageRow: View {
         // 先做零成本判定，避免每一行都去读本机记录。
         guard isUser, !previewable.isEmpty, !placeholderScope.isEmpty,
               message.content == ChatAttachmentPlaceholder.systemText else { return false }
+        if message.sourceIndex == nil, message.displayKind == "outbox_placeholder" { return true }
         // 只看这条消息自己的身份：正文相同但没被标记的消息照常显示。
         return ChatAttachmentPlaceholder.hidesBody(
             messageID: message.id, content: message.content, role: message.role,

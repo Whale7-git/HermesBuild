@@ -186,6 +186,8 @@ private struct ChatDeliveryStatusLine: View {
     private var title: String {
         switch delivery {
         case .confirmed: return ""
+        case .queued: return "已保存 · 等待发送"
+        case .outboxUncertain: return "发送结果未确认 · 在待发送列表中处理"
         case .submitting: return "提交中…"
         case .accepted: return "已受理"
         case .unconfirmed: return canResend ? "历史未发现 · 可重发" : "结果待核对 · 草稿已保留"

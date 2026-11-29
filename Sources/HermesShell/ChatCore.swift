@@ -108,9 +108,11 @@ struct SSEParser {
 /// 只有「先出气泡再请求」的本地行才会经历 submitting / accepted / unconfirmed。
 enum ChatDeliveryState: String, Codable, Equatable, Sendable {
     case confirmed
+    case queued
     case submitting
     case accepted
     case unconfirmed
+    case outboxUncertain
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable, Sendable {

@@ -474,6 +474,16 @@ struct NativeChatView: View {
         .onChange(of: findQuery) { _, _ in scheduleFind(.queryChanged, jump: false) }
         .onChange(of: timeline.itemsStamp) { _, _ in
             if showFind { scheduleFind(.contentChanged, jump: false) }
+            if pendingUserTurnFocus, let id = model.latestAdmittedMessageID,
+               let proof = model.latestSubmissionFocus, proof.localID == id,
+               id != userIDBeforeSend, timeline.items.contains(where: { $0.id == "m-\(id)" }) {
+                pendingUserTurnFocus = false
+                focusedUserTurnID = id
+                focusedUserTurnProof = proof
+                scrollCommand = ChatScrollCommand(sequence: scrollCommand.sequence &+ 1,
+                    animated: false, targetID: "m-\(id)", offsetInRow: 0,
+                    findOrdinal: nil, focusTurn: true)
+            }
         }
         .onChange(of: model.settledAttachmentPaths) { _, paths in
             guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }

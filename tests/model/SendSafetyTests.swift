@@ -423,8 +423,16 @@ import Foundation
         precondition(persisted.result.succeeded && persisted.entries?.count == 1 &&
                      persisted.entries?.first?.admittedAt != nil &&
                      persisted.entries?.first?.text == "first durable production message")
+        let localID = model.queuedTurns.first!.localMessageID
+        let rows = model.messageOutbox.displayMessages(excluding: model.transcript.messages)
+        precondition(rows.count == 1 && rows.first?.id == localID &&
+                     rows.first?.delivery == .queued && model.transcript.messages.isEmpty,
+                     "local message is visible without modifying confirmed history")
         try await ModelTests.eventually { service.startCalls == 1 && model.running }
         precondition(service.sent.first?.0 == "first durable production message")
+        precondition(model.transcript.messages.contains { $0.id == localID && $0.delivery == .accepted } &&
+                     model.messageOutbox.displayMessages(excluding: model.transcript.messages).isEmpty,
+                     "accepted bubble retains the same identity and is not duplicated")
         precondition(model.queuedTurns.isEmpty && model.pendingSend == nil)
         model.disconnect()
         print("PRODUCTION_OUTBOX_PASS durable admission before real POST")

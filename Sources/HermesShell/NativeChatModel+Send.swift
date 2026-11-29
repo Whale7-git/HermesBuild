@@ -215,7 +215,10 @@ extension NativeChatModel {
         clearOriginalDraft(composerText)
         self.notice = notice
         error = nil
-        if freezeRequest { settleAcceptedAttachments(attachments.map(\.path)) }
+        if freezeRequest {
+            noteAdmittedMessage(turn)
+            settleAcceptedAttachments(attachments.map(\.path))
+        }
         else { settledAttachmentPaths = attachments.map(\.path) }
         recordRuntimeLog(.info, "send",
             "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
@@ -866,7 +869,9 @@ extension NativeChatModel {
         // 并在失败时凭同一行切换成「结果待核对」。
         // 新建 ChatTranscript 保持原有「新回合从干净累加器开始」的语义
         // （terminal/seenEventIDs 必须归零，否则新流的帧会被 terminal 吞掉）。
-        let pendingID = "local-" + UUID().uuidString
+        let pendingID = queuedTurnID.flatMap { id in
+            queuedTurns.first(where: { $0.id == id && $0.admittedAt != nil })?.localMessageID
+        } ?? ("local-" + UUID().uuidString)
         let submissionKey: String?
         if api.carriesRunSubmissionIdentity {
             if let queuedTurnID {
