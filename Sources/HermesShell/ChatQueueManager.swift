@@ -20,7 +20,7 @@ struct ChatQueueManager: View {
     }
     private var queueStatus: ChatQueueStatus { ChatQueueStatus(turns: model.queuedTurns) }
     private var hasSubmittingTurn: Bool {
-        model.queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .accepted }
+        model.attachmentPreparationID != nil || model.queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .accepted }
     }
     private var hasUnsavedEdit: Bool {
         QueueEditorExitPolicy.needsDiscardConfirmation(
@@ -121,8 +121,8 @@ struct ChatQueueManager: View {
                                 .deleteDisabled(true)
                         } else {
                             queueRow(turn, index: index)
-                                .moveDisabled(editingID != nil || turn.delivery != .waiting)
-                                .deleteDisabled(editingID != nil || turn.delivery == .submitting || turn.delivery == .accepted)
+                                .moveDisabled(editingID != nil || model.attachmentPreparationID != nil || turn.delivery != .waiting)
+                                .deleteDisabled(editingID != nil || model.attachmentPreparationID == turn.id || turn.delivery == .submitting || turn.delivery == .accepted)
                         }
                     }
                     .onMove(perform: move)

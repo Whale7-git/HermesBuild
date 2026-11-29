@@ -575,7 +575,8 @@ extension NativeChatModel {
                     size: receipt.size, mime: receipt.mime, isImage: receipt.isImage)
                 var items = stage.batch.items
                 items[index] = PersistedAttachmentDraft(id: item.id, name: ready.name, mime: ready.mime,
-                    byteCount: max(item.byteCount, ready.size), data: Data(), state: .ready(ready),
+                    byteCount: max(item.byteCount, ready.size),
+                    data: ready.size == item.byteCount ? Data() : item.data, state: .ready(ready),
                     reuploading: item.reuploading)
                 var next = stage
                 next.batch = PersistedAttachmentBatch(version: stage.batch.version,

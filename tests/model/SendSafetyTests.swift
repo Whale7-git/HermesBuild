@@ -2036,7 +2036,14 @@ import Foundation
     let row = model.queuedTurns[0]
     precondition(row.stagedAttachments.count == 2 && row.attachments.isEmpty &&
         store.loadAttachmentDraft().value == nil)
-    precondition(MessageOutbox.restore(from: store).entries == [row])
+    let restored = MessageOutbox.restore(from: store)
+    precondition(restored.result.succeeded && restored.entries?.count == 1)
+    var restoredRow = restored.entries![0]
+    // Foundation JSONSerialization can round an epoch Double by one ULP
+    // on Linux; all request and attachment identities must still match exactly.
+    precondition(abs(restoredRow.admittedAt! - row.admittedAt!) < 0.000001)
+    restoredRow.admittedAt = row.admittedAt
+    precondition(restoredRow == row)
     let staged = try JSONDecoder().decode(OutboxAttachmentStage.self,
         from: store.loadOutboxAttachment(turnID: row.id).value!)
     precondition(staged.batch == draft && staged.turnID == row.id)
