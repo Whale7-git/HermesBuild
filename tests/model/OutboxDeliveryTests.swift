@@ -191,11 +191,16 @@ extension ModelTests {
         try Data().write(to: rejectPending)
         let firstDispatch = await model.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(!firstDispatch)
-        precondition(service.posts.isEmpty && model.pendingSend == nil &&
-            model.queuedTurns.first?.submittedAt != nil &&
-            model.queuedTurns.first?.submissionKey != nil &&
+        let reserved = model.queuedTurns.first
+        let retainedPending = model.pendingSend
+        precondition(service.posts.isEmpty &&
+            retainedPending?.queuedTurnID == original.id &&
+            retainedPending?.submissionKey == reserved?.submissionKey &&
+            retainedPending?.createdAt == reserved?.submittedAt &&
+            reserved?.submittedAt != nil &&
+            reserved?.submissionKey != nil &&
             store.loadOutboxAttachment(turnID: original.id).value != nil,
-            "a crash after the queue reservation retains attachment bytes and the exact submission identity")
+            "a failed PendingSend write retains the exact in-memory reservation and attachment bytes without POST")
         let persistedQueue = MessageOutbox.restore(from: store).entries
         precondition(persistedQueue?.first?.submittedAt != nil &&
             persistedQueue?.first?.submissionKey != nil)
