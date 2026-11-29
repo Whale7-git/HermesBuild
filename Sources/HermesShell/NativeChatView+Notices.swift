@@ -323,7 +323,8 @@ extension NativeChatView {
         return ChatNoticeAction.choose(
             hasPendingSend: model.hasPendingSend,
             uncertain: model.uncertain || model.activity == .needsVerification,
-            persistenceIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed,
+            persistenceIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed ||
+                model.outboxStorageNeedsAttention,
             recoveryDegraded: model.runRecoveryNoticeShown)
     }
 
@@ -433,6 +434,9 @@ extension NativeChatView {
             case .runRecovery: name = "运行恢复记录"
             }
             return "\(name)未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
+        }
+        if model.outboxStorageNeedsAttention {
+            return model.outboxStorageIssueText + " 点详情查看处理方式。"
         }
         if model.runRecoveryNoticeShown,
            model.error == nil, model.cachedHistoryDate == nil,

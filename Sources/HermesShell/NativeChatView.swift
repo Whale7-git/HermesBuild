@@ -493,6 +493,9 @@ struct NativeChatView: View {
         }
         .onChange(of: model.localPersistenceIssue) { _, value in if value != nil { noticeBarDismissed = false } }
         .onChange(of: model.queuePersistenceFailed) { _, value in if value { noticeBarDismissed = false } }
+        .onChange(of: model.outboxStorageNeedsAttention) { _, value in
+            if value { noticeBarDismissed = false }
+        }
         .onChange(of: attachments.errorMessage) { _, value in
             if let value { showToast(value) }
         }

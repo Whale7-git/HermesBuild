@@ -246,7 +246,9 @@ final class AppState: ObservableObject {
             }
         }
         if model.runRecoveryNoticeShown || model.localPersistenceIssue != nil ||
-            model.queuePersistenceFailed { signals.insert(.recoveryIssue) }
+            model.queuePersistenceFailed || model.outboxStorageNeedsAttention {
+            signals.insert(.recoveryIssue)
+        }
         // A live accepted Run or a durable pending POST must remain
         // discoverable after a cold process restart, even while SSE is healthy.
         if model.activeTurnRecovery != nil || model.hasPendingSend {

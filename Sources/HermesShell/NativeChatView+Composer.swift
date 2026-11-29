@@ -122,7 +122,8 @@ extension NativeChatView {
             quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing
                 && model.error == nil && !model.uncertain && !model.hasPendingSend
                 && !model.authenticationRequired && !model.runRecoveryNoticeShown
-                && model.localPersistenceIssue == nil && !model.queuePersistenceFailed,
+                && model.localPersistenceIssue == nil && !model.queuePersistenceFailed
+                && !model.outboxStorageNeedsAttention,
             sendMode: Binding(get: { model.sendMode }, set: { model.sendMode = $0 }),
             contextPressure: ChatContextPressure(usage: model.transcript.usage),
             onShowContextUsage: {

@@ -249,7 +249,8 @@ extension NativeChatView {
             queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain, accepted: queue.accepted,
             needsVerification: presentation.needsVerification,
             hasError: presentation.hasError,
-            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed)
+            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed ||
+                model.outboxStorageNeedsAttention)
     }
 
     @ViewBuilder

@@ -73,14 +73,26 @@ struct MessageOutbox: Equatable {
     private(set) var attachmentOwnershipUnverified = false
     private(set) var staleStageTurnIDs: Set<String> = []
     private(set) var unresolvedStageFiles: Set<String> = []
-    var stageCleanupFailed: Bool { !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty }
+    private(set) var stageInspectionFailed = false
+    var stageCleanupFailed: Bool {
+        stageInspectionFailed || !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty
+    }
 
     func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
         userPaused || recoveryPaused || pausePersistenceFailed
     }
     var hasUnresolvedDelivery: Bool {
-        disposition.unresolved || storageHealth != .ok ||
+        disposition.unresolved
+    }
+    /// Local record and attachment facts can make another network mutation
+    /// unsafe without claiming that the last reply or POST has an unknown
+    /// outcome. Keep the two user-facing meanings separate.
+    var blocksNetworkMutation: Bool {
+        hasUnresolvedDelivery || storageHealth != .ok ||
             attachmentOwnershipUnverified || stageCleanupFailed
+    }
+    var storageNeedsAttention: Bool {
+        storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed
     }
 
     /// Called only for a restored snapshot or a published model mutation.
@@ -112,6 +124,7 @@ struct MessageOutbox: Equatable {
             }
             return .ok
         }
+        guard store.supportsProtectedOutboxAttachments else { return .ok }
         // Queue identity is already durable and published. A stage-file
         // cleanup failure is a separate degraded fact tracked by
         // MessageOutbox, so it must not tell the caller that admission failed.
@@ -309,12 +322,14 @@ struct MessageOutbox: Equatable {
     @discardableResult
     mutating func reconcileAttachmentStages(sessionID: String, to store: ChatDraftStore,
                                             releasedTurnIDs: Set<String> = []) -> LocalStoreWriteResult {
+        staleStageTurnIDs.formUnion(releasedTurnIDs)
         let loaded = store.loadOutboxAttachments()
         guard loaded.result.succeeded else {
+            stageInspectionFailed = true
             storageHealth = .degraded(reason: loaded.result.failure?.rawValue ?? "diskWrite")
             return loaded.result
         }
-        staleStageTurnIDs = releasedTurnIDs
+        stageInspectionFailed = false
         unresolvedStageFiles = []
         for (fileName, bytes) in loaded.values.sorted(by: { $0.key < $1.key }) {
             guard let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),

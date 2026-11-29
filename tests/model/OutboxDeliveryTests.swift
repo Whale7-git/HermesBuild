@@ -89,6 +89,19 @@ extension ModelTests {
             instanceID: "attachment-ownership", accountScope: "account",
             sessionID: "policy", fileStore: ownershipFiles)
         var outbox = MessageOutbox()
+        let legacySuite = "HermesLegacyOutbox-" + UUID().uuidString
+        let legacyDefaults = UserDefaults(suiteName: legacySuite)!
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+        let legacyStore = ChatDraftStore(
+            instanceID: "legacy-outbox", accountScope: "account",
+            sessionID: "policy", defaults: legacyDefaults)
+        let legacyTurn = ChatQueuedTurn(
+            text: "legacy", attachments: [], composerText: "legacy",
+            origin: .userInput, automaticAfterStreamID: nil, delivery: .waiting,
+            admittedAt: 1)
+        expect(outbox.commit([legacyTurn], to: legacyStore).succeeded &&
+               !outbox.storageNeedsAttention && !outbox.blocksNetworkMutation,
+               "a legacy store without protected stage ownership cannot invent a cleanup failure")
         outbox.markAttachmentOwnershipUnverified()
         expect(!outbox.hasUnresolvedDelivery && outbox.blocksNetworkMutation &&
                outbox.storageNeedsAttention && outbox.storageHealth == .ok,
@@ -353,6 +366,10 @@ extension ModelTests {
             fixture.store.loadActiveRun().value != nil)
         precondition(recovered.model.stageCleanupFailed && !recovered.model.queuePersistenceFailed,
             "cold restart must retain the cleanup failure while the stage is unreadable")
+        let failedRepair = recovered.model.retryQueuePersistence()
+        precondition(!failedRepair.succeeded && recovered.model.stageCleanupFailed &&
+            !recovered.model.queuePersistenceFailed,
+            "a retry must not report success while attachment ownership is still unverifiable")
         let blockedRetry = await recovered.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
         precondition(!blockedRetry && fixture.service.posts.count == 1,
                      "recovery must not issue a duplicate chat POST while the accepted receipt is unresolved")

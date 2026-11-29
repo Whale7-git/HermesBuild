@@ -101,6 +101,24 @@ struct OutboxDeliveryDetails: View {
                     }
                 }
 
+                if model.outboxStorageNeedsAttention && !model.queuePersistenceFailed {
+                    Section("本地保存验证") {
+                        Text(model.outboxStorageIssueText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button {
+                            let result = model.retryQueuePersistence()
+                            resultText = result.succeeded
+                                ? "本地保存和附件暂存已重新验证。"
+                                : "本地记录仍待验证；当前消息与附件数据继续保留。"
+                        } label: {
+                            Label("重新验证本地保存", systemImage: "arrow.clockwise.icloud")
+                                .frame(minHeight: 44)
+                        }
+                        .disabled(model.running || model.loading || model.syncing || model.reconciling)
+                    }
+                }
+
                 if model.activeRecoveryUnreadable {
                     Section("运行恢复记录不可读") {
                         Text("服务端任务可能仍在执行。请先通过服务端历史确认，再决定是否放弃这份本地记录。")
@@ -187,13 +205,17 @@ struct OutboxDeliveryDetails: View {
                 }
 
                 Section {
-                    statusRow(icon: model.localPersistenceIssue == nil && !model.queuePersistenceFailed
+                    statusRow(icon: model.localPersistenceIssue == nil && !model.queuePersistenceFailed &&
+                              !model.outboxStorageNeedsAttention
                               ? "checkmark.shield.fill" : "internaldrive.fill",
-                              color: model.localPersistenceIssue == nil && !model.queuePersistenceFailed
+                              color: model.localPersistenceIssue == nil && !model.queuePersistenceFailed &&
+                                !model.outboxStorageNeedsAttention
                                 ? AppTheme.success : AppTheme.warning,
-                              title: model.localPersistenceIssue == nil && !model.queuePersistenceFailed
+                              title: model.localPersistenceIssue == nil && !model.queuePersistenceFailed &&
+                                !model.outboxStorageNeedsAttention
                                 ? "本地存储正常" : "本地存储需要处理",
-                              detail: model.localPersistenceIssue == nil && !model.queuePersistenceFailed
+                              detail: model.localPersistenceIssue == nil && !model.queuePersistenceFailed &&
+                                !model.outboxStorageNeedsAttention
                                 ? "草稿与排队消息已保存。"
                                 : "当前内存内容仍可用；检查后可继续保存。")
                     ForEach(LocalDataRecord.allCases, id: \.self) { record in

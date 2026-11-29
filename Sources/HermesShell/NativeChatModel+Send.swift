@@ -1056,6 +1056,7 @@ extension NativeChatModel {
             !stageCleanupFailed && !messageOutbox.attachmentOwnershipUnverified {
             outboxStorageHealth = .ok
         }
+        guard !outboxStorageNeedsAttention else { return .failed(.diskWrite) }
         // Retry the actual current pause intent, never enable dispatch as a
         // side effect of fixing persistence. A failed unpause stays paused.
         if localRecordIssues[.queuePause] != nil {
@@ -1108,7 +1109,13 @@ extension NativeChatModel {
         publishTask = nil
         revision &+= 1
         let generation = revision
-        let startedAt = Date().timeIntervalSince1970
+        // A queued dispatch already persisted its exact reservation boundary
+        // in MessageOutbox. Reuse that timestamp instead of creating a second
+        // transaction identity at the PendingSend write.
+        let queuedRequest = queuedTurnID.flatMap { id in
+            queuedTurns.first(where: { $0.id == id })
+        }
+        let startedAt = queuedRequest?.submittedAt ?? Date().timeIntervalSince1970
         // POST 在途 + 本轮已开始：`.submitting` 同时表达这两件事，
         // 这正是「18 个布尔能组合出非法状态」的典型例子。
         submitting = true
@@ -1152,7 +1159,6 @@ extension NativeChatModel {
                 submissionKey = key
             } else { submissionKey = RunSubmissionIdentity.make() }
         } else { submissionKey = nil }
-        let queuedRequest = queuedTurnID.flatMap { id in queuedTurns.first(where: { $0.id == id }) }
         let effort = api.supportsReasoningEffort
             ? (queuedRequest?.admittedAt != nil ? queuedRequest?.admittedReasoningEffort : requestedReasoningEffort)
             : nil

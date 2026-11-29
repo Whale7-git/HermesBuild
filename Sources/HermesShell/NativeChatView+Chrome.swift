@@ -251,7 +251,7 @@ extension NativeChatView {
     private var recoveryMenuTitle: String {
         if model.hasPendingSend || model.uncertain || model.queuePersistenceFailed
             || model.runRecoveryNoticeShown || model.cachedHistoryDate != nil
-            || model.localPersistenceIssue != nil {
+            || model.localPersistenceIssue != nil || model.outboxStorageNeedsAttention {
             return "恢复与本地数据"
         }
         return "待发送消息与本地数据"

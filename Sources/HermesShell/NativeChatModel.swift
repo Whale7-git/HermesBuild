@@ -714,6 +714,16 @@ final class NativeChatModel: ObservableObject {
         set { messageOutbox.adopt(newValue) }
     }
     var stageCleanupFailed: Bool { messageOutbox.stageCleanupFailed }
+    var outboxStorageNeedsAttention: Bool { messageOutbox.storageNeedsAttention }
+    var outboxStorageIssueText: String {
+        if messageOutbox.stageCleanupFailed {
+            return "消息已保存；本地附件暂存尚未清理，原始数据仍保留。"
+        }
+        if messageOutbox.attachmentOwnershipUnverified {
+            return "本地恢复记录未完整读取，附件归属仍待验证。"
+        }
+        return "消息已保存；本地恢复记录需要重新验证。"
+    }
 
     func commitOutboxSnapshot(_ next: [ChatQueuedTurn]) -> LocalStoreWriteResult {
         let result = messageOutbox.commit(next, to: draftStore)
@@ -730,7 +740,6 @@ final class NativeChatModel: ObservableObject {
         guard store.supportsProtectedOutboxAttachments else { return .ok }
         let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
         guard !result.succeeded else { return result }
-        recordLocalWrite(result, record: .queuedTurns)
         outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
         return result
     }
@@ -1489,6 +1498,7 @@ final class NativeChatModel: ObservableObject {
     /// delivery constraint, not a restriction on the next user's input.
     private var networkMutationSafe: Bool {
         !readOnly && !runtimeRetired && !suspended && !uncertain &&
+            !messageOutbox.blocksNetworkMutation &&
             !recoveryRecordsUnreadable &&
             !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }) &&
             (activeTurnRecovery == nil || running)
@@ -1533,7 +1543,8 @@ final class NativeChatModel: ObservableObject {
     /// recovery remains compact; a pending original POST or damaged record
     /// always stays visible when user action may be needed.
     var presentationState: SessionPresentationState {
-        let persistence = localPersistenceIssue != nil || queuePersistenceFailed
+        let persistence = localPersistenceIssue != nil || queuePersistenceFailed ||
+            outboxStorageNeedsAttention
         let requiresAction = authenticationRequired || pendingAbsent || unavailableRunStatusID != nil ||
             !pendingApprovals.isEmpty || !pendingClarifies.isEmpty ||
             recoveryRecordsUnreadable ||
@@ -1686,7 +1697,6 @@ final class NativeChatModel: ObservableObject {
             } else {
                 let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
                 if !result.succeeded {
-                    recordLocalWrite(result, record: .queuedTurns)
                     outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
                     pauseQueueForRecovery()
                 }
