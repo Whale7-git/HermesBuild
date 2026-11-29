@@ -1046,7 +1046,7 @@ extension NativeChatModel {
         }
         let pendingResult = persistPendingSend()
         guard pendingResult.succeeded else { return pendingResult }
-        let result = MessageOutbox.persist(queuedTurns, to: draftStore)
+        let result = commitOutboxSnapshot(queuedTurns)
         guard result.succeeded else {
             recordLocalWrite(result, record: .queuedTurns)
             return result

@@ -294,6 +294,11 @@ extension ModelTests {
                      "recovery must not issue a duplicate chat POST while the accepted receipt is unresolved")
         recovered.model.disconnect()
         try FileManager.default.removeItem(at: stageURL)
+        precondition(first.model.retryQueuePersistence().succeeded && !first.model.stageCleanupFailed,
+            "retrying the verified Outbox write also retires only its own obsolete stage")
+        precondition(fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value == nil &&
+            fixture.service.posts.count == 1,
+            "local stage cleanup retries never repeat an accepted attachment upload or chat POST")
         print("OUTBOX_EIGHT_ATTACHMENT_PASS failed stage cleanup survives cold restart without payload loss or duplicate POST")
     }
 

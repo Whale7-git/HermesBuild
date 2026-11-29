@@ -808,7 +808,7 @@ final class NativeChatModel: ObservableObject {
     static let attachmentOnlyText = ChatAttachmentPlaceholder.systemText
     /// 一次 POST 失败时的发送快照。仅用于「核对 / 重发 / 放弃」，
     /// 不参与发送结果判定；附件是服务端引用，重发时原样带回、不重新上传。
-    struct PendingSend: Codable {
+    struct PendingSend: Codable, Equatable {
         let id: String
         let text: String
         let attachments: [ChatAttachmentPayload]

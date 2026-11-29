@@ -70,7 +70,8 @@ struct MessageOutbox: Equatable {
     var saveFailed = false
     var clearRefusal: String?
     var storageHealth: OutboxStorageHealth = .ok
-    private(set) var stageCleanupFailed = false
+    private(set) var staleStageTurnIDs: Set<String> = []
+    var stageCleanupFailed: Bool { !staleStageTurnIDs.isEmpty }
 
     func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
         userPaused || recoveryPaused || pausePersistenceFailed
@@ -100,18 +101,18 @@ struct MessageOutbox: Equatable {
         let retained = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
         let released = entries.filter { !$0.stagedAttachments.isEmpty && !retained.contains($0.id) }
         entries = next
+        staleStageTurnIDs.formUnion(released.map(\.id))
         var cleanupResult = LocalStoreWriteResult.ok
-        stageCleanupFailed = false
-        for row in released {
-            let result = store?.saveOutboxAttachment(turnID: row.id, value: nil) ?? .failed(.diskWrite)
+        for turnID in staleStageTurnIDs.sorted() {
+            let result = store?.saveOutboxAttachment(turnID: turnID, value: nil) ?? .failed(.diskWrite)
             if !result.succeeded {
                 // Accepted payloads live in the committed queue snapshot. A
                 // stale stage can be retired later, but its failed deletion
                 // must remain visible to the model's storage diagnostics.
                 storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-                stageCleanupFailed = true
                 cleanupResult = result
-                recordLocalWrite(result, record: .queuedTurns)
+            } else {
+                staleStageTurnIDs.remove(turnID)
             }
         }
         return cleanupResult
