@@ -573,28 +573,7 @@ struct AttachmentComposerBar: View {
             }
         }
         .sheet(item:$preview) { item in
-            NavigationStack {
-                Group {
-                    if let loader = model.previewLoader {
-                        ImageGallery(entries: item.images.map { .init(id: $0.path, title: $0.name) },
-                                     selectedID: item.attachment.path) { entry, active in
-                            if let attachment = item.images.first(where: { $0.path == entry.id }) {
-                                SecureAttachmentPreview(attachment:attachment, sessionID:item.sessionID,
-                                                        loader:loader, isActive:active)
-                            }
-                        }
-                    } else {
-                        // 与上方预览失败态同一套组件，文案说明「为什么没有预览入口」。
-                        ContentUnavailableView {
-                            Label("无法预览", systemImage: "photo.badge.exclamationmark")
-                        } description: {
-                            Text("当前实例的附件地址不合法，已禁用图片预览。")
-                        }
-                    }
-                }
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { preview = nil } } }
-            }
+            attachmentPreview(item)
         }
         .fullScreenCover(item: $editing, onDismiss: { model.cancelEditing() }) { item in
             AttachmentImageEditor(selection: item,
@@ -619,6 +598,31 @@ struct AttachmentComposerBar: View {
         default:
             // .notDetermined 交给 UIImagePickerController 自己弹系统授权提示。
             choosingCamera = true
+        }
+    }
+
+    private func attachmentPreview(_ item: PreviewSelection) -> some View {
+        NavigationStack {
+            Group {
+                if let loader = model.previewLoader {
+                    ImageGallery(entries: item.images.map { .init(id: $0.path, title: $0.name) },
+                                 selectedID: item.attachment.path) { entry, active in
+                        if let attachment = item.images.first(where: { $0.path == entry.id }) {
+                            SecureAttachmentPreview(attachment:attachment, sessionID:item.sessionID,
+                                                    loader:loader, isActive:active)
+                        }
+                    }
+                } else {
+                    // 与上方预览失败态同一套组件，文案说明「为什么没有预览入口」。
+                    ContentUnavailableView {
+                        Label("无法预览", systemImage: "photo.badge.exclamationmark")
+                    } description: {
+                        Text("当前实例的附件地址不合法，已禁用图片预览。")
+                    }
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) { Button("完成") { preview = nil } } }
         }
     }
 }
