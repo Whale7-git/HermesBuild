@@ -748,6 +748,65 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         let data = try await perform(try requests.startRun(
             sessionID: sessionID, text: body, model: nil, provider: nil,
             reasoningEffort: reasoningEffort, submissionKey: submissionKey ?? RunSubmissionIdentity.make()))
+        return try recordAcceptedRun(data, sessionID: sessionID)
+    }
+
+    /// Only the new Outbox path can opt into this operation. Build one
+    /// immutable request, using this backend's fixed origin and credential.
+    /// Probe both before and after the failed attempt. No credential, body,
+    /// header or identity is regenerated, and no replay survives process
+    /// death until a durable exact-request recovery contract is implemented.
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        let request = try requests.startRun(sessionID: sessionID,
+            text: inputText(text: text, attachments: attachments),
+            model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
+        let before = try? await runRecoveryCapabilities()
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let started = ProcessInfo.processInfo.systemUptime
+        let data: Data
+        do {
+            data = try await perform(request)
+        } catch {
+            let originalFailure = error
+            guard isCurrent(), !Task.isCancelled,
+                  Self.isReplayableTransportFailure(error),
+                  let before, before.idempotencySupported,
+                  let oldRetention = before.durableStatusRetentionSeconds else { throw error }
+            let after = try? await runRecoveryCapabilities()
+            guard isCurrent(), !Task.isCancelled,
+                  let after, after.idempotencySupported,
+                  let newRetention = after.durableStatusRetentionSeconds else { throw originalFailure }
+            // Conservatively reserve an entire network resource timeout plus
+            // a margin. Monotonic time prevents a wall-clock jump from
+            // making an expired reservation appear retryable.
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            guard elapsed >= 0, elapsed + 60 < Double(min(oldRetention, newRetention)) else {
+                throw originalFailure
+            }
+            // Exactly one recovery attempt, no recursion and no unkeyed fallback.
+            data = try await perform(request)
+        }
+        return try recordAcceptedRun(data, sessionID: sessionID)
+    }
+
+    private static func isReplayableTransportFailure(_ error: Error) -> Bool {
+        if let url = error as? URLError {
+            switch url.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return true
+            default: return false
+            }
+        }
+        if case APIError.http(let code, _) = error { return [500, 502, 503, 504].contains(code) }
+        return false
+    }
+
+    private func recordAcceptedRun(_ data: Data, sessionID: String) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let runID = root["run_id"] as? String, !runID.isEmpty,
               root["session_id"].map({ ($0 as? String) == sessionID }) ?? true else {

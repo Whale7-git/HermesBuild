@@ -25,6 +25,8 @@ actor ConcurrencyProbe {
     var unknownResolutionSupported = false
     var advertisedIdempotency: [String: Any]?
     var capabilityCode = 200
+    var postFailures: [Int] = []
+    var loseCapabilityAfterPost = false
     var unknownAdmission: String?
     var unknownGeneration: Int?
     var resolutionResponseCode = 200
@@ -64,7 +66,15 @@ actor ConcurrencyProbe {
                     "bytes": 4, "mime": "text/plain", "is_image": false]
             code = uploadCode
         } else if url.path == "/v1/runs", request.httpMethod == "POST" {
-            body = ["run_id": "run-fixture", "status": "queued"]
+            if !postFailures.isEmpty {
+                let failureCode = postFailures.removeFirst()
+                if loseCapabilityAfterPost { advertisedIdempotency = nil }
+                if failureCode == 0 { throw URLError(.networkConnectionLost) }
+                code = failureCode
+                body = ["error": ["message": "scripted refusal"]]
+            } else {
+                body = ["run_id": "run-fixture", "status": "queued"]
+            }
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
             if let statusOutput { body["output"] = statusOutput }
@@ -111,6 +121,47 @@ actor ConcurrencyProbe {
     @MainActor static func main() async throws {
         var checks = 0
         func check(_ value: Bool, _ why: String) { checks += 1; precondition(value, why) }
+        // Exercise actual GatewayBackend transport. A fixture returns the
+        // same accepted run for replay; verify body/header/URL byte identity.
+        for scenario in ["durable", "memory", "old", "conflict", "expired",
+                         "revoked", "twice", "retired"] {
+            let transport = FixtureTransport()
+            transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+            transport.postFailures = [0]
+            if scenario == "memory" {
+                transport.advertisedIdempotency?["durable"] = false
+            }
+            if scenario == "old" { transport.capabilityCode = 404 }
+            if scenario == "conflict" { transport.postFailures = [409] }
+            if scenario == "expired" { transport.advertisedIdempotency?["retention_seconds"] = 1 }
+            if scenario == "revoked" { transport.loseCapabilityAfterPost = true }
+            if scenario == "twice" { transport.postFailures = [0, 0] }
+            let defaults = UserDefaults(suiteName: "replay-" + UUID().uuidString)!
+            let service: any NativeChatService = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport,
+                runStore: GatewayRunStore(scope: "replay|fixture", defaults: defaults))
+            do {
+                let run = try await service.startAdmittedNativeTurn(sessionID: "s",
+                    text: "same request", attachments: [], reasoningEffort: "high",
+                    submissionKey: "fixture-admission", isCurrent: {
+                        scenario != "retired" || transport.requests.filter { $0.httpMethod == "POST" }.isEmpty
+                    })
+                check(scenario == "durable" && run == "run-fixture", "only a proven replay succeeds")
+            } catch {
+                check(scenario != "durable", "durable replay must recover a lost receipt")
+            }
+            let posts = transport.requests.filter { $0.httpMethod == "POST" }
+            check(posts.count == (["durable", "twice"].contains(scenario) ? 2 : 1),
+                  "bounded replay count: " + scenario)
+            if posts.count == 2 {
+                check(posts[0].url == posts[1].url && posts[0].httpBody == posts[1].httpBody &&
+                      posts[0].allHTTPHeaderFields == posts[1].allHTTPHeaderFields,
+                      "replay must reuse the exact original HTTP request")
+            }
+        }
+        print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
         // A caller that already parsed a page must get identical filtering
         // and identities without a second JSON deserialization.
         let page = try JSONSerialization.data(withJSONObject: [

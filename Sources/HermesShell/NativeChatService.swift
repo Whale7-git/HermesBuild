@@ -84,6 +84,11 @@ protocol NativeChatService:AnyObject {
                          reasoningEffort:String?) async throws -> String
     func startNativeTurn(sessionID:String,text:String,attachments:[ChatAttachmentPayload],
                          reasoningEffort:String?, submissionKey:String?) async throws -> String
+    /// A new durable Outbox admission may use an exact, bounded replay
+    /// only when the actual deployment proves durable idempotency.
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String
     func stopNativeTurn(streamID:String) async throws
     /// 运行中追加引导。nil 表示已受理；非 nil 是服务端的降级原因。
     /// 必须在协议里声明：否则调用按静态类型派发，只会命中 extension 的默认实现。
@@ -101,6 +106,13 @@ protocol NativeChatService:AnyObject {
 }
 
 extension NativeChatService {
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        return try await startNativeTurn(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
+    }
     func requiresAuthentication(after error: Error) -> Bool { false }
     var runRecoveryUnavailable: Bool { false }
     var supportsReasoningEffort: Bool { false }

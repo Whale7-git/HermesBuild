@@ -856,9 +856,19 @@ extension NativeChatModel {
         do {
             // 事实：POST 即将离开设备。key 为空表示这个后端不携带幂等身份
             // （`submissionKey` 为 nil），此类发送本来就没有可重放的身份。
-            let active = try await api.startNativeTurn(sessionID:sessionID, text:text,
-                attachments:attachments,
-                reasoningEffort:effort, submissionKey:submissionKey)
+            let active: String
+            if queuedRequest?.admittedAt != nil {
+                active = try await api.startAdmittedNativeTurn(sessionID: sessionID, text: text,
+                    attachments: attachments, reasoningEffort: effort, submissionKey: submissionKey,
+                    isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return !self.runtimeRetired && !self.suspended && self.revision == generation
+                            && self.pendingSend?.id == pendingID
+                    })
+            } else {
+                active = try await api.startNativeTurn(sessionID: sessionID, text: text,
+                    attachments: attachments, reasoningEffort: effort, submissionKey: submissionKey)
+            }
             // 事实：服务端已受理并给出权威 run id。200 与 202 replay 在这里
             // 汇合，`Idempotency-Replayed` 不改变「已受理」这个事实。
             // A non-cooperative HTTP completion can arrive after a different
