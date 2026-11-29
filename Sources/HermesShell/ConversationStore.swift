@@ -30,7 +30,67 @@ struct ConversationStore {
         return invalid ? .failed(loaded.result.failure ?? .corruptFile) : .ok
     }
 
-    mutating func persistArchive(_ record: RunReplyArchive,
+    mutating func persistTerminalReply(for receipt: ActiveTurnRecovery, scope: String,
+                                       sessionID: String, output: String?,
+                                       userConfirmedEnded: Bool,
+                                       to store: ChatDraftStore) -> LocalStoreWriteResult {
+        if let existing = archives.first(where: { $0.runID == receipt.runID }) {
+            let exact = existing.receipt == receipt && existing.valid(scope: scope,
+                sessionID: sessionID, runID: receipt.runID)
+            return exact ? .ok : .failed(.corruptFile)
+        }
+        var projections: [ChatTranscript] = []
+        // Checkpoints precede terminal proof. Accept only the same immutable
+        // submission, allowing its terminal fields to have changed.
+        let saved = store.loadCheckpoint()
+        guard saved.result.succeeded else { return saved.result }
+        if let bytes = saved.value {
+            guard let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
+                  checkpoint.version == 1, checkpoint.scope == scope,
+                  checkpoint.sessionID == sessionID else { return .failed(.corruptFile) }
+            var preTerminal = receipt
+            preTerminal.terminalStatus = checkpoint.receipt.terminalStatus
+            preTerminal.terminalAllowsEmptyReply = checkpoint.receipt.terminalAllowsEmptyReply
+            if checkpoint.receipt == preTerminal { projections.append(checkpoint.projection) }
+        }
+        projections.append(accumulator)
+        let record = RunReplyArchive.capture(scope: scope, sessionID: sessionID,
+            receipt: receipt, outcome: receipt.terminalStatus, projections: projections,
+            output: output, userConfirmedEnded: userConfirmedEnded)
+        return persistArchive(record, to: store)
+    }
+
+    mutating func persistObservedTerminalReply(runID: String, outcome: RunTerminalStatus,
+                                               scope: String, sessionID: String,
+                                               output: String?,
+                                               to store: ChatDraftStore) -> LocalStoreWriteResult {
+        if let existing = archives.first(where: { $0.runID == runID }) {
+            let exact = existing.receipt == nil && existing.outcome == outcome &&
+                existing.valid(scope: scope, sessionID: sessionID, runID: runID)
+            return exact ? .ok : .failed(.corruptFile)
+        }
+        let record = RunReplyArchive.captureObserved(scope: scope, sessionID: sessionID,
+            runID: runID, outcome: outcome, projection: accumulator, output: output)
+        return persistArchive(record, to: store)
+    }
+
+    func archivesAreReadable(from store: ChatDraftStore, scope: String, sessionID: String) -> Bool {
+        let verified = store.loadRunArchives()
+        return verified.result.succeeded && verified.value.allSatisfy { saved in
+            (try? JSONDecoder().decode(RunReplyArchive.self, from: saved.payload))?
+                .valid(scope: scope, sessionID: sessionID, runID: saved.runID) == true
+        }
+    }
+
+    mutating func detachArchivedProjection(runID: String) {
+        guard let archived = archives.first(where: { $0.runID == runID }) else { return }
+        let messageIDs = Set(archived.messages.map(\.id))
+        let toolIDs = Set(archived.tools.map(\.id))
+        accumulator.messages.removeAll { $0.sourceIndex == nil && messageIDs.contains($0.id) }
+        accumulator.tools.removeAll { toolIDs.contains($0.id) }
+    }
+
+    private mutating func persistArchive(_ record: RunReplyArchive,
                                  to store: ChatDraftStore) -> LocalStoreWriteResult {
         guard let payload = try? JSONEncoder().encode(record) else { return .failed(.encoding) }
         let result = store.saveRunArchive(StoredRunArchive(runID: record.runID, payload: payload))

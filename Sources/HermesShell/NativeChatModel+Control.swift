@@ -455,9 +455,8 @@ extension NativeChatModel {
                 scheduleAutomaticReconciliation()
             case .terminal(let outcome):
                 stopStatusProbeFailures = 0
-                // STOP 的探测拿到了权威终态。这是 Run 的事实，先于「这份终态
-                // 能否写进本地 receipt」成立；`output` 为 nil，因为这次 GET 只回
-                // 状态，正文在随后的历史 GET 里。
+                // Record verified STOP evidence before retiring the exact receipt.
+                // The Gateway archive keeps any status output and streamed reply.
                 guard rememberTerminalStatus(runID: active, outcome: outcome) else {
                     // 终态已经由 probe 证明（Run 事实），失败的只是「把这份终态
                     // 写进本地 receipt」：编码/写盘失败，或与已存终态冲突。
@@ -466,18 +465,16 @@ extension NativeChatModel {
                     pauseQueueForRecovery()
                     return
                 }
-                // The observed-only durable archive requires exact terminal evidence.
-                // Leave the compatibility proof path unchanged if no archive owner exists.
-                if api.carriesRunSubmissionIdentity, draftStore != nil, activeTurnRecovery == nil {
+                if usesProtectedRunArchive {
                     observedRun.observe(.settled(runID: active, outcome: outcome))
-                }
-                if finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
+                    if !finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
+                        notice = "回复已结束，暂时无法保存最后的消息。"
+                    }
                     return
                 }
+                #if !canImport(SwiftUI)
                 let finalHistory = try await readDeliveryEvidenceHead()
                 guard accepts(context), stopping, !Task.isCancelled else { return }
-                if finalizeArchivedRun(runID: active, outcome: outcome,
-                    history: finalHistory, verifiedStop: true) { return }
                 guard finalHistory.sessionID == sessionID, !finalHistory.readOnly else {
                     // 终态已落盘，缺的只是「最后一屏正文」。这是历史新鲜度（D），
                     // 刻意不进发送判定。
@@ -533,9 +530,10 @@ extension NativeChatModel {
                     buffer.appendStopNotice()
                 }
                 streamActivity = .detached
-                if try !finalizeVerifiedRun(finalHistory, runID: active, outcome: outcome) {
+                if try !settleFixtureRunFromHistory(finalHistory, runID: active, outcome: outcome) {
                     scheduleAutomaticReconciliation()
                 }
+                #endif
             }
         } catch {
             guard accepts(context), stopping else { return }

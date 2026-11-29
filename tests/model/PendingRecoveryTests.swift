@@ -1012,6 +1012,61 @@ extension ModelTests {
             model.disconnect()
         }
 
+        // A verified STOP with a failed archive write must retain both the
+        // exact terminal receipt and the reply until protected storage works.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "stop-archive-fault", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "stop-archive-fault", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            model.setQueueAutomaticDispatchPaused(true)
+            let receipt = ActiveTurnRecovery(runID: "stopped", historyEnd: 1,
+                knownIDs: ["old"], text: "original", attachmentPaths: [])
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.activeTurnRecovery = receipt
+            model.streamID = receipt.runID
+            model.streamActivity = .stopping
+            model.stopAcknowledged = true
+            model.observedRun = .active(runID: receipt.runID)
+            model.buffer.messages.append(ChatMessage(id: "streaming:stopped", role: "assistant",
+                content: "partial reply"))
+            service.probeResults = [.terminal(.interrupted)]
+            service.failHistory = true
+            let historyCalls = service.historyCalls
+            let archivePath = files.runArchiveURL(runID: receipt.runID)
+            try Data("invalid archive fixture".utf8).write(to: archivePath)
+
+            await model.verifyPendingStop()
+            let persisted = try JSONDecoder().decode(ActiveTurnRecovery.self,
+                from: store.loadActiveRun().value!)
+            precondition(model.stopping && persisted.terminalStatus == .interrupted &&
+                model.activeTurnRecovery == persisted &&
+                model.observedRun == .settled(runID: receipt.runID, outcome: .interrupted))
+            precondition(model.localRecordIssues[.runArchive] != nil &&
+                model.canAcceptMessage && service.historyCalls == historyCalls && service.startCalls == 0)
+            model.draft = "queued while completing STOP"
+            let admitted = await model.acceptMessage()
+            precondition(admitted && model.queuedTurns.last?.text == "queued while completing STOP")
+
+            try FileManager.default.removeItem(at: archivePath)
+            await model.verifyPendingStop()
+            precondition(!model.stopping && model.activeTurnRecovery == nil &&
+                store.loadActiveRun().value == nil && model.localRecordIssues[.runArchive] == nil)
+            precondition(model.archivedRunReplies.first?.messages.contains { $0.content == "partial reply" } == true)
+            precondition(service.historyCalls == historyCalls && service.probeCalls == 1 &&
+                service.startCalls == 0 && model.queueUserPaused && model.queueRecoveryPaused)
+            model.disconnect()
+        }
+        print("PRODUCTION_STOP_PASS exact terminal stays durable across archive failure without a history read")
+
         // Explicit legacy missing-status recovery must preserve a streamed
         // answer that the server has not returned in history. No synthetic
         // completed status and no replay of the original POST.
@@ -1125,6 +1180,47 @@ extension ModelTests {
             precondition(restored.archivedRunReplies.first?.messages.first?.role == "assistant")
             restored.disconnect()
         }
+
+        // A later run cannot overwrite an observed terminal reply while
+        // its archive write is still failing.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "observed-archive-fault", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "observed-archive-fault", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            let historyCalls = service.historyCalls
+            model.streamID = "old-remote"
+            model.observedRun = .settled(runID: "old-remote", outcome: .failed)
+            model.buffer.messages.append(ChatMessage(id: "streaming:old-remote", role: "assistant",
+                content: "partial remote reply"))
+            let archivePath = files.runArchiveURL(runID: "old-remote")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("invalid archive fixture".utf8).write(to: archivePath)
+            service.active = "new-remote"
+            service.failHistory = true
+
+            await model.load()
+            precondition(model.observedRun == .settled(runID: "old-remote", outcome: .failed) &&
+                model.streamID == "old-remote" && service.historyCalls == historyCalls)
+            precondition(model.archivedRunReplies.isEmpty && model.localRecordIssues[.runArchive] != nil &&
+                model.buffer.messages.last?.content == "partial remote reply" && model.canAcceptMessage)
+
+            try FileManager.default.removeItem(at: archivePath)
+            await model.load()
+            precondition(model.archivedRunReplies.first?.messages.first?.content == "partial remote reply" &&
+                model.localRecordIssues[.runArchive] == nil)
+            precondition(model.observedRun == .active(runID: "new-remote") &&
+                !model.canSend && model.canAcceptMessage && service.startCalls == 0)
+            model.disconnect()
+        }
+        print("PRODUCTION_ARCHIVE_PASS prior observed terminal output survives a later Run and storage failure")
 
         // Boundary-free archives from consecutive Runs are associated only
         // by a unique exact tool-call identity, never by repeated prompt text.
