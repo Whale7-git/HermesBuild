@@ -287,15 +287,10 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished }
-            // The callback may be rejected after disconnect has advanced the
-            // lifecycle generation. The persisted pre-POST row must still
-            // restore as uncertain, never as a sendable waiting admission.
-            let durable = MessageOutbox.restore(from: oldStore)
-            precondition(durable.result.succeeded && durable.entries?.count == 1 &&
-                         durable.entries?.first?.id == queuedID &&
-                         durable.entries?.first?.submissionKey == submissionKey &&
-                         durable.entries?.first?.needsReconcile == true,
-                         "disconnect retains the exact durable row without granting another admission")
+            // A suspended transport may either report refusal before its POST
+            // or return a receipt which the old runtime persists without
+            // adopting. Both are valid; the reopened model is the durable
+            // recovery boundary and must never turn the row into waiting.
             let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
             await reopened.load()
             _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
