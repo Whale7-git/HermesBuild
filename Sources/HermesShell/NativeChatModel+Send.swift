@@ -1158,7 +1158,7 @@ extension NativeChatModel {
         }
         let startedAt: Double
         let pendingID: String
-        if let queuedTurnID {
+        if queuedTurnID != nil {
             guard let queuedRequest,
                   case .admitted = queuedRequest.admission,
                   queuedRequest.submittedAt != nil else {
@@ -1207,7 +1207,7 @@ extension NativeChatModel {
         // （terminal/seenEventIDs 必须归零，否则新流的帧会被 terminal 吞掉）。
         let submissionKey: String?
         if api.carriesRunSubmissionIdentity {
-            if let queuedTurnID {
+            if queuedTurnID != nil {
                 guard let key = queuedRequest?.submissionKey,
                       RunSubmissionIdentity.valid(key) else {
                     submitting = false
