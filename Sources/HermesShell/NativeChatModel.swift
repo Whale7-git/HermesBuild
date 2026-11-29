@@ -466,10 +466,10 @@ final class NativeChatModel: ObservableObject {
     /// observation. Older content pages never cause Run-status requests.
     func readDeliveryEvidenceHead() async throws -> ChatSnapshot {
         if api.separatesRunAndHistory {
-            let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+            let run = try await recoveryRunEvidence()
             try Task.checkCancellation()
             guard !runtimeRetired, !suspended else { throw CancellationError() }
-            let run = try await recoveryRunEvidence()
+            let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
             return try ChatSnapshot(page: page, run: run)
         }
         return try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {

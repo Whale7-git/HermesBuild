@@ -1456,6 +1456,8 @@ extension ModelTests {
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
             let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
             service.probeResults = [.terminal(.failed)]
             service.failHistoryAfterProbe = true
             let first = NativeChatModel(sessionID: "test", api: service, draftStore: store)
@@ -1466,12 +1468,11 @@ extension ModelTests {
             // （任务书 4.4）。同一段里 783 行对同一份 receipt 的断言是 `canSend`
             // ——更不确定的 probe 反而放行，说明 772 钉的是错的那条。
             //
-            // The exact terminal retires execution uncertainty, but the
-            // forced content failure cannot also serve as a successful
-            // writable snapshot. The following scenario proves the separate
-            // content-failure behavior with authoritative run evidence.
-            precondition(!first.uncertain && !first.canSend && service.startCalls == 0,
-                         "a confirmed terminal stays settled but does not invent writable history")
+            // The protected archive preserves the exact terminal reply before
+            // the receipt retires. The forced content failure is display debt,
+            // not permission to relock a writable session.
+            precondition(!first.uncertain && first.canSend && service.startCalls == 0,
+                         "a confirmed terminal stays sendable when the final GET fails")
             first.disconnect()
             let durable = try JSONDecoder().decode(ActiveTurnRecovery.self,
                 from: store.loadActiveRun().value!)
