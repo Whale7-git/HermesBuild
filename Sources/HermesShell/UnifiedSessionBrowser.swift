@@ -264,8 +264,8 @@ struct UnifiedSessionBrowser: View {
             HermesEmptyState(
                 symbol: "checklist",
                 title: center.failures.isEmpty ? "跨实例暂无可确认的任务" : "跨实例任务状态尚未全部确认",
-                message: "可下拉刷新各实例。Gateway 未提供 is_streaming 时，"
-                    + "未打开过的后台任务可能无法从会话列表识别；不会猜测运行状态。")
+                message: "可下拉刷新各实例。未在此设备打开过的回复可能无法显示在列表中，"
+                    + "App 不会猜测它是否仍在进行。")
                 .padding(.top, 44)
         }
         ForEach(UnifiedTaskEntry.Group.allCases, id: \.rawValue) { group in

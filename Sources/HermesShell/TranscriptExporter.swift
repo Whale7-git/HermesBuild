@@ -45,7 +45,7 @@ enum TranscriptExporter {
             "# \(heading)\n> 导出于 \(stamp(Date()))"
         ]
         if context.completeHistory, context.partialReason == nil, !context.cached, !context.generating {
-            blocks.append("> 导出范围：已分页获取至会话起点，共 \(messages.count) 条消息。")
+            blocks.append("> 导出范围：已加载至会话起点，共 \(messages.count) 条消息。")
             blocks.append("> 此文件按导出期间读取的服务端历史生成，不含未确认的本地消息或此后新增内容；附件仅为引用信息。")
         } else if context.partialReason != nil {
             blocks.append("> 导出范围：本次已获取 \(messages.count) 条消息，属于部分历史。")

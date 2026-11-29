@@ -16,7 +16,17 @@ enum AttachmentError: LocalizedError, Equatable {
         case .uploadFailed: return "附件上传失败，原始草稿已保留；检查网络后重试发送"
         case .unsafeURL: return "已阻止非当前实例的附件请求"
         case .unsupportedPreview: return "此文件类型不支持安全图片预览"
-        case .http(let code): return code == 401 ? "登录已失效，请重新登录" : "附件请求失败（HTTP \(code)）"
+        case .http(let code):
+            switch code {
+            case 401: return "登录已失效，请重新登录"
+            case 403: return "当前账号无权访问此附件"
+            case 404: return "服务器找不到附件文件"
+            case 408: return "附件请求超时，请稍后重试"
+            case 413: return "附件过大，无法上传"
+            case 429: return "请求过于频繁，请稍后重试"
+            case 500...599: return "服务暂时不可用，请稍后重试"
+            default: return "附件请求失败，请稍后重试"
+            }
         }
     }
 }
@@ -29,7 +39,13 @@ enum AttachmentImageFailurePresentation {
             switch failure {
             case .http(401), .http(403): return "无权读取此附件，请检查当前实例登录状态"
             case .http(404): return "服务器找不到附件文件"
-            case .http(let status): return "附件请求失败（HTTP \(status)）"
+            case .http(let status):
+                switch status {
+                case 408: return "附件请求超时，请稍后重试"
+                case 429: return "请求过于频繁，请稍后重试"
+                case 500...599: return "服务暂时不可用，请稍后重试"
+                default: return "附件请求失败，请稍后重试"
+                }
             case .unsafeURL: return "附件来源或路径未通过安全校验"
             case .unsupportedPreview: return "服务器未返回受支持的图片格式"
             case .tooLarge: return "图片超过预览大小限制"

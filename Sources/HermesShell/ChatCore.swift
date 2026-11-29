@@ -694,10 +694,10 @@ enum RunTerminalStatus: String, Codable, Equatable, Sendable {
 
     var notice: String {
         switch self {
-        case .completed: return "后台任务已完成，服务端历史已重新同步。"
-        case .failed: return "后台任务执行失败，已同步现有历史；请查看任务错误。"
-        case .cancelled: return "后台任务已取消，已同步现有历史。"
-        case .interrupted: return "后台任务已中断，已同步现有历史。"
+        case .completed: return "回复已完成，内容已同步。"
+        case .failed: return "回复生成失败，已同步现有内容；请查看错误。"
+        case .cancelled: return "回复已取消，内容已同步。"
+        case .interrupted: return "回复中断，内容已同步。"
         }
     }
 }

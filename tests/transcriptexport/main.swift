@@ -328,15 +328,15 @@ test(17, "流式回答和进行中工具状态") {
 test(18, "完整分页与部分历史分别标注") {
     let complete = TranscriptExporter.document(title: "t", messages: [userMessage], tools: [], usage: nil,
         context: .init(completeHistory: true))
-    check(complete.markdown.contains("已分页获取至会话起点，共 1 条消息"), "只有成功到起点才说明完整范围")
+    check(complete.markdown.contains("已加载至会话起点，共 1 条消息"), "只有成功到起点才说明完整范围")
     check(!complete.markdown.contains("不保证包含完整会话"), "完整结果不混用已加载提示")
     let partial = TranscriptExporter.document(title: "t", messages: [userMessage], tools: [], usage: nil,
         context: .init(partialReason: "达到分页上限"))
     check(partial.markdown.contains("属于部分历史") && partial.markdown.contains("达到分页上限"), "保留部分原因")
-    check(!partial.markdown.contains("已分页获取至会话起点"), "不把上限当成完整")
+    check(!partial.markdown.contains("已加载至会话起点"), "不把上限当成完整")
     let invalidComplete = TranscriptExporter.document(title: "t", messages: [userMessage], tools: [], usage: nil,
         context: .init(cached: true, generating: true, completeHistory: true))
-    check(!invalidComplete.markdown.contains("已分页获取至会话起点"), "缓存或生成中不能声称完整")
+    check(!invalidComplete.markdown.contains("已加载至会话起点"), "缓存或生成中不能声称完整")
 }
 
 if failures == 0 {

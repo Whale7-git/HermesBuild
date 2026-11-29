@@ -87,7 +87,7 @@ enum GatewaySessionReader {
                 // 稍后重试是合理的恢复动作。
                 throw APIError.http(
                     429,
-                    "会话列表分页超过 \(GatewaySessionPaging.maxRequests) 次请求仍未收敛，请稍后重试")
+                    "会话列表加载超时，请稍后重试")
             }
             requestsSpent += 1
 
@@ -127,14 +127,14 @@ enum GatewaySessionReader {
                 guard decoded.rawCount > 0 else {
                     // 原始条数为 0 而 has_more 为真，是服务端自相矛盾的数据。
                     // 这里仍按「没有前进」处理：静默返回半份列表比报错更难排查。
-                    throw GatewayDecodeError.malformed("会话分页没有前进，请刷新重试")
+                    throw GatewayDecodeError.malformed("会话列表加载未完成，请刷新重试")
                 }
                 filteredPages += 1
                 guard filteredPages < GatewaySessionPaging.maxFullyFilteredPages else {
                     // The server explicitly says more pages exist. Returning
                     // success here silently loses every later visible session.
                     throw GatewayDecodeError.malformed(
-                        "连续 \(GatewaySessionPaging.maxFullyFilteredPages) 页都是隐藏会话，列表未读取完整；请稍后重试")
+                        "会话列表未读取完整，请稍后重试")
                 }
                 continue
             }
@@ -143,7 +143,7 @@ enum GatewaySessionReader {
             // 解码出了行，但一条新的都没有：服务端在原地返回同一页。
             // 继续翻只会无限重复，必须报错，否则会静默少返回会话。
             guard !new.isEmpty else {
-                throw GatewayDecodeError.malformed("会话分页没有前进，请刷新重试")
+                throw GatewayDecodeError.malformed("会话列表加载未完成，请刷新重试")
             }
         }
     }

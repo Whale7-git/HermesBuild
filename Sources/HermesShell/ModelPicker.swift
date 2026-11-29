@@ -107,7 +107,7 @@ struct ModelPickerView: View {
                             } header: {
                                 Text("推理强度")
                             } footer: {
-                                Text("仅用于之后发出的 Gateway Run，不修改服务端会话或全局配置。每个模型/Provider 支持的档位不同，服务端可能拒绝；不会自动重发。")
+                                Text("仅用于之后发出的回复，不修改服务端会话或全局配置。每个模型或 Provider 支持的档位不同，服务端可能拒绝；不会自动重发。")
                             }
                         }
                         if grouped.isEmpty {

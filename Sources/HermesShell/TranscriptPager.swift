@@ -47,7 +47,7 @@ enum TranscriptPager {
         onProgress(.init())
         while true {
             try Task.checkCancellation()
-            guard pages < max(0, limits.pages) else { reason = "达到历史分页上限"; break }
+            guard pages < max(0, limits.pages) else { reason = "已达到历史加载上限"; break }
             let snapshot: ChatSnapshot
             do { snapshot = try await history(cursor) }
             catch {
@@ -62,7 +62,7 @@ enum TranscriptPager {
             guard snapshot.activeStreamID == nil else { reason = "会话正在生成，历史尚未稳定"; break }
             if let cursor {
                 guard snapshot.olderOffset < cursor, snapshot.rawMessageEndIndex == cursor else {
-                    reason = "历史分页边界发生变化，未能确认连续性"; break
+                    reason = "历史范围发生变化，未能确认完整性"; break
                 }
             }
 

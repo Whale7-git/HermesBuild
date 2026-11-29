@@ -97,7 +97,7 @@ enum GatewayEventMap {
             // In particular, it can still be waiting for an approval. Never
             // translate it to a terminal apperror or advance the SSE cursor.
             return emit("replay_truncated",
-                        ["message": "回复续传窗口已过期，需要只读核对后台状态"], id: nil)
+                        ["message": "较早的回复内容暂未载入，请刷新会话查看完整内容。"], id: nil)
 
         case "approval.request":
             // 用户要看着这条描述做决定，描述按 description → command → tool 依次兜底。

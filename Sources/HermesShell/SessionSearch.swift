@@ -39,7 +39,7 @@ enum SessionDiscoveryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidResponse: return "服务器会话响应不完整，请刷新重试。"
-        case .invalidRequest: return "搜索词或分页参数无效，请刷新重试。"
+        case .invalidRequest: return "搜索条件无效，请刷新后重试。"
         case .unsupported: return "当前后端不支持搜索与归档。"
         }
     }
