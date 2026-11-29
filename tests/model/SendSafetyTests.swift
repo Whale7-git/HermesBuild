@@ -252,7 +252,8 @@ import Foundation
         _ = registry.claim(key, presentation: UUID()) { model }
         await model.load()
         model.draft = "first"
-        precondition(await model.acceptMessage())
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
         try await ModelTests.eventually { service.pendingCanonicalStart != nil }
         service.holdCanonicalStart = false
         service.pendingCanonicalStart?.resume()
@@ -260,7 +261,8 @@ import Foundation
         try await ModelTests.eventually { model.streamID == "run-1" && model.running }
 
         model.draft = "queued during active run"
-        precondition(await model.acceptMessage())
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted)
         try await ModelTests.eventually { service.pendingCanonicalFIFO != nil }
         precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
                      model.queuedTurns.first?.delivery == .submitting,
@@ -291,8 +293,10 @@ import Foundation
                          "a disconnected callback cannot adopt a queued Run or overwrite the active Run")
             await model.resumeForeground()
         default:
-            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+            let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
                 sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
+            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", fileStore: nextFiles)
             registry.retire(key)
             successor = registry.claim(key, presentation: UUID()) {
                 NativeChatModel(sessionID: "s", api: SendSafetyService(), draftStore: nextStore)
@@ -321,8 +325,10 @@ import Foundation
                      "the original queue row and frozen request identity remain recoverable")
 
         if successor == nil {
-            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+            let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
                 sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
+            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", fileStore: nextFiles)
             registry.retire(key)
             successor = registry.claim(key, presentation: UUID()) {
                 NativeChatModel(sessionID: "s", api: SendSafetyService(), draftStore: nextStore)
