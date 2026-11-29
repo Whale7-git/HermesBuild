@@ -517,18 +517,26 @@ extension ModelTests {
         precondition(longSent && postsBeforeHook == 0,
             "the queue reservation and exact PendingSend are durable before the only POST")
         precondition(reservedLongTurn.id == admittedLongTurn.id &&
-            reservedLongTurn.delivery == .submitting &&
-            reservedLongTurn.historyEnd == 777 &&
+            reservedLongTurn.delivery == .submitting,
+            "the durable queue row preserves admission and in-flight delivery state")
+        precondition(reservedLongTurn.historyEnd == 777 &&
             reservedLongTurn.knownIDs.count == ChatQueuedTurn.maximumKnownIDs &&
-            reservedLongTurn.knownIDs == expectedKnownIDs &&
-            reservedLongTurn.submittedAt == reservedLongPending.createdAt &&
-            reservedLongTurn.submissionKey == expectedLongKey &&
+            reservedLongTurn.knownIDs == expectedKnownIDs,
+            "the durable queue row preserves the exact bounded history boundary")
+        precondition(reservedLongTurn.submittedAt.map {
+            abs($0 - reservedLongPending.createdAt) <= 0.000_001
+        } == true,
+            "the queue and PendingSend share one submission timestamp within JSON epoch precision " +
+                "queue=\(String(describing: reservedLongTurn.submittedAt)) " +
+                "pending=\(reservedLongPending.createdAt)")
+        precondition(reservedLongTurn.submissionKey == expectedLongKey &&
             reservedLongTurn.text == "long queued request" &&
-            reservedLongTurn.composerText == "long queued request" &&
-            reservedLongTurn.attachments == [longAttachment] &&
+            reservedLongTurn.composerText == "long queued request",
+            "the durable queue row preserves the exact key, text and composer copy")
+        precondition(reservedLongTurn.attachments == [longAttachment] &&
             reservedLongTurn.origin == .userInput &&
             reservedLongTurn.admittedReasoningEffort == "high",
-            "the durable queue row owns every exact request and recovery field")
+            "the durable queue row preserves the exact attachment and admitted options")
         precondition(reservedLongPending.id == admittedLongTurn.localMessageID &&
             reservedLongPending.queuedTurnID == admittedLongTurn.id &&
             reservedLongPending.historyEnd == reservedLongTurn.historyEnd &&
