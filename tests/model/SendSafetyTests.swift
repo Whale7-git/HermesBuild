@@ -1932,7 +1932,7 @@ import Foundation
 
     // Cold recovery rebuilds approval and clarification cards only from a
     // complete, exact-Run Gateway snapshot. Missing capability preserves known
-    // cards; an explicit empty set removes them; malformed state keeps sending locked.
+    // cards; an explicit empty set removes them; malformed state pauses delivery.
     do {
         let service = SendSafetyService()
         service.active = "run-1"
@@ -2002,13 +2002,25 @@ import Foundation
         precondition(model.pendingApprovals.count == 1
                      && model.pendingClarifies.count == 2
                      && model.uncertain && model.queueRecoveryPaused,
-                     "partial projection preserves existing prompts and locks sending")
+                     "partial projection preserves existing prompts and pauses delivery")
 
         try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
             frames: [], hasIncompleteControl: true)))
-        precondition(model.uncertain && model.queueRecoveryPaused
-                     && model.notice?.contains("暂时未能完整加载") == true,
-                     "incomplete control data fails closed and preserves the send lock")
+        precondition(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 2
+                     && model.uncertain && model.queueRecoveryPaused,
+                     "incomplete control data preserves known prompts and pauses delivery")
+        precondition(model.notice?.contains("暂时无法完整加载") == true,
+                     "the incomplete control notice explains why delivery is paused")
+        precondition(model.canAcceptMessage, "incomplete controls still allow local admission")
+        let previousPosts = service.startCalls
+        model.draft = "Saved while controls are incomplete"
+        let admitted = await model.acceptMessage()
+        precondition(admitted && model.draft.isEmpty
+                     && model.queuedTurns.last?.text == "Saved while controls are incomplete",
+                     "local admission keeps the message in the outbox")
+        let dispatched = await model.flushQueuedIfNeeded()
+        precondition(!dispatched && service.startCalls == previousPosts,
+                     "incomplete controls prevent a new POST")
         model.disconnect()
     }
 

@@ -48,9 +48,94 @@ extension ModelTests {
         model.disconnect()
         print("OUTBOX_DELIVERY_POLICY_PASS \(checks) checks")
     }
+
+    @MainActor static func outboxAttachmentReceiptTests() async throws {
+        let sessionID = "outbox-receipts"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failReceiptWrite = root.appendingPathComponent("reject-file-receipt")
+        let files = LocalDataFileStore(instanceID: "receipts", accountScope: "account",
+            sessionID: sessionID, rootDirectory: root, destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("outbox-attachment-"),
+                   FileManager.default.fileExists(atPath: failReceiptWrite.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let store = ChatDraftStore(instanceID: "receipts", accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        let service = DeliveryPolicyService()
+        let model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
+        model.readOnly = true
+        var filesToSend = AttachmentBatch(sessionID: sessionID)
+        let body = Data("original attachment bytes".utf8)
+        _ = try filesToSend.append(name: "a.txt", mime: "text/plain", data: body)
+        let batch = filesToSend.persistedValue
+        let encodedDraft = try JSONEncoder().encode(batch)
+        precondition(store.saveAttachmentDraft(encodedDraft).succeeded)
+        let accepted = await model.acceptMessage(localAttachments: batch)
+        precondition(accepted && model.queuedTurns.count == 1 && service.uploaded.isEmpty)
+        let row = model.queuedTurns[0]
+        let originalStage = store.loadOutboxAttachment(turnID: row.id).value
+
+        model.readOnly = false
+        service.holdUpload = true
+        let oldAttempt = Task { await model.flushQueuedIfNeeded(expectedTurnID: row.id) }
+        await withCheckedContinuation { service.uploadStarted = $0 }
+        model.disconnect()
+        model.suspended = false
+        service.holdUpload = false
+        service.heldUpload?.resume()
+        service.heldUpload = nil
+        let cancelled = await oldAttempt.value
+        precondition(!cancelled && service.posts.isEmpty && service.uploaded == [body] &&
+            model.queuedTurns.first == row && store.loadOutboxAttachment(turnID: row.id).value == originalStage,
+            "a noncooperative upload completing after disconnect must leave the exact queue and stage unchanged")
+        service.uploaded.removeAll()
+
+        try Data().write(to: failReceiptWrite)
+        let first = await model.flushQueuedIfNeeded(expectedTurnID: row.id)
+        precondition(!first && service.posts.isEmpty && service.uploaded == [body] &&
+            model.queuedTurns.first == row && store.loadOutboxAttachment(turnID: row.id).value == originalStage,
+            "failed receipt persistence must retain the original staged bytes and prevent the chat POST")
+
+        try FileManager.default.removeItem(at: failReceiptWrite)
+        let retry = await model.flushQueuedIfNeeded(expectedTurnID: row.id)
+        let expected = ChatAttachmentPayload(name: "a.txt", path: "/files/a.txt",
+            mime: "text/plain", size: body.count, isImage: false)
+        precondition(retry && service.posts == [[expected]] && service.uploaded == [body] &&
+            store.loadOutboxAttachment(turnID: row.id).value == nil,
+            "retry must persist the exact successful file receipt, then submit it once without uploading again")
+        model.disconnect()
+        print("OUTBOX_ATTACHMENT_RECEIPT_PASS write failure preserves scoped bytes and rolls forward without re-upload")
+    }
 }
 
 @MainActor final class DeliveryPolicyService: NativeChatService {
+    var uploaded: [Data] = []
+    var posts: [[ChatAttachmentPayload]] = []
+    var holdUpload = false
+    var uploadStarted: CheckedContinuation<Void, Never>?
+    var heldUpload: CheckedContinuation<Void, Never>?
+
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String,
+                                bytes: Data) async throws -> ChatAttachmentPayload {
+        uploaded.append(bytes)
+        if holdUpload {
+            await withCheckedContinuation { continuation in
+                heldUpload = continuation
+                uploadStarted?.resume()
+                uploadStarted = nil
+            }
+        }
+        return ChatAttachmentPayload(name: name, path: "/files/" + name,
+            mime: mime, size: bytes.count, isImage: false)
+    }
+
+    func startNativeTurn(sessionID: String, text: String,
+                         attachments: [ChatAttachmentPayload]) async throws -> String {
+        posts.append(attachments)
+        return "outbox-receipt-run"
+    }
+
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot { throw URLError(.unsupportedURL) }
     func startNativeTurn(sessionID: String, text: String) async throws -> String { throw URLError(.unsupportedURL) }
     func stopNativeTurn(streamID: String) async throws { throw URLError(.unsupportedURL) }
