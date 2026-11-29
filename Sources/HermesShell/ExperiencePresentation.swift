@@ -45,7 +45,7 @@ struct ChatTaskSummary: Equatable {
             kind = .attention; title = "本地数据需要检查"; detail = "查看恢复与保存状态"
         } else if uncertain > 0 {
             kind = .attention; title = "发送结果未确认"
-            detail = "\(uncertain) 条消息结果未确认"
+            detail = "\(uncertain) 条结果未确认 · 不会自动重发"
         } else if needsVerification {
             kind = .attention; title = "回复状态未确认"; detail = "查看详情"
         } else if hasError {
