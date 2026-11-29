@@ -10,6 +10,12 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
         value += 1
         return value
     }
+
+    func count() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
 
 @MainActor final class PendingRecoveryService: NativeChatService {
@@ -372,8 +378,7 @@ extension ModelTests {
                     // the accepted receipt is durable. Only that fourth write
                     // fails. Do not reject `.submitting`: its recovery retry
                     // must still be able to commit the same durable boundary.
-                    if url.lastPathComponent.hasPrefix("queue-"),
-                       ChatSendQueueCodec.decode(data) != nil, writes.next() >= 4 {
+                    if url.lastPathComponent.hasPrefix("queue-"), writes.next() >= 4 {
                         return false
                     }
                     return (try? Data(contentsOf: url)) == data
@@ -394,10 +399,17 @@ extension ModelTests {
                     origin: .userInput, automaticAfterStreamID: nil)
             ])
             _ = await model.flushQueuedIfNeeded()
-            precondition(service.startCalls == 1 && model.queuedTurns.count == 2 &&
-                         model.pendingSend != nil && model.activeTurnRecovery != nil &&
-                         model.queueAutomaticDispatchPaused,
-                         "failed queue retirement preserves all protected transaction evidence")
+            precondition(service.startCalls == 1, "queue retirement fault sends exactly once")
+            precondition(model.queuedTurns.count == 2,
+                         "failed queue retirement preserves both durable rows")
+            precondition(model.pendingSend != nil,
+                         "failed queue retirement preserves the pre-POST pending proof")
+            precondition(model.activeTurnRecovery != nil,
+                         "failed queue retirement preserves the accepted Run receipt")
+            precondition(model.queueAutomaticDispatchPaused,
+                         "failed queue retirement pauses automatic dispatch")
+            precondition(writes.count() == 4,
+                         "accepted receipt has exactly one settlement write attempt")
             let durableQueue = ChatSendQueueCodec.decode(queueStore.loadQueuedResult().value!)!
             let pending = try JSONDecoder().decode(NativeChatModel.PendingSend.self, from: queueStore.loadPending().value!)
             let receipt = try JSONDecoder().decode(ActiveTurnRecovery.self, from: queueStore.loadActiveRun().value!)

@@ -628,24 +628,10 @@ extension NativeChatModel {
                                         slashCommand: slashCommand, queuedTurnID: queued.id)
         guard !runtimeRetired else { return false }
         if result.accepted {
-            // The exact accepted receipt owns removal. If its persistence
-            // failed, retain the original queued and pending evidence.
-            if activeTurnRecovery?.queuedTurnID == queued.id {
-                if let receipt = activeTurnRecovery, !settleAcceptedReceipt(receipt) {
-                    // 已受理，但本地结算没写进去。这不是「投递未知」，绝不能落成
-                    // `.none`/`.absent`——那条队列行还在，重发就是对已在跑的 run
-                    // 再 POST 一次。
-                    submissionDisposition = .acceptedUnretired
-                    pauseQueueForRecovery()
-                }
-            }
-            if queuedTurns.contains(where: { $0.id == queued.id }) {
-                // The accepted receipt remains the authority when the queue
-                // write fails. Never publish an in-memory-only transition.
-                submissionDisposition = .acceptedUnretired
-                _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation)
-                pauseQueueForRecovery()
-            }
+            // performSubmit owns accepted-receipt settlement. A surviving row
+            // therefore means that settlement failed and already paused the
+            // Outbox. Retrying it here would create a second settlement owner
+            // and a second queue write for the same receipt.
         } else if queuedTurns.contains(where: { $0.id == queued.id }) {
             _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation)
         }
