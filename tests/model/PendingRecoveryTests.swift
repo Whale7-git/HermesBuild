@@ -1127,6 +1127,17 @@ extension ModelTests {
                 receipt: competingReceipt, outcome: .completed, projections: [], output: "answer")
             precondition(!archive.isRepresented(in: snap, competing: [archive, competitor]),
                          "two archives cannot claim one canonical user")
+            let observed = RunReplyArchive(version: 2, scope: "fixture", sessionID: "test",
+                receipt: nil, observedRunID: "external", outcome: .completed, createdAt: 1,
+                messages: [ChatMessage(id: "local-answer", role: "assistant", content: "answer")],
+                tools: archive.tools)
+            precondition(observed.valid(scope: "fixture", sessionID: "test", runID: "external"))
+            precondition(observed.isRepresented(in: snap),
+                "an observed Run can prove content by exact stable tool identity without a fake user")
+            let noTool = RunReplyArchive(version: 2, scope: "fixture", sessionID: "test",
+                receipt: nil, observedRunID: "external", outcome: .completed, createdAt: 1,
+                messages: observed.messages, tools: [])
+            precondition(!noTool.isRepresented(in: snap), "observed reply text alone cannot prove association")
             precondition(service.startCalls == 0)
         }
 

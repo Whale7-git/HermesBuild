@@ -26,17 +26,17 @@ struct ConversationStore {
                 return nil
             }
             return record
-        }.sorted { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
+        }.sorted { ($0.createdAt, $0.runID) < ($1.createdAt, $1.runID) }
         return invalid ? .failed(loaded.result.failure ?? .corruptFile) : .ok
     }
 
     mutating func persistArchive(_ record: RunReplyArchive,
                                  to store: ChatDraftStore) -> LocalStoreWriteResult {
         guard let payload = try? JSONEncoder().encode(record) else { return .failed(.encoding) }
-        let result = store.saveRunArchive(StoredRunArchive(runID: record.receipt.runID, payload: payload))
+        let result = store.saveRunArchive(StoredRunArchive(runID: record.runID, payload: payload))
         guard result.succeeded else { return result }
         archives.append(record)
-        archives.sort { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
+        archives.sort { ($0.createdAt, $0.runID) < ($1.createdAt, $1.runID) }
         return result
     }
 
@@ -46,10 +46,10 @@ struct ConversationStore {
         let candidates = archives
         var failure: LocalStoreWriteResult = .ok
         for record in candidates {
-            guard record.receipt.runID != excludingRunID,
+            guard record.runID != excludingRunID,
                   record.isRepresented(in: snapshot, competing: candidates) else { continue }
-            let result = store.removeRunArchive(runID: record.receipt.runID)
-            if result.succeeded { archives.removeAll { $0.receipt.runID == record.receipt.runID } }
+            let result = store.removeRunArchive(runID: record.runID)
+            if result.succeeded { archives.removeAll { $0.runID == record.runID } }
             else { failure = result }
         }
         return failure
@@ -62,7 +62,10 @@ struct RunReplyArchive: Codable, Sendable {
     let version: Int
     let scope: String
     let sessionID: String
-    let receipt: ActiveTurnRecovery
+    let receipt: ActiveTurnRecovery?
+    /// Present only for a separately observed remote Run, never an accepted POST receipt.
+    var observedRunID: String? = nil
+    var runID: String { receipt?.runID ?? observedRunID ?? "" }
     let outcome: RunTerminalStatus?
     /// Optional for archives written before explicit missing-Run recovery.
     var userConfirmedEnded: Bool? = nil
@@ -71,11 +74,18 @@ struct RunReplyArchive: Codable, Sendable {
     let tools: [ChatTool]
 
     func valid(scope: String, sessionID: String, runID: String) -> Bool {
-        version == 1 && self.scope == scope && self.sessionID == sessionID &&
-            receipt.runID == runID && !runID.isEmpty && receipt.terminalStatus == outcome &&
-            (outcome != nil || userConfirmedEnded == true) &&
-            Set(messages.map(\.id)).count == messages.count &&
-            Set(tools.map(\.id)).count == tools.count
+        guard self.scope == scope, self.sessionID == sessionID, self.runID == runID,
+              !runID.isEmpty, Set(messages.map(\.id)).count == messages.count,
+              Set(tools.map(\.id)).count == tools.count else { return false }
+        if let receipt {
+            return version == 1 && observedRunID == nil && receipt.terminalStatus == outcome &&
+                (outcome != nil || userConfirmedEnded == true)
+        }
+        let ids = Set(messages.map(\.id))
+        return version == 2 && observedRunID == runID && outcome != nil &&
+            userConfirmedEnded != true &&
+            messages.allSatisfy { $0.role == "assistant" && $0.sourceIndex == nil } &&
+            tools.allSatisfy { $0.afterMessageID.map { ids.contains($0) } == true }
     }
 
     static func capture(scope: String, sessionID: String, receipt: ActiveTurnRecovery,
@@ -140,17 +150,43 @@ struct RunReplyArchive: Codable, Sendable {
             createdAt: createdAt, messages: messages, tools: tools)
     }
 
+    /// Preserve exact locally streamed content without inventing a submission.
+    /// No unrelated canonical row or unowned tool is captured.
+    static func captureObserved(scope: String, sessionID: String, runID: String,
+                                outcome: RunTerminalStatus, projection: ChatTranscript,
+                                output: String?) -> Self {
+        var messages = projection.messages.filter {
+            $0.role == "assistant" && $0.sourceIndex == nil && $0.id.hasPrefix("streaming:")
+        }
+        let ids = Set(messages.map(\.id))
+        let tools = projection.tools.filter { $0.afterMessageID.map { ids.contains($0) } == true }
+        let createdAt = messages.first?.timestamp ?? Date().timeIntervalSince1970
+        if let output, !output.isEmpty {
+            if let i = messages.lastIndex(where: { output.hasPrefix($0.content) }) {
+                messages[i].content = output
+            } else if !messages.contains(where: { $0.content == output }) {
+                messages.append(ChatMessage(id: "archived-output:" + runID,
+                    role: "assistant", content: output, timestamp: createdAt))
+            }
+        }
+        return Self(version: 2, scope: scope, sessionID: sessionID, receipt: nil,
+            observedRunID: runID, outcome: outcome, createdAt: createdAt,
+            messages: messages, tools: tools)
+    }
+
     /// Associate a canonical turn using its original raw boundary, or a
     /// unique exact tool-call identity when earlier replies delayed the
     /// boundary. A text match, a timestamp, or an ordinal alone is not proof.
     private func canonicalUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool]) -> ChatMessage? {
-        let users = rows.filter {
-            $0.role == "user" && $0.sourceIndex != nil &&
-                $0.displayKind != "internal_notification" &&
-                !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
-                Set($0.attachmentPaths) == receipt.attachmentPaths
+        let users = rows.filter { row in
+            row.role == "user" && row.sourceIndex != nil &&
+                row.displayKind != "internal_notification" &&
+                (receipt.map { saved in
+                    !saved.knownIDs.contains(row.id) && row.content == saved.text &&
+                    Set(row.attachmentPaths) == saved.attachmentPaths
+                } ?? true)
         }
-        if let boundary = receipt.historyEnd {
+        if let boundary = receipt?.historyEnd {
             let matches = users.filter { $0.sourceIndex == boundary }
             return matches.count == 1 ? matches[0] : nil
         }
@@ -184,7 +220,7 @@ struct RunReplyArchive: Codable, Sendable {
         // No two independent archives may claim the same canonical user.
         // Include even a boundary-only competitor in the ownership check.
         guard !competing.contains(where: { other in
-            other.receipt.runID != receipt.runID &&
+            other.runID != runID &&
                 other.canonicalUser(in: rows, tools: canonicalTools)?.id == user.id
         }) else { return nil }
         return user
@@ -193,23 +229,25 @@ struct RunReplyArchive: Codable, Sendable {
     /// Complete ordered content and stable tool identities within a proven
     /// turn. A partial tail or another matching user cannot retire an archive.
     func isRepresented(in snapshot: ChatSnapshot, competing: [Self] = []) -> Bool {
-        guard snapshot.sessionID == sessionID, !snapshot.readOnly,
-              let canonicalUser = unambiguousUser(in: snapshot.messages,
+        guard snapshot.sessionID == sessionID, !snapshot.readOnly else { return false }
+        if receipt == nil && messages.isEmpty && tools.isEmpty { return true }
+        guard let canonicalUser = unambiguousUser(in: snapshot.messages,
                   tools: snapshot.tools, competing: competing),
               let boundary = canonicalUser.sourceIndex,
               snapshot.olderOffset <= boundary, snapshot.rawMessageEndIndex > boundary,
               let index = snapshot.messages.firstIndex(where: { $0.id == canonicalUser.id }) else { return false }
-        let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+        let originalID = receipt.map { $0.pendingSendID ?? "archived-user:" + $0.runID }
         // A steer or other additional local user cannot be associated by
         // matching its text alone. Retain that protected evidence.
         guard messages.filter({ $0.role == "user" }).allSatisfy({ $0.id == originalID }) else { return false }
         let replies = snapshot.messages.dropFirst(index + 1).prefix { $0.role != "user" }
         let assistantRows = messages.filter { $0.role == "assistant" }
-        if assistantRows.isEmpty, outcome == .completed,
-           receipt.terminalAllowsEmptyReply != true, receipt.commandAllowsEmptyReply != true,
+        if assistantRows.isEmpty, outcome == .completed, receipt != nil,
+           receipt?.terminalAllowsEmptyReply != true, receipt?.commandAllowsEmptyReply != true,
            !replies.contains(where: { $0.role == "assistant" }) { return false }
         var remaining = replies[...]
-        var aliases = [originalID: canonicalUser.id]
+        var aliases: [String: String] = [:]
+        if let originalID { aliases[originalID] = canonicalUser.id }
         for row in assistantRows {
             guard let match = remaining.firstIndex(where: {
                 $0.role == "assistant" && $0.content == row.content &&
@@ -239,24 +277,25 @@ struct RunReplyArchive: Codable, Sendable {
         let canonical = source.messages
         for archive in archives {
             let receipt = archive.receipt
-            let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+            let originalID = receipt.map { $0.pendingSendID ?? "archived-user:" + $0.runID }
             let user = archive.unambiguousUser(in: canonical, tools: source.tools, competing: archives)
             // An unproven duplicate is a local copy, not a second confirmed
             // history turn. Keep it readable and visibly distinguish it.
-            let ambiguous = user == nil && canonical.contains {
-                $0.role == "user" && $0.sourceIndex != nil &&
-                    !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
-                    Set($0.attachmentPaths) == receipt.attachmentPaths
-            }
+            let ambiguous = user == nil && (receipt == nil || canonical.contains { row in
+                guard let receipt else { return false }
+                return row.role == "user" && row.sourceIndex != nil &&
+                    !receipt.knownIDs.contains(row.id) && row.content == receipt.text &&
+                    Set(row.attachmentPaths) == receipt.attachmentPaths
+            })
             var aliases: [String: String] = [:]
             var insertion = rows.firstIndex { row in
-                if let boundary = receipt.historyEnd, let index = row.sourceIndex { return index >= boundary }
+                if let boundary = receipt?.historyEnd, let index = row.sourceIndex { return index >= boundary }
                 if row.sourceIndex == nil, let timestamp = row.timestamp { return timestamp > archive.createdAt }
                 return false
             } ?? rows.count
             var replyRows: ArraySlice<ChatMessage> = []
             if let user, let index = canonical.firstIndex(where: { $0.id == user.id }) {
-                aliases[originalID] = user.id
+                if let originalID { aliases[originalID] = user.id }
                 replyRows = canonical.dropFirst(index + 1).prefix { $0.role != "user" }
                 let last = replyRows.last ?? user
                 if let visible = rows.firstIndex(where: { $0.id == last.id }) {

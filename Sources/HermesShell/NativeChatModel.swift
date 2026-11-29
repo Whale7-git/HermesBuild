@@ -1088,7 +1088,7 @@ final class NativeChatModel: ObservableObject {
             api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID)) else { return false }
         // On a crash after the archive write but before receipt retirement,
         // reuse the immutable exact record rather than overwrite its content.
-        if let existing = archivedRunReplies.first(where: { $0.receipt.runID == receipt.runID }) {
+        if let existing = archivedRunReplies.first(where: { $0.runID == receipt.runID }) {
             return existing.receipt == receipt && existing.valid(scope: displayScope,
                 sessionID: sessionID, runID: receipt.runID)
         }
@@ -1132,6 +1132,23 @@ final class NativeChatModel: ObservableObject {
             recordSuccessfulLocalWrite(record: .runArchive)
         }
         return true
+    }
+
+    func archiveObservedTerminalRun(runID: String, outcome: RunTerminalStatus,
+                                    output: String?) -> Bool {
+        guard !runtimeRetired, activeTurnRecovery == nil, pendingSend == nil,
+              streamID == runID, observedRun == .settled(runID: runID, outcome: outcome),
+              let store = draftStore else { return false }
+        if let existing = archivedRunReplies.first(where: { $0.runID == runID }) {
+            return existing.receipt == nil && existing.outcome == outcome &&
+                existing.valid(scope: displayScope, sessionID: sessionID, runID: runID)
+        }
+        let record = RunReplyArchive.captureObserved(scope: displayScope, sessionID: sessionID,
+            runID: runID, outcome: outcome, projection: buffer,
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID))
+        let result = conversationStore.persistArchive(record, to: store)
+        if !result.succeeded { recordLocalWrite(result, record: .runArchive) }
+        return result.succeeded
     }
 
     /// Remove only copies proven present in canonical, contiguous history.

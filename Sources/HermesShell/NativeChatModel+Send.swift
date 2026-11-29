@@ -149,7 +149,7 @@ extension NativeChatModel {
             let verified = completedRun == dependency ||
                 api.verifiedTerminalOutcome(sessionID: sessionID, runID: dependency) == .completed ||
                 archivedRunReplies.contains {
-                    $0.receipt.runID == dependency && $0.outcome == .completed
+                    $0.runID == dependency && $0.outcome == .completed
                 }
             guard verified else { return }
             var next = queuedTurns

@@ -466,6 +466,7 @@ extension NativeChatModel {
                     pauseQueueForRecovery()
                     return
                 }
+                observedRun.observe(.settled(runID: active, outcome: outcome))
                 if finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
                     return
                 }

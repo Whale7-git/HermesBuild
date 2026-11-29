@@ -136,7 +136,16 @@ extension NativeChatModel {
                         automaticRecoveryQuiet = false
                     }
                 case .absent:
-                    // Absence of a local index is not proof of completion.
+                    // The preceding observed Run was already independently
+                    // archived with exact terminal authority. This GET is
+                    // checking for a successor, not inferring its completion.
+                    if observedRun == .unknown(runID: nil), activeTurnRecovery == nil,
+                       pendingSend == nil, streamID == nil,
+                       let archived = archivedRunReplies.last,
+                       archived.receipt == nil, let outcome = archived.outcome {
+                        observedRun = .settled(runID: archived.runID, outcome: outcome)
+                    }
+                    // Otherwise absence of a local index is not proof of completion.
                     break
                 }
                 recordRuntimeLog(.info, "run-status", "source=GET status=\(run.serverStatus ?? "no-verified-status")")
@@ -509,9 +518,14 @@ extension NativeChatModel {
         guard api.carriesRunSubmissionIdentity, draftStore != nil,
               !runtimeRetired, !suspended, !submitting, stopping == verifiedStop,
               !authenticationRequired, !sendingWhileRunning, !recoveryRecordsUnreadable,
-              let receipt = activeTurnRecovery, receipt.runID == runID,
-              receipt.terminalStatus == outcome,
               streamID == nil || streamID == runID else { return false }
+        let receipt = activeTurnRecovery
+        if let receipt {
+            guard receipt.runID == runID, receipt.terminalStatus == outcome else { return false }
+        } else {
+            guard let outcome, pendingSend == nil, streamID == runID,
+                  observedRun == .settled(runID: runID, outcome: outcome) else { return false }
+        }
         guard outcome != nil || (userConfirmedEnded &&
             api.wasMissingRunReleased(sessionID: sessionID, runID: runID)) else { return false }
         if let history {
@@ -522,10 +536,16 @@ extension NativeChatModel {
         // Receipt retirement depends on exact terminal evidence. A cold
         // session may remain read-only until its own access check succeeds.
         if let pending = pendingSend {
-            guard pending.id == receipt.pendingSendID,
+            guard let receipt, pending.id == receipt.pendingSendID,
                   pending.submissionKey == receipt.submissionKey else { return false }
         }
-        guard archiveTerminalRun(receipt, output: output, userConfirmedEnded: userConfirmedEnded) else {
+        let archived: Bool
+        if let receipt {
+            archived = archiveTerminalRun(receipt, output: output, userConfirmedEnded: userConfirmedEnded)
+        } else if let outcome {
+            archived = archiveObservedTerminalRun(runID: runID, outcome: outcome, output: output)
+        } else { archived = false }
+        guard archived else {
             outboxStorageHealth = .degraded(reason: "run archive not saved")
             pauseQueueForRecovery()
             return false
@@ -545,7 +565,7 @@ extension NativeChatModel {
         }
         // The archive now owns local rows and tool evidence. Keep the base
         // accumulator canonical so the next Run cannot adopt old stream IDs.
-        if let archived = archivedRunReplies.first(where: { $0.receipt.runID == runID }) {
+        if let archived = archivedRunReplies.first(where: { $0.runID == runID }) {
             let ids = Set(archived.messages.map(\.id))
             let toolIDs = Set(archived.tools.map(\.id))
             buffer.messages.removeAll { $0.sourceIndex == nil && ids.contains($0.id) }
@@ -583,7 +603,14 @@ extension NativeChatModel {
             : (outcome == .completed ? nil : outcome?.notice)
         flush()
         scheduleArchiveBackfill()
-        if queuedTurns.first?.delivery == .accepted ||
+        if receipt == nil {
+            // The old observed Run is terminal, but another device may have
+            // started a successor. Do not derive new POST authority from the
+            // archived content; obtain a fresh independent Run observation.
+            observedRun = .unknown(runID: nil)
+            pauseQueueForRecovery()
+            scheduleAutomaticReconciliation(immediate: true)
+        } else if queuedTurns.first?.delivery == .accepted ||
             (outcome == .completed && !verifiedStop && !userConfirmedEnded && !restoreAutomaticQueue) {
             requestOutboxDispatch()
         }
@@ -1569,7 +1596,7 @@ extension NativeChatModel {
                     // Boundary-free archives may still be identified by an
                     // exact tool call in older history. Do not stop lookback
                     // merely because the original boundary was unavailable.
-                    let earliest = self.archivedRunReplies.map { $0.receipt.historyEnd ?? 0 }.min()
+                    let earliest = self.archivedRunReplies.map { $0.receipt?.historyEnd ?? 0 }.min()
                     let snap = try await HistorySyncCoordinator.cover(head: head, earliest: earliest,
                         progress: &historyCoverage) {
                         id, before in
@@ -1841,14 +1868,17 @@ extension NativeChatModel {
                     // Native Gateway: the protected archive is the handoff,
                     // not a final history GET. Preserve normal queue intent.
                     if api.carriesRunSubmissionIdentity, draftStore != nil,
-                       activeTurnRecovery?.runID == active {
+                       (activeTurnRecovery?.runID == active ||
+                        (activeTurnRecovery == nil && pendingSend == nil)) {
                         if finalizeArchivedRun(runID: active, outcome: outcome,
                             output: terminalOutput, restoreAutomaticQueue: true) {
                             error = terminalFailure
                             if outcome == .completed {
                                 completedReplies &+= 1
                                 pendingSlashCommand = nil
-                                await flushQueuedIfNeeded(completedStreamID: active)
+                                if !observedRun.isUnknown {
+                                    await flushQueuedIfNeeded(completedStreamID: active)
+                                }
                             }
                         } else {
                             reconciling = false
