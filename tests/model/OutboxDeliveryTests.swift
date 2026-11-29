@@ -201,6 +201,24 @@ extension ModelTests {
     }
 
     @MainActor static func outboxSubmissionBoundaryTests() async throws {
+        var failedWriteOutbox = MessageOutbox()
+        let failedSteer = ChatQueuedTurn(
+            id: "failed-steer", text: "steer", attachments: [],
+            composerText: "steer", origin: .userInput,
+            automaticAfterStreamID: "stream-a", delivery: .submitting,
+            admittedAt: 1, steerRunID: "run-a")
+        let unrelatedSubmission = ChatQueuedTurn(
+            id: "unrelated-submission", text: "other", attachments: [],
+            composerText: "other", origin: .userInput,
+            automaticAfterStreamID: "stream-b", delivery: .submitting,
+            admittedAt: 2)
+        failedWriteOutbox.commit([failedSteer, unrelatedSubmission], to: nil)
+        failedWriteOutbox.failClosedAfterPersistenceFailure(id: failedSteer.id)
+        precondition(failedWriteOutbox.entries[0].delivery == .uncertain &&
+            failedWriteOutbox.entries[0].automaticAfterStreamID == nil &&
+            failedWriteOutbox.entries[1] == unrelatedSubmission,
+            "a failed steer write fails closed only its exact Outbox row")
+
         var restoredOutbox = MessageOutbox()
         let reservedWaiting = ChatQueuedTurn(
             id: "restored-waiting-reservation", text: "waiting reservation",
