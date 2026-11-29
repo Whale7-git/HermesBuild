@@ -650,7 +650,9 @@ extension ModelTests {
         try Data().write(to: failQueueWrite)
 
         let model = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
-        let restoredTurn = try XCTUnwrap(model.queuedTurns.first)
+        guard let restoredTurn = model.queuedTurns.first else {
+            preconditionFailure("missing restored accepted queue row")
+        }
         precondition(restoredTurn.id == turn.id &&
             restoredTurn.delivery == .uncertain &&
             restoredTurn.submissionKey == key,
