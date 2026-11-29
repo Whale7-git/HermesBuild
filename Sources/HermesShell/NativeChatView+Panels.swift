@@ -221,9 +221,9 @@ extension NativeChatView {
         case .reader(let message):
             messageReaderSheet(message)
         case .attachments(let filter):
-            AttachmentOverview(model: model, baseURL: app.api.attachmentBaseURL,
+            AttachmentOverview(model: model, baseURL: objects.gateway.attachmentBaseURL,
                 sessionID: sessionID, scope: displayScope,
-                authorization: app.api.attachmentPreviewAuthorization,
+                authorization: objects.gateway.attachmentPreviewAuthorization,
                 ratios: imageRatios, onLocate: { attachmentTarget = $0 }, initialFilter: filter)
         case .share(let file):
             ShareSheet(items: [file.url], lifetime: file.lifetime) { setPanel(.share(file), shown: false) }
@@ -233,8 +233,8 @@ extension NativeChatView {
                 .presentationDetents([.medium, .large])
         case .info:
             ChatConversationInfo(model: model, title: currentTitle, instance: app.active.name,
-                modelLabel: modelLabel, baseURL: app.api.attachmentBaseURL, sessionID: sessionID,
-                scope: displayScope, authorization: app.api.attachmentPreviewAuthorization,
+                modelLabel: modelLabel, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID,
+                scope: displayScope, authorization: objects.gateway.attachmentPreviewAuthorization,
                 ratios: imageRatios, canExportFullHistory: canFetchFullExport,
                 onPanel: showPanel, onFind: { dismissPanel(then: .find) },
                 onExport: { dismissPanel(then: .export(fullHistory: $0)) })

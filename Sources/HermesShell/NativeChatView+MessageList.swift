@@ -10,7 +10,7 @@ extension NativeChatView {
                 snapshot: ChatListSnapshot(
                     items: items, itemsStamp: timeline.itemsStamp, states: cellStates,
                     actionsEnabled: model.canSend && !app.sessionActionBusy,
-                    capabilities: app.api.capabilities,
+                    capabilities: objects.gateway.capabilities,
                     status: statusSnapshot, olderOffset: model.olderOffset,
                     loadingOlder: isLoadingOlder,
                     canLoadOlder: model.canLoadOlderHistory && !isLoadingOlder,
@@ -27,10 +27,10 @@ extension NativeChatView {
                     AnyView(ChatRowCell(
                         item: item,
                         actionsEnabled: model.canSend && !app.sessionActionBusy,
-                        capabilities: app.api.capabilities,
-                        baseURL: app.api.attachmentBaseURL,
+                        capabilities: objects.gateway.capabilities,
+                        baseURL: objects.gateway.attachmentBaseURL,
                         sessionID: sessionID,
-                        attachmentAuthorization: app.api.attachmentPreviewAuthorization,
+                        attachmentAuthorization: objects.gateway.attachmentPreviewAuthorization,
                         placeholderScope: displayScope,
                         imageRatios: imageRatios, imageRatioScope: displayScope,
                         onAction: forkAction,
@@ -141,8 +141,9 @@ extension NativeChatView {
 
     /// 与草稿/阅读位置同一作用域键，账号与实例切换后互不可见。
     var cellStateStore: ChatCellStateStore {
-        ChatCellStateStore(instanceID: app.historyInstanceID,
-                           accountScope: app.historyAccountScope, sessionID: sessionID)
+        let key = objects.runtimeKey
+        return ChatCellStateStore(instanceID: key.instanceID,
+                                  accountScope: key.accountScope, sessionID: key.sessionID)
     }
 
     func restoreCollapsedCells() {
