@@ -121,7 +121,7 @@ struct HermesInstance: Identifiable, Codable, Hashable {
     var name: String
     var baseURL: String
     /// 后端形态。老实例解码时缺这个键 → webui，保证升级不改变既有行为。
-    var backend: BackendKind = .webui
+    var backend: BackendKind = .gateway
     /// 网关模式的 Bearer 密钥。WebUI 模式不用。
     var apiKey: String = ""
     /// 网关模式下附件上传与模型目录的回落地址（必须是 WebUI）。
@@ -140,7 +140,7 @@ struct HermesInstance: Identifiable, Codable, Hashable {
     static let invalidPlaceholderBaseURL = "https://invalid.invalid"
 
     init(id: UUID = UUID(), name: String, baseURL: String,
-         backend: BackendKind = .webui, apiKey: String = "", webuiBaseURL: String = "",
+         backend: BackendKind = .gateway, apiKey: String = "", webuiBaseURL: String = "",
          gatewayDataPath: String = "") {
         self.id = id
         self.name = name

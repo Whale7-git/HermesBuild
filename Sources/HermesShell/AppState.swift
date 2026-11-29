@@ -1681,8 +1681,6 @@ final class AppState: ObservableObject {
     }
 
     private func retireHistoryAccount() {
-        // 先清当前实例的 cookie（URLSession + WebKit），避免换账号后旧登录态残留。
-        if let webUI = api as? HermesAPI { webUI.clearCookies() }
         let instance = historyInstanceID
         #if canImport(UIKit)
         conversationRuntimes.retireScope(instanceID: instance)
@@ -1781,38 +1779,26 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 按实例配置造后端。WebUI 实例走老路径；网关实例走 GatewayBackend，
-    /// 未配置 WebUI 回落地址时附件/模型目录会被明确拒绝而不是静默失败。
+    /// The only production connection is the authenticated HTTP Gateway.
+    /// Preserve retired legacy instance metadata for data recovery, but do
+    /// not interpret an old WebUI address or key as a Gateway connection.
     static func makeBackend(for instance: HermesInstance) -> HermesBackend {
-        // 地址非法时不回落到任何硬编码主机——那会把 Bearer key 静默发给第三方。
-        // 返回一个必然连不上的占位后端，让调用方以「无可用后端」失败并提示用户。
-        guard let primary = normalizedBaseURL(instance.baseURL) else {
-            return HermesAPI(baseURL: HermesInstance.invalidPlaceholderBaseURL)
-        }
-        switch instance.backend {
-        case .webui:
-            return HermesAPI(baseURL: primary)
-        case .gateway:
-            #if canImport(WebKit)
-            guard let gateway = URL(string: primary) else {
-                return HermesAPI(baseURL: HermesInstance.invalidPlaceholderBaseURL)
-            }
-            // Gateway instances no longer use WebUI as an implicit fallback.
-            // Keep the deprecated stored field for lossless migration only.
-            return GatewayBackend(gatewayBaseURL: gateway,
-                                  apiKey: instance.apiKey,
-                                  webuiBaseURL: nil,
-                                  gatewayDataPath: instance.gatewayDataPath,
-                                  recoveryScope: {
-                                      let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-                                      return identity + "|" + ChatHistoryIdentity.accountScope(instanceID: identity)
-                                  }())
-            #else
-            // 离线测试目标不构造真实网关后端（它依赖 WebKit 版 HermesAPI）；
-            // 网关路径本身由 tests/gateway 覆盖纯逻辑部分。
-            return HermesAPI(baseURL: primary)
-            #endif
-        }
+        let primary = instance.backend == .gateway
+            ? normalizedBaseURL(instance.baseURL) : nil
+        let endpoint = primary ?? HermesInstance.invalidPlaceholderBaseURL
+        #if canImport(WebKit)
+        return GatewayBackend(gatewayBaseURL: URL(string: endpoint)!,
+                              apiKey: primary == nil ? "" : instance.apiKey,
+                              webuiBaseURL: nil,
+                              gatewayDataPath: instance.gatewayDataPath,
+                              recoveryScope: {
+                                  let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
+                                  return identity + "|" + ChatHistoryIdentity.accountScope(instanceID: identity)
+                              }())
+        #else
+        // The appstate offline suite injects its HTTP service fixture here.
+        return HermesAPI(baseURL: endpoint)
+        #endif
     }
 
     /// AttachmentPreviewPolicy 以 try! 构造且拒绝 query/fragment/.. 的 baseURL；
@@ -1941,7 +1927,7 @@ final class AppState: ObservableObject {
     /// 校验并落盘一个新实例。校验规则与历史保持一致（HTTPS、无凭证/查询/锚点/穿越），
     /// 网关额外要求 API key 非空——没有密钥连列表都拉不到，加进去只会一直报错。
     @discardableResult
-    func addInstance(name: String, url: String, backend: BackendKind = .webui,
+    func addInstance(name: String, url: String, backend: BackendKind = .gateway,
                      apiKey: String = "", webuiBaseURL: String = "",
                      gatewayDataPath: String = "") -> AddInstanceResult {
         // 失败时同时写 errorText：设置页的表单读返回值，其它调用点沿用旧的横幅提示，
@@ -1955,12 +1941,8 @@ final class AppState: ObservableObject {
         guard let primary = Self.validatedInstanceURL(url) else {
             return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。")
         }
-        var fallback = ""
-        if !webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let validated = Self.validatedInstanceURL(webuiBaseURL) else {
-                return fail("WebUI 回落地址无效（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。")
-            }
-            fallback = validated
+        guard backend == .gateway, webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return fail("仅支持 Hermes Gateway HTTP API。")
         }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if backend == .gateway, key.isEmpty {
@@ -1980,7 +1962,7 @@ final class AppState: ObservableObject {
         }()
         let newInstance = HermesInstance(name: trimmedName.isEmpty ? primary : trimmedName,
                                         baseURL: primary, backend: backend,
-                                        apiKey: key, webuiBaseURL: fallback,
+                                        apiKey: key, webuiBaseURL: "",
                                         gatewayDataPath: dataPath)
         // Replace only the inert first-launch record after secure persistence.
         // A failed save must leave the setup state available for another attempt.
@@ -2012,6 +1994,9 @@ final class AppState: ObservableObject {
         }
         let initial = instances
         let old = initial[index]
+        guard old.backend == .gateway else {
+            return fail("旧实例配置及本地数据已保留，请添加新的 Gateway 实例。")
+        }
         let token = activeChangeToken
         guard let primary = Self.validatedInstanceURL(url) else {
             return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询、锚点或路径穿越）。")
@@ -2208,7 +2193,7 @@ final class AppState: ObservableObject {
     /// Blank setup records and invalid legacy addresses never issue requests.
     /// Credentials are checked separately once a user has configured an endpoint.
     var needsInstanceSetup: Bool {
-        Self.normalizedBaseURL(active.baseURL) == nil
+        active.backend != .gateway || Self.normalizedBaseURL(active.baseURL) == nil
             || active.baseURL == HermesInstance.invalidPlaceholderBaseURL
     }
 

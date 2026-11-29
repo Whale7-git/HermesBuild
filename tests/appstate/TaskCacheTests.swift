@@ -116,8 +116,8 @@ extension AppStateTests {
 
     @MainActor static func taskCacheTests() async throws {
         try sessionRecoveryEvidenceTests()
-        let a = HermesInstance(name: "Cache A", baseURL: "https://task-cache-a.test")
-        let b = HermesInstance(name: "Cache B", baseURL: "https://task-cache-b.test")
+        let a = HermesInstance(name: "Cache A", baseURL: "https://task-cache-a.test", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name: "Cache B", baseURL: "https://task-cache-b.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a, b], credentials: credentials)
         InstanceStore.activeID = a.id
         HermesAPI.heldLists = [a.baseURL, b.baseURL]

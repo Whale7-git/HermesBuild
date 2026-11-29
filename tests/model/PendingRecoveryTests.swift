@@ -1302,9 +1302,14 @@ extension ModelTests {
             service.failStart = false
             service.carriesRunSubmissionIdentity = true
             restored.draft = "a new explicit message"
-            _ = await restored.send()
-            precondition(service.startCalls == 1 && service.sent.last?.0 == "a new explicit message",
-                         "the original session can actually submit a new turn after recovery")
+            let accepted = await restored.send()
+            precondition(accepted && restored.queuedTurns.last?.text == "a new explicit message" &&
+                         service.startCalls == 0,
+                         "a user's paused queue still accepts new messages without sending")
+            restored.setQueueAutomaticDispatchPaused(false)
+            try await eventually { service.startCalls == 1 }
+            precondition(service.sent.last?.0 == "a new explicit message",
+                         "the original session can actually submit a new turn after explicit resume")
             restored.disconnect()
         }
         print("PENDING_PASS explicit same-session release of a missing Run, failure and restart")
