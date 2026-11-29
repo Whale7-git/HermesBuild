@@ -425,15 +425,15 @@ extension ModelTests {
         precondition(!corrupt.validateLocalData().succeeded)
         precondition(!corrupt.retryQueuePersistence().succeeded)
         corrupt.abandonUnreadablePending()
-        await corrupt.load()
-        // Destroying undecodable proof cannot prove that its original POST was
-        // absent. Keep network delivery locked while allowing local admission.
         precondition(!corrupt.pendingRecoveryUnreadable && corrupt.pendingSend == nil &&
-                     corrupt.submissionDisposition == .awaitingDecision &&
                      !corrupt.canSend && corrupt.canAcceptMessage &&
                      corruptService.startCalls == 0,
-                     "abandoning corrupt proof never authorizes replay or unlocks network delivery")
+                     "abandoning corrupt proof never authorizes replay before a fresh sync")
         precondition(durable.loadPending().value == nil)
+        await corrupt.load()
+        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.pendingSend == nil &&
+                     corrupt.canSend && corruptService.startCalls == 0,
+                     "a fresh authoritative sync may unlock new delivery after explicit abandonment")
         corrupt.disconnect()
         // An identical OLD user message is never proof that THIS POST arrived.
         let oldService = PendingRecoveryService()
