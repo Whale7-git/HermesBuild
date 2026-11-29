@@ -858,6 +858,9 @@ extension NativeChatModel {
         unavailableRunStatusID = nil
         let (earlierMessages, earlierTools) = applyHistoryContent(snap, preserveLoadedOlder: preserveLoadedOlder)
         streamID = snap.activeStreamID
+        if snap.activeRunEvidence != .unknown, incompletePendingControlsRunID != snap.activeStreamID {
+            incompletePendingControlsRunID = nil
+        }
         removePendingApprovals(for: snap.activeStreamID)
         // clarify 同理：权威快照说这一轮已经不是那个 run 了，卡片就必须撤掉，
         // 否则会留一个发给已结束 run 的输入框。

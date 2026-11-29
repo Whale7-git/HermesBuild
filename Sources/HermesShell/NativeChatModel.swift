@@ -150,7 +150,7 @@ final class NativeChatModel: ObservableObject {
         set { conversationStore.historyFresh = newValue }
     }
     var unresolvedExecutionOrDelivery: Bool {
-        observedRun.isUnknown || messageOutbox.hasUnresolvedDelivery
+        observedRun.isUnknown || messageOutbox.hasUnresolvedDelivery || pendingControlsAreIncomplete
     }
     var uncertain: Bool { unresolvedExecutionOrDelivery || (observedRun.isActive && !running) }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
@@ -233,6 +233,7 @@ final class NativeChatModel: ObservableObject {
     @Published var pendingAbsent = false
     /// 当前挂起的审批请求。同一 run 可以同时有多个 requestID；按到达顺序
     /// 全部保留，重复帧按 `id` 原位更新，不能互相覆盖。
+    @Published var incompletePendingControlsRunID: String?
     @Published var pendingApprovals: [ChatPendingApproval] = []
     /// Compatibility with existing single-slot readers. New UI code must render
     /// the full array so an older request is never hidden behind a newer one.
@@ -721,14 +722,15 @@ final class NativeChatModel: ObservableObject {
     /// Exactly one derived pause decision: user intent, recovery safety and
     /// verified persistence failure remain independent facts.
     var queueAutomaticDispatchPaused: Bool {
-        messageOutbox.automaticDispatchPaused(pausePersistenceFailed: localRecordIssues[.queuePause] != nil)
+        pendingControlsAreIncomplete ||
+            messageOutbox.automaticDispatchPaused(pausePersistenceFailed: localRecordIssues[.queuePause] != nil)
     }
     var queueUserPaused: Bool {
         get { messageOutbox.userPaused }
         set { messageOutbox.userPaused = newValue }
     }
     var queueRecoveryPaused: Bool {
-        get { messageOutbox.recoveryPaused }
+        get { pendingControlsAreIncomplete || messageOutbox.recoveryPaused }
         set { messageOutbox.recoveryPaused = newValue }
     }
 

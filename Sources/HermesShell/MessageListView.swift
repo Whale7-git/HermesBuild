@@ -6,7 +6,7 @@ struct ChatRowCell: View {
     let item: ChatRowItem
     var actionsEnabled: Bool = false
     /// 后端能力表：决定「分支」这类入口是可用、禁用还是根本不支持。
-    var capabilities: BackendCapabilities = .webUI
+    var capabilities: BackendCapabilities = .gateway
     var baseURL: URL? = nil
     var sessionID: String = ""
     /// 附件预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。

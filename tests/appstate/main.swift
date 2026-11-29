@@ -1402,8 +1402,11 @@ typealias HermesBackend = NativeChatService
 
 // AppState tests compile against this Gateway fixture and control each network result.
 extension HermesAPI: HermesBackend {
-    /// 替身模拟本地 WebUI：能力表给完整能力，测试不关心网关分支。
-    var capabilities: BackendCapabilities { Self.capabilitiesOverride ?? .webUI }
+    // Exercise both available and unavailable session operations.
+    var capabilities: BackendCapabilities {
+        Self.capabilitiesOverride ?? BackendCapabilities(canArchive: true, canForkAtMessage: true,
+            canForkWholeSession: true, searchesFullBody: true)
+    }
     var gatewayBaseURL: URL { URL(string: baseURL)! }
     func requiresAuthentication(after error: Error) -> Bool { false }
     func createSession(title: String?, model: String?) async throws -> String {

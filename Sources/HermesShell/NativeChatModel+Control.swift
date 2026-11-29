@@ -1,6 +1,15 @@
 import Foundation
 
 extension NativeChatModel {
+    var pendingControlsAreIncomplete: Bool {
+        guard case .active(let runID) = observedRun else { return false }
+        return incompletePendingControlsRunID == runID
+    }
+
+    private var incompletePendingControlsNotice: String {
+        "暂时无法完整加载待处理的请求，原请求已保留，新消息可以先保存。"
+    }
+
     var unknownResolutionRunID: String? {
         guard uncertain, !runtimeRetired, !suspended, !running, !stopping,
               !submitting, !loading, !syncing, !reconciling,
@@ -150,20 +159,17 @@ extension NativeChatModel {
         if incomplete {
             for pending in nextApprovals { _ = upsertPendingApproval(pending) }
             for pending in nextClarifies { _ = upsertPendingClarify(pending) }
-            // 控制面投影没读全：这是一笔**未决的本地事务**（用户还欠服务端一个
-            // 审批/澄清答复，卡片可能被答错），不是历史不新鲜。所以落 B 的
-            // `awaitingDecision`，绝不能只写 `historyFresh`——那会在卡片可能
-            // 张冠李戴的情况下放开输入栏。
-            // 已有更强的未决事实（核对在途 / 已受理未退休）时不降级：那两种
-            // 状态都不许把界面引向「重发」，而 `awaitingDecision` 会。
-            if submissionDisposition == .none || submissionDisposition == .absent {
-                submissionDisposition = .awaitingDecision
-            }
-            pauseQueueForRecovery()
-            notice = "暂时无法完整加载待处理的请求，原请求已保留，新消息可以先保存。"
+            // This is an incomplete read of one Run; delivery records
+            // and user pause remain owned by the Outbox.
+            incompletePendingControlsRunID = runID
+            notice = incompletePendingControlsNotice
             return
         }
 
+        if incompletePendingControlsRunID == runID {
+            incompletePendingControlsRunID = nil
+            if notice == incompletePendingControlsNotice { notice = nil }
+        }
         let oldApprovals = pendingApprovals.filter { $0.runID == runID }
         let oldClarifies = pendingClarifies.filter { $0.runID == runID }
         pendingApprovals.removeAll { $0.runID == runID }
@@ -181,8 +187,6 @@ extension NativeChatModel {
         }
         if pendingApprovals.isEmpty { approving = false }
         if pendingClarifies.isEmpty { clarifying = false }
-        // Only an independent, fully verified Run/POST reconciliation may
-        // clear queueRecoveryPaused. The control projection never authorizes it.
     }
 
     func removePendingClarify(requestID: String, runID: String? = nil, generation: Int? = nil) {

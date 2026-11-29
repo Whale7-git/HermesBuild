@@ -13,7 +13,7 @@ struct ChatListSnapshot: Equatable {
     /// 后端能力表。`actionsEnabled` 只回答「现在能不能操作」，能力表回答
     /// 「这个后端支不支持」——两者混在一个 Bool 里会让「不支持」退化成
     /// 「静默没有入口」，用户分不清是坏了还是本来没有。
-    var capabilities: BackendCapabilities = .webUI
+    var capabilities: BackendCapabilities = .gateway
     var status: ChatStatusSnapshot
     var olderOffset: Int
     var loadingOlder: Bool

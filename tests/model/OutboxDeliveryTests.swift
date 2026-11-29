@@ -24,8 +24,9 @@ extension ModelTests {
             role: "user", content: accepted.text))
         precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
                      "canonical ownership removes the duplicate display row")
-        outbox.adopt([])
         transcript.messages.removeLast()
+        precondition(overlay.rows(outbox: outbox, transcript: transcript) == initial)
+        outbox.adopt([])
         precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
                      "removing an Outbox entry invalidates its display row")
         print("OUTBOX_TIMELINE_OVERLAY_PASS")

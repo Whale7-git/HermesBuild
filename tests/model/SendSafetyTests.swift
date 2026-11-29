@@ -2042,6 +2042,17 @@ import Foundation
         let dispatched = await model.flushQueuedIfNeeded()
         precondition(!dispatched && service.startCalls == previousPosts,
                      "incomplete controls prevent a new POST")
+        precondition(model.submissionDisposition == .none,
+                     "an incomplete control read must not invent an unresolved delivery")
+        model.setQueueAutomaticDispatchPaused(true)
+        model.pauseQueueForRecovery()
+        try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
+            frames: [], hasIncompleteControl: false)))
+        precondition(!model.pendingControlsAreIncomplete && model.queueRecoveryPaused && model.queueUserPaused,
+                     "an exact complete control read clears only its own pause reason")
+        model.resumeQueueAfterRecovery()
+        precondition(!model.queueRecoveryPaused && model.queueAutomaticDispatchPaused,
+                     "clearing recovery never clears a user's saved pause")
         model.disconnect()
     }
 

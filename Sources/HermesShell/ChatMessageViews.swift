@@ -90,7 +90,7 @@ struct ChatMessageRow: View {
     var actionsEnabled: Bool = false
     /// 后端能力表。分支/重生成要「显示但禁用」而不是静默消失——
     /// 静默消失让用户无法区分「这个后端不支持」与「坏了」。
-    var capabilities: BackendCapabilities = .webUI
+    var capabilities: BackendCapabilities = .gateway
     /// 只在组首显示时间；组内续条不重复。
     var showsTime = true
     /// 该段是否给出「复制」：同一轮里只有最后一段有。
