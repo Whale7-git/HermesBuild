@@ -98,7 +98,15 @@ extension NativeChatModel {
     /// Resume only a durable, never-submitted head. A dependency is retired
     /// by exact completed-Run evidence, never by history, EOF or a missing ID.
     func requestOutboxDispatch() {
-        guard canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed,
+        if running {
+            requestServerFIFOAdmission()
+            return
+        }
+        if let head = queuedTurns.first, head.delivery == .accepted {
+            _ = adoptServerFIFOHead()
+            return
+        }
+        guard serverQueueDeliveryID == nil, canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed,
               queueEditingTurnID == nil, let head = queuedTurns.first,
               head.isUnsubmittedAdmission else { return }
         let completedRun: String?
@@ -132,6 +140,152 @@ extension NativeChatModel {
                   self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
             await self.flushQueuedIfNeeded(expectedTurnID: id)
         }
+    }
+
+    /// In canonical mode, deliver subsequent messages to the service FIFO.
+    /// Keep accepted IDs on their own Outbox rows until the corresponding
+    /// Run becomes the local stream owner. No current Run index is replaced.
+    private func requestServerFIFOAdmission() {
+        guard serverQueueDeliveryID == nil, draftStore != nil, canSendWhileRunning,
+              !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
+              api.carriesRunSubmissionIdentity, api.separatesRunAndHistory,
+              let current = streamID,
+              let candidate = queuedTurns.first(where: { $0.delivery != .accepted }),
+              candidate.isUnsubmittedAdmission else { return }
+        let id = candidate.id
+        serverQueueDeliveryID = id
+        Task { [weak self] in
+            guard let self else { return }
+            var accepted = false
+            defer {
+                if self.serverQueueDeliveryID == id {
+                    self.serverQueueDeliveryID = nil
+                    if accepted || !self.running { self.requestOutboxDispatch() }
+                }
+            }
+            // Discovery is read-only. A deployment lacking canonical authority
+            // remains on the same local FIFO without any extra POST.
+            guard let capability = try? await self.api.runRecoveryCapabilities(),
+                  capability.unknownResolutionSupported, capability.idempotencySupported,
+                  capability.durableStatusRetentionSeconds != nil,
+                  !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
+                  self.canSendWhileRunning, self.streamID == current,
+                  let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+                  self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }) else { return }
+            var next = self.queuedTurns
+            let key = next[index].submissionKey ?? RunSubmissionIdentity.make()
+            next[index].submissionKey = key
+            next[index].submittedAt = Date().timeIntervalSince1970
+            next[index].delivery = .submitting
+            // The earlier Run can still be writing history; no history
+            // boundary is asserted for a server-queued admission.
+            next[index].historyEnd = nil
+            next[index].knownIDs = Self.recoveryKnownIDs(in: self.buffer.messages)
+            guard self.commitQueueMutation(next) else { return }
+            let exact = next[index]
+            do {
+                let received = try await self.api.enqueueAdmittedNativeTurn(
+                    sessionID: self.sessionID, text: exact.text, attachments: exact.attachments,
+                    reasoningEffort: exact.admittedReasoningEffort, submissionKey: key,
+                    isCurrent: { [weak self] in
+                        guard let self else { return false }
+                        return !self.runtimeRetired && !self.suspended &&
+                            self.serverQueueDeliveryID == id &&
+                            self.queuedTurns.contains(where: { $0.id == id &&
+                                $0.delivery == .submitting && $0.submissionKey == key })
+                    })
+                guard !self.runtimeRetired,
+                      let i = self.queuedTurns.firstIndex(where: { $0.id == id &&
+                          $0.submissionKey == key && $0.delivery == .submitting }) else { return }
+                var updated = self.queuedTurns
+                if let run = received {
+                    guard !run.isEmpty, run != current,
+                          !updated.contains(where: { $0.acceptedRunID == run }) else {
+                        throw ChatCoreError.malformed("duplicate queued Run identity")
+                    }
+                    updated[i].acceptedRunID = run
+                    updated[i].delivery = .accepted
+                    accepted = self.commitQueueMutation(updated)
+                } else {
+                    // nil is a capability refusal before any POST.
+                    updated[i].delivery = .waiting
+                    updated[i].submittedAt = nil
+                    _ = self.commitQueueMutation(updated)
+                }
+            } catch {
+                guard !self.runtimeRetired,
+                      let i = self.queuedTurns.firstIndex(where: { $0.id == id &&
+                          $0.submissionKey == key && $0.delivery == .submitting }) else { return }
+                var updated = self.queuedTurns
+                updated[i].delivery = .uncertain
+                updated[i].automaticAfterStreamID = nil
+                _ = self.commitQueueMutation(updated)
+                self.pauseQueueForRecovery()
+                self.notice = "排队消息是否送达尚未确认，原消息已保留。"
+            }
+        }
+    }
+
+    /// The remote task is already accepted, so adoption is observation,
+    /// not another POST. It is independent of local queue pause.
+    private func adoptServerFIFOHead() -> Bool {
+        guard !runtimeRetired, !suspended, !running, !readOnly,
+              !recoveryRecordsUnreadable, !reconciling,
+              !gate.isRunning, !gate.uncertain, pendingSend == nil,
+              activeTurnRecovery == nil, serverQueueDeliveryID == nil,
+              let store = draftStore, let head = queuedTurns.first,
+              head.delivery == .accepted, let run = head.acceptedRunID,
+              let key = head.submissionKey, RunSubmissionIdentity.valid(key) else { return false }
+        let command = head.attachments.isEmpty ? ChatSlashCommand.parse(head.text) : nil
+        var receipt = ActiveTurnRecovery(runID: run, historyEnd: nil,
+            knownIDs: head.knownIDs, text: head.text,
+            attachmentPaths: Set(head.attachments.map(\.path)),
+            pendingSendID: head.localMessageID, queuedTurnID: head.id,
+            submissionKey: key, submittedAt: head.submittedAt)
+        if let command {
+            switch command.kind {
+            case .compress, .reset: receipt.commandAllowsEmptyReply = true
+            case .other: break
+            }
+        }
+        guard let data = try? JSONEncoder().encode(receipt) else { return false }
+        let saved = store.saveActiveRun(data)
+        guard saved.succeeded else {
+            recordLocalWrite(saved, record: .activeRun)
+            pauseQueueForRecovery()
+            return false
+        }
+        recordSuccessfulLocalWrite(record: .activeRun)
+        activeTurnRecovery = receipt
+        guard api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: run) else {
+            gate.store = .degraded(reason: "queued Run index not saved")
+            pauseQueueForRecovery()
+            scheduleAutomaticReconciliation()
+            return false
+        }
+        if !settleAcceptedReceipt(receipt) {
+            gate.pending = .acceptedUnretired
+            pauseQueueForRecovery()
+        }
+        cancelArchiveBackfill()
+        confirmedHistoryEnd = nil
+        activeTurnHistoryBoundary = nil
+        pendingSlashCommand = command
+        lastEventID = nil
+        var turn = ChatTranscript()
+        turn.messages = buffer.messages
+        if !turn.messages.contains(where: { $0.id == head.localMessageID }) {
+            turn.messages.append(ChatMessage(id: head.localMessageID, role: "user",
+                content: head.text, timestamp: head.admittedAt,
+                attachmentPaths: head.attachments.map(\.path), delivery: .accepted))
+        }
+        turn.tools = buffer.tools
+        buffer = turn
+        gate.resetRunForNewTransaction()
+        streamID = run
+        flush()
+        attach(streamID: run)
+        return true
     }
 
     @discardableResult
@@ -324,6 +478,8 @@ extension NativeChatModel {
     func flushQueuedIfNeeded(completedStreamID: String? = nil, expectedTurnID: String? = nil) async -> Bool {
         guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged,
               expectedTurnID == nil || queuedTurns.first?.id == expectedTurnID else { return false }
+        if queuedTurns.first?.delivery == .accepted { return adoptServerFIFOHead() }
+        guard serverQueueDeliveryID == nil else { return false }
         // Removing a submitting entry is owned by the completion path. It
         // must never be dispatched again from a foreground/load callback.
         switch ChatQueueDispatchPlan.make(
@@ -406,7 +562,8 @@ extension NativeChatModel {
     func removeQueuedTurn(id: String) {
         guard queueEditingTurnID == nil, !reconciling else { return }
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
-        guard queuedTurns[index].delivery != .submitting else { return }
+        guard queuedTurns[index].delivery != .submitting,
+              queuedTurns[index].delivery != .accepted else { return }
         var next = queuedTurns
         next.remove(at: index)
         commitQueueMutation(next)
@@ -597,8 +754,10 @@ extension NativeChatModel {
     func retireAcceptedQueueTurn(id: String, nextRunID: String, submissionKey: String? = nil) -> Bool {
         guard !queueRecoveryUnreadable else { return false }
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return true }
-        guard queuedTurns[index].needsReconcile,
-              queuedTurns[index].submissionKey == submissionKey else { return false }
+        guard queuedTurns[index].submissionKey == submissionKey,
+              queuedTurns[index].needsReconcile ||
+                (queuedTurns[index].delivery == .accepted && queuedTurns[index].acceptedRunID == nextRunID)
+              else { return false }
         var next = queuedTurns
         next.remove(at: index)
         if index == 0, !next.isEmpty, next[0].delivery == .waiting {
@@ -657,7 +816,8 @@ extension NativeChatModel {
         guard !trimmed.isEmpty, let index = queuedTurns.firstIndex(where: { $0.id == id }) else {
             return false
         }
-        guard queuedTurns[index].delivery != .submitting else { return false }
+        guard queuedTurns[index].delivery != .submitting,
+              queuedTurns[index].delivery != .accepted else { return false }
         // Editing a turn whose POST may already have reached the server would
         // bypass the recovery evidence: the edited text can no longer match the
         // delivered row. Require explicit reconcile/discard first.
@@ -689,7 +849,7 @@ extension NativeChatModel {
     func moveQueuedTurn(id: String, before targetID: String) {
         guard queueEditingTurnID == nil, !reconciling,
               !queuedTurns.contains(where: { $0.delivery == .submitting }), id != targetID,
-              let source = queuedTurns.firstIndex(where: { $0.id == id }),
+              let source = queuedTurns.firstIndex(where: { $0.id == id && $0.delivery != .accepted }),
               let target = queuedTurns.firstIndex(where: { $0.id == targetID }) else { return }
         var next = queuedTurns
         let turn = next.remove(at: source)
@@ -709,8 +869,10 @@ extension NativeChatModel {
         // 于是「清空全部排队消息」会把正在 POST 的那条一起删掉。那条记录的
         // `historyEnd` / `knownIDs` 是重启后核对「到底发出去没有」的唯一证据：
         // 删了之后只剩两种坏选择——当没发（可能重复执行）或永久卡住。
-        let inFlight = Set(queuedTurns.filter { $0.delivery == .submitting }.map(\.id))
-        guard inFlight.isSubset(of: Set(turns.map(\.id))) else {
+        let inFlight = Set(queuedTurns.filter { $0.delivery == .submitting || $0.delivery == .accepted }.map(\.id))
+        let oldAccepted = queuedTurns.filter { $0.delivery == .accepted }
+        guard inFlight.isSubset(of: Set(turns.map(\.id))),
+              turns.filter({ $0.delivery == .accepted }) == oldAccepted else {
             queueClearRefusal = "有 \(inFlight.count) 条消息正在发送，无法清除；请等结果出来再试。"
             return
         }
@@ -771,7 +933,7 @@ extension NativeChatModel {
         guard !runtimeRetired, !reconciling, queueEditingTurnID == nil,
               !running, !submitting, !loading, !syncing, !stopping,
               let selected = queuedTurns.first(where: { $0.id == id }),
-              selected.delivery != .submitting else { return false }
+              selected.delivery != .submitting, selected.delivery != .accepted else { return false }
         if let first = queuedTurns.first, first.id != id {
             moveQueuedTurn(id: id, before: first.id)
         }

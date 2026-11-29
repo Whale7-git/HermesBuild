@@ -20,7 +20,7 @@ struct ChatQueueManager: View {
     }
     private var queueStatus: ChatQueueStatus { ChatQueueStatus(turns: model.queuedTurns) }
     private var hasSubmittingTurn: Bool {
-        model.queuedTurns.contains { $0.delivery == .submitting }
+        model.queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .accepted }
     }
     private var hasUnsavedEdit: Bool {
         QueueEditorExitPolicy.needsDiscardConfirmation(
@@ -122,7 +122,7 @@ struct ChatQueueManager: View {
                         } else {
                             queueRow(turn, index: index)
                                 .moveDisabled(editingID != nil || turn.delivery != .waiting)
-                                .deleteDisabled(editingID != nil || turn.delivery == .submitting)
+                                .deleteDisabled(editingID != nil || turn.delivery == .submitting || turn.delivery == .accepted)
                         }
                     }
                     .onMove(perform: move)
@@ -190,7 +190,7 @@ struct ChatQueueManager: View {
                     .padding(.leading, 42)
             }
             if turn.delivery != .waiting {
-                Label(turn.steerRunID != nil
+                Label(turn.delivery == .accepted ? "服务端已受理，等待执行" : turn.steerRunID != nil
                       ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
                       : (turn.delivery == .submitting ? "正在提交，等待服务端受理"
                          : "发送结果未确认；重试前请先同步会话"),
@@ -229,7 +229,7 @@ struct ChatQueueManager: View {
                           systemImage: turn.delivery == .uncertain
                               ? "arrow.clockwise" : "paperplane")
                 }
-                .disabled(turn.steerRunID != nil || turn.delivery == .submitting || recoveringID != nil || editingID != nil
+                .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
                           || (turn.delivery != .uncertain && !canDispatch))
             }
             .font(.caption)
@@ -309,6 +309,7 @@ struct ChatQueueManager: View {
         case .waiting: return "待发送消息"
         case .submitting: return "正在提交的消息"
         case .uncertain: return "发送结果未确认的消息"
+        case .accepted: return "服务端已受理的消息"
         }
     }
 

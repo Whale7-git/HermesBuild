@@ -547,7 +547,8 @@ extension NativeChatModel {
             : (outcome == .completed ? nil : outcome?.notice)
         flush()
         scheduleArchiveBackfill()
-        if outcome == .completed && !verifiedStop && !userConfirmedEnded && !restoreAutomaticQueue {
+        if queuedTurns.first?.delivery == .accepted ||
+            (outcome == .completed && !verifiedStop && !userConfirmedEnded && !restoreAutomaticQueue) {
             requestOutboxDispatch()
         }
         recordRuntimeLog(.info, "run-settlement", "outcome=\(outcome?.rawValue ?? "user-confirmed") run=\(gate.run.label) pending=\(gate.pending.label) store=\(gate.store.label) historyFresh=\(gate.historyFresh)")

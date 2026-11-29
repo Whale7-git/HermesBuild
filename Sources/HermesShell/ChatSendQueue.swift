@@ -48,6 +48,8 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var admittedReasoningEffort: String?
     /// Non-nil denotes a steer receipt, not an ordinary Run submission.
     var steerRunID: String?
+    /// A server-side FIFO admission, independent of the currently displayed Run.
+    var acceptedRunID: String?
 
     init(id: String = "queued-" + UUID().uuidString, text: String,
          attachments: [ChatAttachmentPayload], composerText: String,
@@ -56,7 +58,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
          historyEnd: Int? = nil, knownIDs: Set<String> = [],
          submittedAt: Double? = nil, submissionKey: String? = nil,
          admittedAt: Double? = nil, admittedReasoningEffort: String? = nil,
-         steerRunID: String? = nil) {
+         steerRunID: String? = nil, acceptedRunID: String? = nil) {
         self.id = id
         self.text = text
         self.attachments = attachments
@@ -71,6 +73,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.admittedAt = admittedAt
         self.admittedReasoningEffort = admittedReasoningEffort
         self.steerRunID = steerRunID
+        self.acceptedRunID = acceptedRunID
     }
 
     var isWaiting: Bool { delivery == .waiting }
@@ -179,12 +182,14 @@ enum ChatQueuedDelivery: String, Equatable {
     case waiting
     case submitting
     case uncertain
+    case accepted
 
     var statusLabel: String? {
         switch self {
         case .waiting: nil
         case .submitting: "正在提交"
         case .uncertain: "结果待核对"
+        case .accepted: "服务端已受理"
         }
     }
 }
@@ -195,8 +200,9 @@ struct ChatQueueStatus: Equatable {
     let waiting: Int
     let submitting: Int
     let uncertain: Int
+    let accepted: Int
 
-    var total: Int { waiting + submitting + uncertain }
+    var total: Int { waiting + submitting + uncertain + accepted }
     var needsAttention: Bool { uncertain > 0 }
     var isEmpty: Bool { total == 0 }
 
@@ -204,16 +210,19 @@ struct ChatQueueStatus: Equatable {
         var waiting = 0
         var submitting = 0
         var uncertain = 0
+        var accepted = 0
         for turn in turns {
             switch turn.delivery {
             case .waiting: waiting += 1
             case .submitting: submitting += 1
             case .uncertain: uncertain += 1
+            case .accepted: accepted += 1
             }
         }
         self.waiting = waiting
         self.submitting = submitting
         self.uncertain = uncertain
+        self.accepted = accepted
     }
 
     var summary: String {
@@ -222,6 +231,7 @@ struct ChatQueueStatus: Equatable {
         if waiting > 0 { parts.append("\(waiting) 条待发送") }
         if submitting > 0 { parts.append("\(submitting) 条正在提交") }
         if uncertain > 0 { parts.append("\(uncertain) 条待核对") }
+        if accepted > 0 { parts.append("\(accepted) 条已交付") }
         return parts.joined(separator: " · ")
     }
 
@@ -233,6 +243,7 @@ struct ChatQueueStatus: Equatable {
         if submitting > 0 {
             return "\(total) 条 · \(submitting) 条正在提交"
         }
+        if accepted > 0 { return "\(total) 条 · \(accepted) 条已交付" }
         return "\(total) 条待发送"
     }
 }
@@ -293,6 +304,7 @@ enum ChatSendQueueCodec {
          "submitted_at": turn.submittedAt ?? NSNull()]
         if let key = turn.submissionKey { value["submission_key"] = key }
         if let run = turn.steerRunID { value["steer_run_id"] = run }
+        if let run = turn.acceptedRunID { value["accepted_run_id"] = run }
         if let admitted = turn.admittedAt {
             value["admitted_at"] = admitted
             value["admitted_reasoning_effort"] = turn.admittedReasoningEffort as Any? ?? NSNull()
@@ -384,6 +396,16 @@ enum ChatSendQueueCodec {
                   attachments.isEmpty, submissionKey == nil, admittedAt != nil else { return nil }
             steerRunID = run
         } else { steerRunID = nil }
+        let acceptedRunID: String?
+        if let raw = object["accepted_run_id"] {
+            guard let run = raw as? String, !run.isEmpty, delivery == .accepted,
+                  submissionKey != nil, submittedAt != nil, admittedAt != nil,
+                  steerRunID == nil else { return nil }
+            acceptedRunID = run
+        } else {
+            guard delivery != .accepted else { return nil }
+            acceptedRunID = nil
+        }
         return ChatQueuedTurn(id: id, text: text, attachments: attachments,
                               composerText: composerText,
                               origin: object["system_placeholder"] as? Bool == true
@@ -392,7 +414,8 @@ enum ChatSendQueueCodec {
                               delivery: delivery, historyEnd: historyEnd,
                               knownIDs: knownIDs, submittedAt: submittedAt,
                               submissionKey: submissionKey, admittedAt: admittedAt,
-                              admittedReasoningEffort: admittedReasoningEffort, steerRunID: steerRunID)
+                              admittedReasoningEffort: admittedReasoningEffort, steerRunID: steerRunID,
+                              acceptedRunID: acceptedRunID)
     }
 }
 
@@ -432,9 +455,10 @@ enum ChatQueueOrdering {
 
     private static func priority(_ delivery: ChatQueuedDelivery) -> Int {
         switch delivery {
-        case .uncertain: return 0
-        case .submitting: return 1
-        case .waiting: return 2
+        case .accepted: return 0
+        case .uncertain: return 1
+        case .submitting: return 2
+        case .waiting: return 3
         }
     }
 

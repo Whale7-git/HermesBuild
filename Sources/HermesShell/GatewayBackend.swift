@@ -763,6 +763,26 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
     func startAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
         submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard let result = try await submitAdmittedRequest(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort,
+            submissionKey: submissionKey, requireFIFO: false, isCurrent: isCurrent) else {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        return result
+    }
+
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
+        try await submitAdmittedRequest(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort,
+            submissionKey: submissionKey, requireFIFO: true, isCurrent: isCurrent)
+    }
+
+    private func submitAdmittedRequest(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, requireFIFO: Bool,
+        isCurrent: @MainActor () -> Bool) async throws -> String? {
         guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
@@ -770,6 +790,16 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
         let before = try? await runRecoveryCapabilities()
+        if requireFIFO {
+            // Current official capabilities advertise resolve-unknown only
+            // under canonical session authority; that same authority owns
+            // the Runs FIFO (api_server_runs._admit_run_to_authority).
+            // Durable idempotency alone does not imply FIFO.
+            guard let before, before.unknownResolutionSupported,
+                  before.idempotencySupported,
+                  before.durableStatusRetentionSeconds != nil,
+                  isCurrent(), !Task.isCancelled else { return nil }
+        }
         guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
         let started = ProcessInfo.processInfo.systemUptime
         let data: Data
@@ -795,7 +825,18 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             // Exactly one recovery attempt, no recursion and no unkeyed fallback.
             data = try await perform(request)
         }
+        if requireFIFO { return try decodeAcceptedRun(data, sessionID: sessionID) }
         return try recordAcceptedRun(data, sessionID: sessionID)
+    }
+
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
+        guard !runID.isEmpty, !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
+              runStore.runID(for: sessionID).map({ $0 == runID }) ?? true,
+              runStore.unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
+        if runStore.runID(for: sessionID) == runID ||
+            runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
+        runStore.remember(runID: runID, sessionID: sessionID)
+        return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
     }
 
     private static func isReplayableTransportFailure(_ error: Error) -> Bool {
@@ -810,12 +851,17 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return false
     }
 
-    private func recordAcceptedRun(_ data: Data, sessionID: String) throws -> String {
+    private func decodeAcceptedRun(_ data: Data, sessionID: String) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let runID = root["run_id"] as? String, !runID.isEmpty,
               root["session_id"].map({ ($0 as? String) == sessionID }) ?? true else {
             throw APIError.badResponse
         }
+        return runID
+    }
+
+    private func recordAcceptedRun(_ data: Data, sessionID: String) throws -> String {
+        let runID = try decodeAcceptedRun(data, sessionID: sessionID)
         runStore.remember(runID: runID, sessionID: sessionID)
         clearFailedRunProbes(runID: runID)
         return runID

@@ -302,6 +302,9 @@ final class NativeChatModel: ObservableObject {
     /// A cold offscreen owner may read history and attach SSE, but cannot
     /// dispatch an original turn or queued POST before a presentation claims it.
     var recoveryOnly = false
+    /// One transport owner for concurrent server FIFO admission. The durable
+    /// row, not this transient ticket, records what happened across restart.
+    var serverQueueDeliveryID: String?
     /// Presentation priority affects read-only polling, not send authority.
     var recoveryPresentationVisible = true
 
@@ -432,7 +435,14 @@ final class NativeChatModel: ObservableObject {
                     api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID,
                                                    outcome: outcome)
                 } else {
-                    api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                    if queuedTurns.contains(where: {
+                        $0.id == receipt.queuedTurnID && $0.acceptedRunID == receipt.runID &&
+                        $0.submissionKey == receipt.submissionKey
+                    }) {
+                        _ = api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                    } else {
+                        api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                    }
                 }
             }
             if api.separatesRunAndHistory {
@@ -452,7 +462,14 @@ final class NativeChatModel: ObservableObject {
                 if let outcome = receipt.terminalStatus {
                     api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
                 } else {
-                    api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                    if queuedTurns.contains(where: {
+                        $0.id == receipt.queuedTurnID && $0.acceptedRunID == receipt.runID &&
+                        $0.submissionKey == receipt.submissionKey
+                    }) {
+                        _ = api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                    } else {
+                        api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                    }
                 }
             }
             return try await api.fetchSessionRunEvidence(sessionID: sessionID)
@@ -869,7 +886,7 @@ final class NativeChatModel: ObservableObject {
             return turn
         })
         // Do not treat a durable, never-submitted admission as a failed POST.
-        if queuedTurns.contains(where: { !$0.isUnsubmittedAdmission }) {
+        if queuedTurns.contains(where: { !$0.isUnsubmittedAdmission && $0.delivery != .accepted }) {
             pauseQueueForRecovery()
         }
     }

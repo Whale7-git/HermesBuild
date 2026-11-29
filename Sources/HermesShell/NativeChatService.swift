@@ -96,6 +96,13 @@ protocol NativeChatService:AnyObject {
     func startAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
         submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String
+    /// Returns nil only when capability discovery refused before a POST.
+    /// A returned Run is durably tracked by the caller's Outbox, not the
+    /// currently displayed Run index.
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String?
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool
     func stopNativeTurn(streamID:String) async throws
     /// 运行中追加引导。nil 表示已受理；非 nil 是服务端的降级原因。
     /// 必须在协议里声明：否则调用按静态类型派发，只会命中 extension 的默认实现。
@@ -115,6 +122,11 @@ protocol NativeChatService:AnyObject {
 }
 
 extension NativeChatService {
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? { nil }
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool { false }
+
     func startAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
         submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {

@@ -36,6 +36,7 @@ struct MessageOutbox: Equatable {
             case .waiting: delivery = .queued
             case .submitting: delivery = .submitting
             case .uncertain: delivery = .outboxUncertain
+            case .accepted: delivery = .accepted
             }
             return ChatMessage(id: entry.localMessageID, role: "user",
                 content: entry.text, timestamp: entry.admittedAt,
