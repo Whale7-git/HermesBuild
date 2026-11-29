@@ -162,9 +162,9 @@ struct ChatTaskPanel: View {
                 }
             }
             .scrollContentBackground(.hidden).background(AppTheme.canvas)
-            .onReceive(model.$transcript.combineLatest(model.$phase, model.$gate.map(\.uncertain).removeDuplicates(), model.$suspended)) { values in
-                let (transcript, phase, uncertain, suspended) = values
-                let live = phase.isRunning && phase.isConnected && !uncertain && !suspended && !transcript.terminal
+            .onReceive(model.$transcript.combineLatest(model.timelineRuntimePublisher)) { values in
+                let (transcript, runtime) = values
+                let live = runtime.toolsAreLive && !transcript.terminal
                 if let identity = transcript.transcriptStructureID,
                    identity == projectedStructureID, live == projectedLive { return }
                 projectedStructureID = transcript.transcriptStructureID

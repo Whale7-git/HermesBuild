@@ -56,23 +56,13 @@ final class ChatTimelineProjection: ObservableObject {
     private var protectedLeadingTurnIDs = Set<String>()
 
     init(model: NativeChatModel) {
-        // 相位收敛后，原来订阅 5 个布尔（running/uncertain/reconnecting/suspended/
-        // streamConnected）改成订阅一个 phase + 两个正交事实。组合逻辑仍然只有
-        // 这一处，但因为相位互斥，不会出现「running 与 reconnecting 同时为真」
-        // 这种原先会让 live 判断失真的组合。
-        let live = model.$phase
-            .combineLatest(model.$gate.map(\.uncertain).removeDuplicates(), model.$suspended)
-            .map { phase, uncertain, suspended in
-                phase.isRunning && phase.isConnected && !uncertain && !suspended
-            }
-            .removeDuplicates()
-        subscription = model.$transcript.combineLatest(model.$phase, live, model.$messageOutbox.removeDuplicates())
-            .map { transcript, phase, toolsAreLive, outbox in
+        subscription = model.$transcript.combineLatest(model.timelineRuntimePublisher)
+            .map { transcript, runtime in
                 Source(messages: transcript.messages, tools: transcript.tools,
                        notices: transcript.notices,
-                       outboxMessages: outbox.displayMessages(excluding: transcript.messages),
-                       running: phase.isRunning && !transcript.terminal,
-                       toolsAreLive: toolsAreLive && !transcript.terminal,
+                       outboxMessages: runtime.outbox.displayMessages(excluding: transcript.messages),
+                       running: runtime.running && !transcript.terminal,
+                       toolsAreLive: runtime.toolsAreLive && !transcript.terminal,
                        transcriptRevision: transcript.transcriptRevision,
                        transcriptStructureRevision: transcript.transcriptStructureRevision,
                        transcriptStructureID: transcript.transcriptStructureID)
@@ -233,5 +223,31 @@ final class ChatTimelineProjection: ObservableObject {
             updated[index] = value
         }
         return updated
+    }
+}
+
+
+/// Read-only projection of independent transport and delivery owners. All
+/// values come from publisher emissions, not a reread of @Published storage
+/// inside its willSet notification.
+struct ChatTimelineRuntime: Equatable {
+    let outbox: MessageOutbox
+    let running: Bool
+    let toolsAreLive: Bool
+}
+
+extension NativeChatModel {
+    var timelineRuntimePublisher: AnyPublisher<ChatTimelineRuntime, Never> {
+        $streamActivity.combineLatest($observedRun, $messageOutbox, $suspended)
+            .map { stream, run, outbox, suspended in
+                let running = outbox.submissionInFlight || stream != .detached
+                let uncertain = run.isUnknown || outbox.hasUnresolvedDelivery ||
+                    (run.isActive && !running)
+                return ChatTimelineRuntime(outbox: outbox, running: running,
+                    toolsAreLive: running && stream == .streaming(connected: true) &&
+                        !uncertain && !suspended)
+            }
+            .removeDuplicates()
+            .eraseToAnyPublisher()
     }
 }
