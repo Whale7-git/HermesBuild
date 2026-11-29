@@ -32,6 +32,98 @@ extension ModelTests {
         print("OUTBOX_TIMELINE_OVERLAY_PASS")
     }
 
+    static func outboxQueueMutationTests() {
+        let first = ChatQueuedTurn(
+            id: "first", text: "first", attachments: [],
+            composerText: "first", origin: .userInput,
+            automaticAfterStreamID: "stream-a", admittedAt: 1)
+        let second = ChatQueuedTurn(
+            id: "second", text: "second", attachments: [],
+            composerText: "second", origin: .userInput,
+            automaticAfterStreamID: "stream-a", admittedAt: 2)
+        let accepted = ChatQueuedTurn(
+            id: "accepted", text: "accepted", attachments: [],
+            composerText: "accepted", origin: .userInput,
+            automaticAfterStreamID: nil, delivery: .accepted,
+            admittedAt: 3, acceptedRunID: "run-accepted")
+        let submitting = ChatQueuedTurn(
+            id: "submitting", text: "submitting", attachments: [],
+            composerText: "submitting", origin: .userInput,
+            automaticAfterStreamID: nil, delivery: .submitting,
+            admittedAt: 4)
+
+        var outbox = MessageOutbox()
+        precondition(outbox.commit([first, second, accepted, submitting], to: nil).succeeded)
+
+        precondition(outbox.removingQueuedTurn(id: "first") ==
+            .replacement([second, accepted, submitting]))
+        precondition(outbox.removingQueuedTurn(id: "accepted") == .rejected(.protected))
+        precondition(outbox.removingQueuedTurn(id: "submitting") == .rejected(.protected))
+        precondition(outbox.removingQueuedTurn(id: "missing") == .rejected(.missing))
+
+        guard case .replacement(let edited) = outbox.editingQueuedTurn(
+            id: "first", composerText: "edited", attachmentOnlyText: "Attachment") else {
+            preconditionFailure("a waiting row must be editable")
+        }
+        precondition(edited.first?.text == "edited" &&
+            edited.first?.automaticAfterStreamID == "stream-a" &&
+            edited.first?.admittedAt == first.admittedAt,
+            "editing preserves the admitted request identity and stream dependency")
+        precondition(outbox.editingQueuedTurn(
+            id: "accepted", composerText: "edited",
+            attachmentOnlyText: "Attachment") == .rejected(.invalid))
+
+        guard case .replacement(let updated) = outbox.updatingQueuedTurn(
+            id: "second", text: " updated ") else {
+            preconditionFailure("a waiting row must accept non-empty text")
+        }
+        precondition(updated[1].text == "updated" &&
+            updated[1].submissionKey == nil &&
+            updated[1].historyEnd == nil,
+            "text replacement clears submission proof while retaining row identity")
+        precondition(outbox.updatingQueuedTurn(id: "second", text: " ") == .rejected(.invalid))
+        precondition(outbox.updatingQueuedTurn(
+            id: "accepted", text: "edited") == .rejected(.protected))
+
+        var movableOutbox = MessageOutbox()
+        precondition(movableOutbox.commit([first, second, accepted], to: nil).succeeded)
+        guard case .replacement(let moved) = movableOutbox.movingQueuedTurn(
+            id: "second", before: "first") else {
+            preconditionFailure("waiting rows may move when no POST is in flight")
+        }
+        precondition(moved.map(\.id) == ["accepted", "second", "first"])
+        precondition(outbox.movingQueuedTurn(id: "second", before: "first") ==
+            .rejected(.protected))
+        precondition(movableOutbox.movingQueuedTurn(
+            id: "first", before: "first") == .rejected(.invalid))
+        precondition(movableOutbox.movingQueuedTurn(
+            id: "accepted", before: "first") == .rejected(.missing))
+        precondition(movableOutbox.movingQueuedTurn(
+            id: "first", before: "missing") == .rejected(.missing))
+
+        precondition(outbox.replacingQueuedTurns([]) == .rejected(.protected))
+        precondition(outbox.replacingQueuedTurns([first, first, accepted, submitting]) ==
+            .rejected(.invalid))
+        precondition(outbox.replacingQueuedTurns([first, second, accepted]) ==
+            .rejected(.protected))
+        var changedAccepted = accepted
+        changedAccepted.text = "changed"
+        precondition(outbox.replacingQueuedTurns(
+            [first, second, changedAccepted, submitting]) == .rejected(.conflicting))
+        precondition(movableOutbox.replacingQueuedTurns(
+            [second, first, accepted]) ==
+            .replacement([accepted, second, first]))
+        precondition(outbox.replacingQueuedTurns(
+            [second, first, accepted, submitting]) == .rejected(.invalid))
+
+        let unchanged = outbox.entries
+        precondition(outbox.replacingQueuedTurns(Array(repeating: first, count: 21)) ==
+            .rejected(.invalid))
+        precondition(outbox.entries == unchanged,
+            "pure queue policies never publish a rejected snapshot")
+        print("OUTBOX_QUEUE_MUTATION_POLICY_PASS")
+    }
+
     @MainActor static func outboxDeliveryTests() {
         let model = NativeChatModel(sessionID: "policy", api: DeliveryPolicyService())
         model.readOnly = false
