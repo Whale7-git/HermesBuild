@@ -1990,20 +1990,30 @@ import Foundation
     // 删了就只剩两种坏选择：当没发（可能重复执行）或永久卡住。
     do {
         let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
         let model = NativeChatModel(sessionID: "queue-clear", api: service)
-        await model.load(); model.draft = "active"; _ = await model.send()
-        model.sendMode = .queue
-        model.draft = "waiting-one"; _ = await model.send()
-        model.draft = "waiting-two"; _ = await model.send()
+        await model.load()
 
-        // 手工把第一条标成「正在提交」，模拟 POST 在途。
-        // 不能走 `setQueuedTurns`：那个入口本身就会拒绝含 `.submitting` 的新数组
-        // （那是它的另一条既有守卫），所以这里直接改模型持有的队列。
-        precondition(model.queuedTurns.count == 2)
+        // Use the production admission path and suspend its network step. The
+        // persisted row is genuinely `.submitting`; the test never writes the
+        // read-only Outbox projection directly.
+        model.draft = "active"
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
+        model.setQueueAutomaticDispatchPaused(true)
+        model.draft = "waiting-one"
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted && model.queuedTurns.count == 2)
+        model.setQueueAutomaticDispatchPaused(false)
+        try await ModelTests.eventually {
+            service.pendingCanonicalStart != nil &&
+                model.queuedTurns.first?.delivery == .submitting
+        }
+        model.setQueueAutomaticDispatchPaused(true)
         let inFlight = model.queuedTurns[0]
-        model.queuedTurns[0].delivery = .submitting
         precondition(model.queuedTurns[0].delivery == .submitting,
-                     "the test fixture could not mark a turn as submitting")
+                     "the production path must expose the durable in-flight row")
 
         // 清空全部：必须整体拒绝，而不是静默清空。
         model.setQueuedTurns([])
@@ -2016,7 +2026,12 @@ import Foundation
 
         // 在途项结束后（POST 有了结果，delivery 回到 waiting），清空应当恢复可用。
         // 这验证了拒绝是「因为确实在途」而不是永久锁死。
-        model.queuedTurns[0].delivery = .waiting
+        service.pendingCanonicalStart?.resume()
+        service.pendingCanonicalStart = nil
+        try await ModelTests.eventually {
+            model.queuedTurns.count == 1 &&
+                model.queuedTurns.first?.id != inFlight.id
+        }
         model.setQueuedTurns([])
         precondition(model.queuedTurns.isEmpty,
                      "once nothing is in flight, clearing works (got \(model.queuedTurns.count) rows)")
@@ -2199,20 +2214,27 @@ import Foundation
     // recovery evidence; the warning expires on a successful mutation.
     do {
         let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
         let model = NativeChatModel(sessionID: "queue-clear-feedback", api: service)
         await model.load()
-        let pending = ChatQueuedTurn(id: "submitting-queue", text: "keep",
-            attachments: [image], composerText: "keep", origin: .userInput,
-            automaticAfterStreamID: nil)
-        model.setQueuedTurns([pending])
-        model.queuedTurns[0].delivery = .submitting
+        model.draft = "keep"
+        let accepted = await model.acceptMessage(attachments: [image])
+        precondition(accepted)
+        try await ModelTests.eventually {
+            service.pendingCanonicalStart != nil &&
+                model.queuedTurns.first?.delivery == .submitting
+        }
+        let pending = model.queuedTurns[0]
         model.setQueuedTurns([])
         precondition(model.queuedTurns.count == 1
                      && model.queuedTurns[0].id == pending.id
                      && model.queuedTurns[0].attachments == [image])
         precondition(model.queueClearRefusal?.contains("正在发送") == true,
                      "in-flight refusal must be visible to queue UI")
-        model.queuedTurns[0].delivery = .waiting
+        service.pendingCanonicalStart?.resume()
+        service.pendingCanonicalStart = nil
+        try await ModelTests.eventually { model.queuedTurns.isEmpty }
         model.setQueuedTurns([])
         precondition(model.queuedTurns.isEmpty && model.queueClearRefusal == nil,
                      "a successful clear retires stale refusal feedback")
