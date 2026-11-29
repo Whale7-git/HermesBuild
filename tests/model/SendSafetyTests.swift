@@ -2006,7 +2006,7 @@ import Foundation
         model.setQueuedTurns([queued])
         model.restorePendingSendForTesting(NativeChatModel.PendingSend(id: "unrelated", text: "same",
             attachments: [], composerText: "same", historyEnd: 0, knownIDs: [],
-            createdAt: 1, origin: .userInput)
+            createdAt: 1, origin: .userInput))
         let receipt = ActiveTurnRecovery(runID: "accepted", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "earlier", queuedTurnID: queued.id)
         model.restoreAcceptedReceiptForTesting(receipt)
@@ -2059,7 +2059,7 @@ import Foundation
         model.setQueuedTurns([queued])
         model.restorePendingSendForTesting(NativeChatModel.PendingSend(id: "same-pending", text: "same",
             attachments: [], composerText: "same", historyEnd: 0, knownIDs: [],
-            createdAt: 1, origin: .userInput, queuedTurnID: queued.id, submissionKey: key)
+            createdAt: 1, origin: .userInput, queuedTurnID: queued.id, submissionKey: key))
         var receipt = ActiveTurnRecovery(runID: "run", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "same-pending",
             queuedTurnID: queued.id, submissionKey: other)
