@@ -929,7 +929,6 @@ extension ModelTests {
         let fixture = try await OutboxAttachmentFixture(
             sessionID: "outbox-eight", itemCount: 8, rejectStageRemoval: true)
         defer { fixture.removeRoot() }
-        let stageURL = fixture.files.outboxAttachmentURL(turnID: fixture.turnID)
         guard let stageBytes = fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value else {
             preconditionFailure("missing original attachment stage")
         }
