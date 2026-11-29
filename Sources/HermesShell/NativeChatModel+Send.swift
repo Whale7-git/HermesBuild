@@ -1566,6 +1566,7 @@ extension NativeChatModel {
         if stillUncertain {
             var retained = pending
             retained.hiddenFromTranscript = true
+            messageOutbox.restorePending(retained)
             _ = persistPendingSend()
         }
         // 原文回填只填空输入框，不覆盖等待期间的新输入；附件占位不是用户文本。

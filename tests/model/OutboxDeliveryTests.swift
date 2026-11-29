@@ -77,6 +77,28 @@ extension ModelTests {
         model.observedRun.observe(.settled(runID: "r2", outcome: .cancelled))
         expect(model.canSend && model.canAcceptMessage, "exact terminal settles independently")
         model.disconnect()
+
+        let ownershipRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesAttachmentOwnership-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: ownershipRoot) }
+        let ownershipFiles = LocalDataFileStore(
+            instanceID: "attachment-ownership", accountScope: "account",
+            sessionID: "policy", rootDirectory: ownershipRoot)
+        let ownershipStore = ChatDraftStore(
+            instanceID: "attachment-ownership", accountScope: "account",
+            sessionID: "policy", fileStore: ownershipFiles)
+        var outbox = MessageOutbox()
+        outbox.markAttachmentOwnershipUnverified()
+        expect(outbox.hasUnresolvedDelivery && outbox.storageHealth == .ok,
+               "unreadable recovery records block attachment ownership independently")
+        outbox.storageHealth = .degraded(reason: "diskWrite")
+        let reconciliation = outbox.reconcileAttachmentStages(
+            sessionID: "policy", to: ownershipStore)
+        expect(reconciliation.succeeded && !outbox.attachmentOwnershipUnverified,
+               "a verified stage read clears only the attachment-ownership fact")
+        expect(outbox.storageHealth == .degraded(reason: "diskWrite") &&
+               outbox.hasUnresolvedDelivery,
+               "verified attachment ownership cannot erase an unrelated disk failure")
         print("OUTBOX_DELIVERY_POLICY_PASS \(checks) checks")
     }
 

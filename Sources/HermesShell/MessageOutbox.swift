@@ -70,6 +70,7 @@ struct MessageOutbox: Equatable {
     var saveFailed = false
     var clearRefusal: String?
     var storageHealth: OutboxStorageHealth = .ok
+    private(set) var attachmentOwnershipUnverified = false
     private(set) var staleStageTurnIDs: Set<String> = []
     private(set) var unresolvedStageFiles: Set<String> = []
     var stageCleanupFailed: Bool { !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty }
@@ -78,7 +79,8 @@ struct MessageOutbox: Equatable {
         userPaused || recoveryPaused || pausePersistenceFailed
     }
     var hasUnresolvedDelivery: Bool {
-        disposition.unresolved || storageHealth != .ok || stageCleanupFailed
+        disposition.unresolved || storageHealth != .ok ||
+            attachmentOwnershipUnverified || stageCleanupFailed
     }
 
     /// Called only for a restored snapshot or a published model mutation.
@@ -347,6 +349,7 @@ struct MessageOutbox: Equatable {
             storageHealth = .degraded(reason: LocalStoreWriteFailure.corruptFile.rawValue)
             return .failed(.corruptFile)
         }
+        attachmentOwnershipUnverified = false
         return result
     }
 
@@ -355,8 +358,8 @@ struct MessageOutbox: Equatable {
     /// read reconciles the actual stage files. Never invent a stage filename:
     /// the synthetic entry has no filesystem owner and can permanently block
     /// sending after the user explicitly abandons the damaged record.
-    mutating func markAttachmentOwnershipUnverified(_ result: LocalStoreWriteResult) {
-        storageHealth = .degraded(reason: result.failure?.rawValue ?? "corruptFile")
+    mutating func markAttachmentOwnershipUnverified() {
+        attachmentOwnershipUnverified = true
     }
 }
 

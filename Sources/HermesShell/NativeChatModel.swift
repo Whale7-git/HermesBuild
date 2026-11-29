@@ -911,13 +911,7 @@ final class NativeChatModel: ObservableObject {
                 queueRecoveryUnreadable = false
             }
         }
-        if !recoveryRecordsUnreadable, let store = draftStore {
-            let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
-            if !result.succeeded {
-                recordLocalWrite(result, record: .queuedTurns)
-                outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            }
-        }
+        reconcileAttachmentStagesIfRecoveryReadable()
         // An accessible file is not proof of remote absence or completion.
         // 只承认真正恢复出来的事实：坏掉的 pending 字节可能藏着一条已发出的 POST（B），
         // 坏掉的 active-run 记录可能藏着一个仍在服务端执行的 Run（A）；
@@ -936,6 +930,18 @@ final class NativeChatModel: ObservableObject {
             notice = "已恢复本地记录，正在等待联网同步，不会自动重发。"
         }
         return !recoveryRecordsUnreadable
+    }
+
+    /// A successful recovery-record read makes the local attachment stage
+    /// directory the only remaining ownership input. Reconcile it before the
+    /// model observes the recovery as complete so an earlier, unknown-record
+    /// constraint cannot outlive proof that the records and stages are readable.
+    func reconcileAttachmentStagesIfRecoveryReadable() {
+        guard !recoveryRecordsUnreadable, let store = draftStore else { return }
+        let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
+        guard !result.succeeded else { return }
+        recordLocalWrite(result, record: .queuedTurns)
+        outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
     }
 
     private func restoreQueueSnapshot(_ turns: [ChatQueuedTurn]) {
@@ -981,6 +987,7 @@ final class NativeChatModel: ObservableObject {
         guard result.succeeded else { recordLocalWrite(result, record: .pendingSend); return }
         pendingRecoveryUnreadable = false
         if pendingSend == nil { recordSuccessfulLocalWrite(record: .pendingSend) }
+        reconcileAttachmentStagesIfRecoveryReadable()
         // 本地证据已被销毁，但 POST 可能已经到达服务端：仍按「结果未知」处理。
         submissionDisposition = .awaitingDecision
         notice = "已放弃损坏的本地记录，请同步消息后再发送。"
@@ -1435,6 +1442,7 @@ final class NativeChatModel: ObservableObject {
         guard result.succeeded else { recordLocalWrite(result, record: .activeRun); return }
         activeRecoveryUnreadable = false
         recordSuccessfulLocalWrite(record: .activeRun)
+        reconcileAttachmentStagesIfRecoveryReadable()
         pauseQueueForRecovery()
         // 记录被销毁 = 再也无法证明那个 Run 是否还在服务端跑。
         observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
@@ -1655,7 +1663,7 @@ final class NativeChatModel: ObservableObject {
         }
         if let store = draftStore {
             if recoveryRecordsUnreadable {
-                messageOutbox.markAttachmentOwnershipUnverified(.failed(.corruptFile))
+                messageOutbox.markAttachmentOwnershipUnverified()
                 pauseQueueForRecovery()
             } else {
                 let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)

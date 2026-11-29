@@ -421,11 +421,15 @@ extension ModelTests {
         let corruptService = PendingRecoveryService()
         let corrupt = NativeChatModel(sessionID: "test", api: corruptService, draftStore: durable)
         await corrupt.load()
-        precondition(corrupt.pendingRecoveryUnreadable && !corrupt.canSend)
+        precondition(corrupt.pendingRecoveryUnreadable &&
+                     corrupt.messageOutbox.attachmentOwnershipUnverified &&
+                     corrupt.outboxStorageHealth == .ok && !corrupt.canSend)
         precondition(!corrupt.validateLocalData().succeeded)
         precondition(!corrupt.retryQueuePersistence().succeeded)
         corrupt.abandonUnreadablePending()
         precondition(!corrupt.pendingRecoveryUnreadable && corrupt.pendingSend == nil &&
+                     !corrupt.messageOutbox.attachmentOwnershipUnverified &&
+                     corrupt.outboxStorageHealth == .ok &&
                      !corrupt.canSend && corrupt.canAcceptMessage &&
                      corruptService.startCalls == 0,
                      "abandoning corrupt proof never authorizes replay before a fresh sync")
