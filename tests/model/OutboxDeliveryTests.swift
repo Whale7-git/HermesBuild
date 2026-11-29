@@ -138,6 +138,324 @@ extension ModelTests {
         model.disconnect()
         print("OUTBOX_ATTACHMENT_RECEIPT_PASS write failure preserves scoped bytes and rolls forward without re-upload")
     }
+
+    @MainActor static func outboxSubmissionBoundaryTests() async throws {
+        let sessionID = "submission-boundary"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rejectPending = root.appendingPathComponent("reject-pending")
+        let files = LocalDataFileStore(instanceID: "boundary", accountScope: "account",
+            sessionID: sessionID, rootDirectory: root, destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("pending-"),
+                   FileManager.default.fileExists(atPath: rejectPending.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let store = ChatDraftStore(instanceID: "boundary", accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        let service = DeliveryPolicyService()
+        service.carriesIdentity = true
+        let model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
+        model.readOnly = true
+        var batch = AttachmentBatch(sessionID: sessionID)
+        let body = Data("recover the exact attachment and key".utf8)
+        _ = try batch.append(name: "boundary.txt", mime: "text/plain", data: body)
+        let draft = batch.persistedValue
+        precondition(store.saveAttachmentDraft(try JSONEncoder().encode(draft)).succeeded)
+        precondition(await model.acceptMessage(localAttachments: draft))
+        let original = model.queuedTurns[0]
+        model.readOnly = false
+        try Data().write(to: rejectPending)
+        precondition(!await model.flushQueuedIfNeeded(expectedTurnID: original.id))
+        precondition(service.posts.isEmpty && model.pendingSend == nil &&
+            model.queuedTurns.first?.submittedAt != nil &&
+            model.queuedTurns.first?.submissionKey != nil &&
+            store.loadOutboxAttachment(turnID: original.id).value != nil,
+            "a crash after the queue reservation retains attachment bytes and the exact submission identity")
+        let persistedQueue = MessageOutbox.restore(from: store).entries
+        precondition(persistedQueue?.first?.submittedAt != nil &&
+            persistedQueue?.first?.submissionKey != nil)
+        model.disconnect()
+
+        let reopened = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
+        await reopened.load()
+        guard let recovered = reopened.pendingSend else { preconditionFailure("missing restored PendingSend") }
+        precondition(recovered.queuedTurnID == original.id &&
+            recovered.submissionKey == reopened.queuedTurns.first?.submissionKey &&
+            recovered.text == original.text && recovered.attachments.isEmpty,
+            "cold recovery rebuilds a PendingSend instead of inventing a new request")
+        precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
+            store.loadOutboxAttachment(turnID: original.id).value != nil &&
+            !await reopened.flushQueuedIfNeeded(expectedTurnID: original.id) && service.posts.isEmpty,
+            "reconstruction never auto-replays the original POST")
+        reopened.disconnect()
+        print("OUTBOX_SUBMISSION_BOUNDARY_PASS reservation retains durable bytes and exact key across cold recovery")
+    }
+
+    @MainActor static func acceptedRetirementBoundaryTests() async throws {
+        let sessionID = "accepted-retirement"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failQueueWrite = root.appendingPathComponent("fail-queue-write")
+        let files = LocalDataFileStore(instanceID: "retirement", accountScope: "account",
+            sessionID: sessionID, rootDirectory: root, destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("queue-"),
+                   FileManager.default.fileExists(atPath: failQueueWrite.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let store = ChatDraftStore(instanceID: "retirement", accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        let key = RunSubmissionIdentity.make()
+        let turn = ChatQueuedTurn(id: "accepted-row", text: "keep the accepted message",
+            attachments: [ChatAttachmentPayload(name: "a.txt", path: "/files/a.txt",
+                mime: "text/plain", size: 1, isImage: false)], composerText: "keep the accepted message",
+            origin: .userInput, automaticAfterStreamID: nil, delivery: .submitting,
+            historyEnd: 0, knownIDs: [], submittedAt: 1, submissionKey: key, admittedAt: 1)
+        precondition(MessageOutbox.persist([turn], to: store).succeeded)
+        let pending = NativeChatModel.PendingSend(id: turn.localMessageID, text: turn.text,
+            attachments: turn.attachments, composerText: turn.composerText, historyEnd: 0,
+            knownIDs: [], createdAt: 1, origin: .userInput, queuedTurnID: turn.id, submissionKey: key)
+        precondition(store.savePending(try JSONEncoder().encode(pending)).succeeded)
+        let receipt = ActiveTurnRecovery(runID: "accepted-run", historyEnd: 0, knownIDs: [],
+            text: turn.text, attachmentPaths: Set(turn.attachments.map(\.path)),
+            pendingSendID: pending.id, queuedTurnID: turn.id, submissionKey: key, submittedAt: 1)
+        precondition(store.saveActiveRun(try JSONEncoder().encode(receipt)).succeeded)
+        try Data().write(to: failQueueWrite)
+
+        let model = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
+        model.setQueuedTurns([turn])
+        precondition(!model.settleAcceptedReceipt(receipt) && model.pendingSend == nil &&
+            model.queuedTurns == [turn] && model.activeTurnRecovery == nil,
+            "a failed repeated queue write is retryable without discarding the accepted receipt")
+        precondition(store.loadActiveRun().value != nil && store.loadPending().value == nil)
+        model.disconnect()
+
+        let restored = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
+        precondition(restored.activeTurnRecovery?.runID == "accepted-run" &&
+            restored.pendingSend == nil && restored.queuedTurns == [turn],
+            "the accepted Run, not a stale pre-POST record, owns cold recovery")
+        try FileManager.default.removeItem(at: failQueueWrite)
+        precondition(restored.settleAcceptedReceipt(receipt) && restored.queuedTurns.isEmpty)
+        restored.disconnect()
+        print("OUTBOX_ACCEPTED_RETIREMENT_PASS failed queue retirement preserves active Run evidence for restart")
+    }
+
+    @MainActor static func outboxAttachmentAcceptanceTests() async throws {
+        try await outboxEightAttachmentRestartTests()
+        try await outboxDraftTransferFailureTests()
+        try await outboxPartialReceiptFailureTests()
+    }
+
+    @MainActor private static func outboxEightAttachmentRestartTests() async throws {
+        let fixture = try OutboxAttachmentFixture(sessionID: "outbox-eight", itemCount: 8)
+        defer { fixture.removeRoot() }
+        let blockedDelete = fixture.root.appendingPathComponent("blocked-stage-delete")
+        try FileManager.default.createDirectory(at: blockedDelete, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: blockedDelete) }
+        try Data("not an attachment envelope".utf8).write(
+            to: blockedDelete.appendingPathComponent("stage.json"))
+        try FileManager.default.createDirectory(
+            at: fixture.store.outboxAttachmentURL(turnID: fixture.turnID),
+            withIntermediateDirectories: true)
+        try FileManager.default.moveItem(
+            at: blockedDelete.appendingPathComponent("stage.json"),
+            to: fixture.store.outboxAttachmentURL(turnID: fixture.turnID))
+
+        let first = OutboxAttachmentModel(sessionID: fixture.sessionID,
+            store: fixture.store, service: fixture.service)
+        let sent = await first.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
+        precondition(sent && fixture.service.posts == [fixture.expectedPayloads],
+                     "all eight attachments must reach one chat POST in their original order")
+        let loaded = fixture.store.loadOutboxAttachment(turnID: fixture.turnID)
+        precondition(!loaded.result.succeeded,
+                     "the fixture must exercise a real stage removal failure")
+        precondition(first.model.queuedTurns.count == 1 &&
+            first.model.queuedTurns[0].stagedAttachments.isEmpty &&
+            first.model.queuedTurns[0].attachments == fixture.expectedPayloads &&
+            first.model.activeTurnRecovery != nil,
+            "an obsolete stage cannot roll back the durably submitted queue or accepted receipt")
+        first.model.disconnect()
+
+        let recovered = OutboxAttachmentModel(sessionID: fixture.sessionID,
+            store: fixture.store, service: fixture.service)
+        precondition(recovered.model.queuedTurns.count == 1 &&
+            recovered.model.queuedTurns[0].attachments == fixture.expectedPayloads &&
+            recovered.model.activeTurnRecovery != nil,
+            "cold restart retains the complete accepted attachment payload independently of the stale stage")
+        let queued = try XCTUnwrap(MessageOutbox.restore(from: fixture.store).entries?.first)
+        precondition(queued.attachments == fixture.expectedPayloads && queued.stagedAttachments.isEmpty)
+        let blockedRetry = await recovered.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
+        precondition(!blockedRetry && fixture.service.posts.count == 1,
+                     "recovery must not issue a duplicate chat POST while the accepted receipt is unresolved")
+        recovered.model.disconnect()
+        try FileManager.default.removeItem(at: fixture.store.outboxAttachmentURL(turnID: fixture.turnID))
+        print("OUTBOX_EIGHT_ATTACHMENT_PASS failed stage cleanup survives cold restart without payload loss or duplicate POST")
+    }
+
+    @MainActor private static func outboxDraftTransferFailureTests() async throws {
+        let sessionID = "outbox-draft-transfer"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failDraftWrite = root.appendingPathComponent("reject-attachment-draft-delete")
+        let files = LocalDataFileStore(instanceID: "outbox-draft-transfer", accountScope: "account",
+            sessionID: sessionID, rootDirectory: root, destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("attachments-"),
+                   FileManager.default.fileExists(atPath: failDraftWrite.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let store = ChatDraftStore(instanceID: "outbox-draft-transfer", accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        var batch = AttachmentBatch(sessionID: sessionID)
+        let body = Data("draft body".utf8)
+        _ = try batch.append(name: "draft.txt", mime: "text/plain", data: body)
+        let draft = batch.persistedValue
+        precondition(store.saveAttachmentDraft(try JSONEncoder().encode(draft)).succeeded)
+        let service = DeliveryPolicyService()
+        let model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
+        model.readOnly = true
+        try Data().write(to: failDraftWrite)
+        precondition(await model.acceptMessage(localAttachments: draft),
+                     "a durable Outbox admission is independent of deleting its old draft")
+        let row = try XCTUnwrap(model.queuedTurns.first)
+        let stage = store.loadOutboxAttachment(turnID: row.id).value
+        precondition(store.loadAttachmentDraft().value != nil && stage != nil && service.posts.isEmpty,
+                     "failed draft deletion retains both durable copies before upload")
+        model.readOnly = false
+        precondition(!(await model.flushQueuedIfNeeded(expectedTurnID: row.id)) &&
+            service.uploaded.isEmpty && service.posts.isEmpty &&
+            store.loadOutboxAttachment(turnID: row.id).value == stage,
+            "upload and chat POST stay blocked while the matching old draft cannot be consumed")
+
+        try FileManager.default.removeItem(at: failDraftWrite)
+        let expected = ChatAttachmentPayload(name: "draft.txt", path: "/files/draft.txt",
+            mime: "text/plain", size: body.count, isImage: false)
+        precondition(await model.flushQueuedIfNeeded(expectedTurnID: row.id) &&
+            service.uploaded == [body] && service.posts == [[expected]] &&
+            store.loadAttachmentDraft().value == nil &&
+            store.loadOutboxAttachment(turnID: row.id).value == nil,
+            "the retry transfers the old draft before uploading and submits its exact receipt once")
+        model.disconnect()
+        print("OUTBOX_DRAFT_TRANSFER_PASS failed draft cleanup blocks upload, then retries without losing bytes")
+    }
+
+    @MainActor private static func outboxPartialReceiptFailureTests() async throws {
+        let fixture = try OutboxAttachmentFixture(sessionID: "outbox-partial-receipts", itemCount: 3)
+        defer { fixture.removeRoot() }
+        let failReceiptWrite = fixture.root.appendingPathComponent("reject-second-receipt")
+        let files = LocalDataFileStore(instanceID: fixture.sessionID, accountScope: "account",
+            sessionID: fixture.sessionID, rootDirectory: fixture.root,
+            destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("outbox-attachment-"),
+                   FileManager.default.fileExists(atPath: failReceiptWrite.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let store = ChatDraftStore(instanceID: fixture.sessionID, accountScope: "account",
+            sessionID: fixture.sessionID, fileStore: files)
+        let first = OutboxAttachmentModel(sessionID: fixture.sessionID,
+            store: store, service: fixture.service)
+        try Data().write(to: failReceiptWrite)
+        precondition(!(await first.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)) &&
+            fixture.service.uploaded == [fixture.bodies[0]] && fixture.service.posts.isEmpty,
+            "the first successful file cannot bypass its durable receipt boundary")
+        var stage = try fixture.stage(turnID: fixture.turnID, store: store)
+        precondition(stage.batch.items.map(\.id) == fixture.draft.items.map(\.id) &&
+            stage.batch.items.allSatisfy { if case .pending = $0.state { return true }; return false } &&
+            zip(stage.batch.items, fixture.bodies).allSatisfy { $0.data == $1 },
+            "a failed receipt write leaves every original staged body intact")
+        let originalStage = store.loadOutboxAttachment(turnID: fixture.turnID).value
+        try FileManager.default.removeItem(at: failReceiptWrite)
+        precondition(!(await first.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)) &&
+            fixture.service.uploaded == [fixture.bodies[0], fixture.bodies[0], fixture.bodies[1]] &&
+            fixture.service.posts.isEmpty,
+            "the runtime receipt avoids repeating the first upload while persisting the second file")
+        stage = try fixture.stage(turnID: fixture.turnID, store: store)
+        guard case .ready(let uploaded) = stage.batch.items[0].state else {
+            preconditionFailure("the first uploaded receipt must survive the second receipt failure")
+        }
+        precondition(ChatAttachmentPayload(uploaded: uploaded) == fixture.expectedPayloads[0] &&
+            stage.batch.items[0].data.isEmpty && stage.batch.items[1].data == fixture.bodies[1] &&
+            stage.batch.items[2].data == fixture.bodies[2],
+            "partial persistence retains the first receipt and all remaining original bodies")
+        precondition(originalStage != store.loadOutboxAttachment(turnID: fixture.turnID).value)
+        first.model.disconnect()
+
+        let recovered = OutboxAttachmentModel(sessionID: fixture.sessionID,
+            store: store, service: fixture.service)
+        precondition(recovered.model.queuedTurns.first?.stagedAttachments == fixture.references)
+        precondition(await recovered.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID) &&
+            fixture.service.uploaded == [fixture.bodies[0], fixture.bodies[0],
+                fixture.bodies[1], fixture.bodies[1], fixture.bodies[2]] &&
+            fixture.service.posts == [fixture.expectedPayloads],
+            "cold restart reuses the durable first receipt and submits all three files exactly once")
+        precondition(store.loadOutboxAttachment(turnID: fixture.turnID).value == nil &&
+            store.loadAttachmentDraft().value == nil)
+        recovered.model.disconnect()
+        print("OUTBOX_PARTIAL_RECEIPTS_PASS partial receipts survive failure and cold restart without reusing completed uploads")
+    }
+
+    fileprivate static func fixturePayload(name: String, body: Data) -> ChatAttachmentPayload {
+        ChatAttachmentPayload(name: name, path: "/files/" + name, mime: "text/plain",
+                              size: body.count, isImage: false)
+    }
+}
+
+private struct OutboxAttachmentFixture {
+    let sessionID: String
+    let root: URL
+    let store: ChatDraftStore
+    let service: DeliveryPolicyService
+    let draft: PersistedAttachmentBatch
+    let bodies: [Data]
+    let turnID: String
+    let references: [OutboxAttachmentReference]
+    let expectedPayloads: [ChatAttachmentPayload]
+
+    @MainActor init(sessionID: String, itemCount: Int) throws {
+        self.sessionID = sessionID
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let files = LocalDataFileStore(instanceID: sessionID, accountScope: "account",
+            sessionID: sessionID, rootDirectory: root)
+        store = ChatDraftStore(instanceID: sessionID, accountScope: "account",
+            sessionID: sessionID, fileStore: files)
+        service = DeliveryPolicyService()
+        var batch = AttachmentBatch(sessionID: sessionID)
+        var bodies: [Data] = []
+        for index in 0..<itemCount {
+            let body = Data("attachment-\(index)-body".utf8)
+            _ = try batch.append(name: "file-\(index).txt", mime: "text/plain", data: body)
+            bodies.append(body)
+        }
+        self.bodies = bodies
+        draft = batch.persistedValue
+        precondition(store.saveAttachmentDraft(try JSONEncoder().encode(draft)).succeeded)
+        let model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
+        model.readOnly = true
+        precondition(await model.acceptMessage(localAttachments: draft) && service.posts.isEmpty)
+        turnID = try XCTUnwrap(model.queuedTurns.first?.id)
+        references = try XCTUnwrap(model.queuedTurns.first?.stagedAttachments)
+        expectedPayloads = draft.items.map {
+            ModelTests.fixturePayload(name: $0.name, body: $0.data)
+        }
+        model.disconnect()
+        precondition(store.loadOutboxAttachment(turnID: turnID).value != nil &&
+            store.loadAttachmentDraft().value == nil && service.uploaded.isEmpty,
+            "the fixture must admit durable staged bytes before any upload")
+    }
+
+    func stage(turnID: String, store: ChatDraftStore) throws -> OutboxAttachmentStage {
+        try JSONDecoder().decode(OutboxAttachmentStage.self,
+            from: try XCTUnwrap(store.loadOutboxAttachment(turnID: turnID).value))
+    }
+
+    func removeRoot() { try? FileManager.default.removeItem(at: root) }
+}
+
+@MainActor private struct OutboxAttachmentModel {
+    let model: NativeChatModel
+
+    init(sessionID: String, store: ChatDraftStore, service: DeliveryPolicyService) {
+        model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
+        model.readOnly = false
+    }
 }
 
 @MainActor final class DeliveryPolicyService: NativeChatService {
@@ -146,6 +464,8 @@ extension ModelTests {
     var holdUpload = false
     var uploadStarted: CheckedContinuation<Void, Never>?
     var heldUpload: CheckedContinuation<Void, Never>?
+    var carriesIdentity = false
+    var carriesRunSubmissionIdentity: Bool { carriesIdentity }
 
     func uploadOutboxAttachment(sessionID: String, name: String, mime: String,
                                 bytes: Data) async throws -> ChatAttachmentPayload {
