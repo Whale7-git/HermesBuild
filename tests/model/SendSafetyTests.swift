@@ -287,12 +287,25 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished }
-            print("FIFO_DISCONNECT_DIAGNOSTIC suspended=\(model.suspended) stream=\(model.streamID ?? "-") queue=\(model.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-")" }) active=\(service.active ?? "-")")
-            precondition(model.suspended && model.streamID == "run-1" &&
-                         model.queuedTurns.first?.delivery == .submitting &&
-                         model.queuedTurns.first?.acceptedRunID == nil,
-                         "a disconnected callback cannot adopt a queued Run or overwrite the active Run")
-            await model.resumeForeground()
+            // The callback may be rejected after disconnect has advanced the
+            // lifecycle generation. The persisted pre-POST row must still
+            // restore as uncertain, never as a sendable waiting admission.
+            let durable = MessageOutbox.restore(from: oldStore)
+            precondition(durable.result.succeeded && durable.entries?.count == 1 &&
+                         durable.entries?.first?.id == queuedID &&
+                         durable.entries?.first?.submissionKey == submissionKey &&
+                         durable.entries?.first?.delivery == .uncertain,
+                         "disconnect retains uncertain durable proof instead of replaying the admission")
+            let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
+            await reopened.load()
+            _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
+            reopened.requestOutboxDispatch()
+            await Task.yield()
+            precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                         reopened.queuedTurns.first?.id == queuedID &&
+                         reopened.queuedTurns.first?.delivery == .uncertain,
+                         "restart cannot replay a FIFO POST whose response was interrupted")
+            reopened.retireRuntime()
         default:
             let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
                 sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
