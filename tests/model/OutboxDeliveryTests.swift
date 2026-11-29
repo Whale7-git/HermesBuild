@@ -56,7 +56,8 @@ extension ModelTests {
                 expect(model.canSend, "positive absence removes the delivery constraint")
                 model.submissionDisposition = .none
                 model.outboxStorageHealth = .degraded(reason: "disk")
-                expect(!model.canSend && model.canAcceptMessage, "failed receipt persistence does not prevent new local admission")
+                expect(!model.canSend && model.canAcceptMessage && !model.uncertain,
+                       "local storage degradation blocks mutation without claiming reply delivery is unknown")
                 model.outboxStorageHealth = .ok
             }
         }
@@ -89,16 +90,41 @@ extension ModelTests {
             sessionID: "policy", fileStore: ownershipFiles)
         var outbox = MessageOutbox()
         outbox.markAttachmentOwnershipUnverified()
-        expect(outbox.hasUnresolvedDelivery && outbox.storageHealth == .ok,
-               "unreadable recovery records block attachment ownership independently")
+        expect(!outbox.hasUnresolvedDelivery && outbox.blocksNetworkMutation &&
+               outbox.storageNeedsAttention && outbox.storageHealth == .ok,
+               "unreadable recovery records block mutation without inventing an unknown reply")
         outbox.storageHealth = .degraded(reason: "diskWrite")
         let reconciliation = outbox.reconcileAttachmentStages(
             sessionID: "policy", to: ownershipStore)
         expect(reconciliation.succeeded && !outbox.attachmentOwnershipUnverified,
                "a verified stage read clears only the attachment-ownership fact")
         expect(outbox.storageHealth == .degraded(reason: "diskWrite") &&
-               outbox.hasUnresolvedDelivery,
-               "verified attachment ownership cannot erase an unrelated disk failure")
+               !outbox.hasUnresolvedDelivery && outbox.blocksNetworkMutation,
+               "verified attachment ownership cannot erase an unrelated disk safety limit")
+
+        let unreadableRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesUnreadableStages-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: unreadableRoot) }
+        try! Data("not a directory".utf8).write(to: unreadableRoot)
+        let unreadableFiles = LocalDataFileStore(
+            instanceID: "unreadable-stages", accountScope: "account",
+            sessionID: "policy", rootDirectory: unreadableRoot)
+        let unreadableStore = ChatDraftStore(
+            instanceID: "unreadable-stages", accountScope: "account",
+            sessionID: "policy", fileStore: unreadableFiles)
+        var unreadableOutbox = MessageOutbox()
+        let unreadable = unreadableOutbox.reconcileAttachmentStages(
+            sessionID: "policy", to: unreadableStore, releasedTurnIDs: ["released"])
+        expect(!unreadable.succeeded && unreadableOutbox.stageInspectionFailed &&
+               unreadableOutbox.stageCleanupFailed && !unreadableOutbox.hasUnresolvedDelivery,
+               "a failed stage inspection retains released ownership as an attachment issue")
+        try! FileManager.default.removeItem(at: unreadableRoot)
+        try! FileManager.default.createDirectory(at: unreadableRoot, withIntermediateDirectories: true)
+        let repaired = unreadableOutbox.reconcileAttachmentStages(
+            sessionID: "policy", to: unreadableStore)
+        expect(repaired.succeeded && !unreadableOutbox.stageInspectionFailed &&
+               !unreadableOutbox.stageCleanupFailed,
+               "a verified retry removes an empty released stage without changing reply status")
         print("OUTBOX_DELIVERY_POLICY_PASS \(checks) checks")
     }
 
@@ -193,14 +219,19 @@ extension ModelTests {
         precondition(!firstDispatch)
         let reserved = model.queuedTurns.first
         let retainedPending = model.pendingSend
+        let expected = ChatAttachmentPayload(name: "boundary.txt", path: "/files/boundary.txt",
+            mime: "text/plain", size: body.count, isImage: false)
         precondition(service.posts.isEmpty &&
+            service.uploaded == [body] &&
             retainedPending?.queuedTurnID == original.id &&
             retainedPending?.submissionKey == reserved?.submissionKey &&
             retainedPending?.createdAt == reserved?.submittedAt &&
             reserved?.submittedAt != nil &&
             reserved?.submissionKey != nil &&
-            store.loadOutboxAttachment(turnID: original.id).value != nil,
-            "a failed PendingSend write retains the exact in-memory reservation and attachment bytes without POST")
+            reserved?.attachments == [expected] &&
+            reserved?.stagedAttachments.isEmpty == true &&
+            store.loadOutboxAttachment(turnID: original.id).value == nil,
+            "a failed PendingSend write retains the exact queue attachment receipt and pending identity without POST")
         let persistedQueue = MessageOutbox.restore(from: store).entries
         precondition(persistedQueue?.first?.submittedAt != nil &&
             persistedQueue?.first?.submissionKey != nil)
