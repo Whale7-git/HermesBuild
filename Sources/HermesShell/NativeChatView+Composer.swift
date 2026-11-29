@@ -91,7 +91,7 @@ extension NativeChatView {
                 showAttachInfo = true
             },
             attachments: AnyView(
-                AttachmentComposerBar(model: attachments,
+                AttachmentComposerBar(model: attachments, launchPicker: .constant(0),
                     isLocked: !model.canAcceptMessage || preparingAttachmentSend,
                     showsPicker: false)
                     .padding(.top, 8)
@@ -99,7 +99,7 @@ extension NativeChatView {
             attachmentMenu: AnyView(
                 AttachmentComposerBar(model: attachments,
                     isLocked: !model.canAcceptMessage || preparingAttachmentSend,
-                    showsItems: false, launchPicker: attachmentPickerTrigger,
+                    showsItems: false, launchPicker: $attachmentPickerTrigger,
                     launchPickerIntent: pendingHomeAttachmentIntent,
                     onLaunchPickerPresented: { intent in
                         guard pendingHomeAttachmentIntent?.id == intent.id,

@@ -424,7 +424,7 @@ struct AttachmentComposerBar: View {
     var isLocked = false
     var showsPicker = true
     var showsItems = true
-    var launchPicker = 0
+    @Binding var launchPicker: Int
     var launchPickerIntent: HomeAttachmentIntent?
     var onLaunchPickerPresented: (HomeAttachmentIntent) -> Void = { _ in }
     var onLaunchPickerFinished: (HomeAttachmentIntent) -> Void = { _ in }
@@ -537,7 +537,10 @@ struct AttachmentComposerBar: View {
         .onChange(of: askAttachmentSource, initial: true) { _, presenting in
             guard let intent = launchPickerIntent else { return }
             if presenting { onLaunchPickerPresented(intent) }
-            else { onLaunchPickerFinished(intent) }
+            else {
+                onLaunchPickerFinished(intent)
+                launchPicker = 0
+            }
         }
         .confirmationDialog("添加附件", isPresented: $askAttachmentSource,
                             titleVisibility: .visible) {
@@ -549,9 +552,6 @@ struct AttachmentComposerBar: View {
             }
             Button("选择文件", systemImage: "folder") { choosingFiles = true }
             Button("取消", role: .cancel) {}
-        }
-        .onChange(of: askAttachmentSource) { _, presenting in
-            if !presenting { launchPicker = 0 }
         }
         .fileImporter(isPresented:$choosingFiles, allowedContentTypes:[.item], allowsMultipleSelection:true) { result in
             // A picker opened before the send lock must not mutate a submitted draft.

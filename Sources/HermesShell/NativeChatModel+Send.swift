@@ -291,7 +291,7 @@ extension NativeChatModel {
               !recoveryRecordsUnreadable, !reconciling,
               !observedRun.isActive, !unresolvedExecutionOrDelivery, pendingSend == nil,
               activeTurnRecovery == nil, serverQueueDeliveryID == nil,
-              let store = draftStore, let head = queuedTurns.first,
+              let head = queuedTurns.first,
               head.delivery == .accepted, let run = head.acceptedRunID,
               let key = head.submissionKey, RunSubmissionIdentity.valid(key) else { return false }
         let command = head.attachments.isEmpty ? ChatSlashCommand.parse(head.text) : nil
@@ -841,7 +841,7 @@ extension NativeChatModel {
             outboxAttachmentDelivery.retainReceipts(for: queuedTurns)
             recordSuccessfulLocalWrite(record: .queuedTurns)
         }
-        return !messageOutbox.stageCleanupFailed
+        return !stageCleanupFailed
     }
 
     /// Publish a queue mutation only after the new complete snapshot is durable.
@@ -857,7 +857,7 @@ extension NativeChatModel {
             return false
         }
         queueSaveFailed = false
-        return !messageOutbox.stageCleanupFailed
+        return !stageCleanupFailed
     }
 
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
