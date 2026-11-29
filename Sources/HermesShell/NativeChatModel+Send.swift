@@ -1044,6 +1044,10 @@ extension NativeChatModel {
             return result
         }
         recordSuccessfulLocalWrite(record: .queuedTurns)
+        if localRecordIssues[.activeRun] == nil && localRecordIssues[.pendingSend] == nil &&
+            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable {
+            outboxStorageHealth = .ok
+        }
         // Retry the actual current pause intent, never enable dispatch as a
         // side effect of fixing persistence. A failed unpause stays paused.
         if localRecordIssues[.queuePause] != nil {

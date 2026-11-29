@@ -889,7 +889,7 @@ extension NativeChatModel {
         // A GET never repairs a failed durable record. Clear degradation
         // only when no named record still needs a verified write.
         if localRecordIssues[.activeRun] == nil && localRecordIssues[.pendingSend] == nil &&
-            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable {
+            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable && !stageCleanupFailed {
             outboxStorageHealth = .ok
         }
         confirmedHistoryEnd = snap.rawMessageEndIndex
@@ -1238,7 +1238,7 @@ extension NativeChatModel {
                     } else {
                         self.submissionDisposition = self.pendingAbsent ? .absent : .awaitingDecision
                     }
-                    if settled && !self.recoveryRecordsUnreadable {
+                    if settled && !self.recoveryRecordsUnreadable && !self.stageCleanupFailed {
                         self.outboxStorageHealth = .ok
                     } else {
                         self.outboxStorageHealth = .degraded(reason: settled

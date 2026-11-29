@@ -1508,7 +1508,7 @@ extension ModelTests {
             service.failOlderPageOnce = true
             let model = NativeChatModel(sessionID: "test", api: service)
             model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "long-terminal", historyEnd: 0,
-                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed)
+                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed))
             model.streamID = "long-terminal"
             model.buffer.messages = [ChatMessage(id: "streaming:long-terminal", role: "assistant",
                 content: "complete streamed answer")]
@@ -1546,7 +1546,7 @@ extension ModelTests {
                              ["id": "other-reply", "role": "assistant", "content": "other answer"]]
             let model = NativeChatModel(sessionID: "test", api: service)
             model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "multi-page", historyEnd: 0,
-                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed)
+                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed))
             model.recoveryPagesPerPass = 1
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
@@ -1570,7 +1570,7 @@ extension ModelTests {
                             ["id": "reply", "role": "assistant", "content": "answer"]]
             let model = NativeChatModel(sessionID: "test", api: service)
             model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "gateway-exact", historyEnd: 0,
-                knownIDs: [], text: "original", attachmentPaths: [])
+                knownIDs: [], text: "original", attachmentPaths: []))
             await model.load()
             if let probe = model.activeRunProbeTask { await probe.value }
             precondition(!model.canSend && model.activeTurnRecovery != nil && service.startCalls == 0)

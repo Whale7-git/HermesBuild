@@ -4,8 +4,8 @@ import SwiftUI
 /// this view only supplies a complete, bounded surface for all queued turns.
 struct ChatQueueManager: View {
     @ObservedObject var model: NativeChatModel
-    @ObservedObject var editor: QueueEditorPresentationState
     var onNewConversation: (() -> Void)? = nil
+    @ObservedObject var editor: QueueEditorPresentationState
     private var editingID: String? {
         get { editor.editingID }
         nonmutating set { editor.editingID = newValue }
