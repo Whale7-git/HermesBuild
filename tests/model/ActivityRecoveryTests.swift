@@ -23,7 +23,7 @@ import Foundation
 
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
         runEvidenceCalls += 1
-        SessionRunEvidence(sessionID: sessionID, evidence: runEvidence, pendingControls: nil)
+        return SessionRunEvidence(sessionID: sessionID, evidence: runEvidence, pendingControls: nil)
     }
 
     func snapshot() throws -> ChatSnapshot {
