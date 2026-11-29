@@ -147,9 +147,9 @@ run_all() {
 }
 run backendcapabilities "$S/BackendCapabilities.swift" tests/backendcapabilities/main.swift
 run core "$S/AttachmentHistory.swift" "$S/ChatCore.swift" tests/core/main.swift
-run requests "$S/AttachmentHistory.swift" "$S/ChatRequests.swift" tests/requests/main.swift
-run attachmentdispatch -swift-version 5 -parse-as-library "$S/AttachmentHistory.swift" "$S/ChatCore.swift" "$S/ChatRequests.swift" "$S/NativeChatService.swift" tests/attachmentdispatch/main.swift
-run sessionops "$S/AttachmentHistory.swift" "$S/ChatCore.swift" "$S/Models.swift" "$S/ChatRequests.swift" tests/sessionops/main.swift
+run requests "$S/AttachmentHistory.swift" tests/legacy/ChatRequests.swift tests/requests/main.swift
+run attachmentdispatch -swift-version 5 -parse-as-library "$S/AttachmentHistory.swift" "$S/ChatCore.swift" tests/legacy/ChatRequests.swift "$S/NativeChatService.swift" tests/attachmentdispatch/main.swift
+run sessionops "$S/AttachmentHistory.swift" "$S/ChatCore.swift" "$S/Models.swift" tests/legacy/ChatRequests.swift tests/sessionops/main.swift
 run experience "$S/AttachmentHistory.swift" "$S/ChatCore.swift" "$S/ChatContextPressure.swift" "$S/ExperiencePresentation.swift" tests/experience/main.swift
 run sessiontask "$S/Models.swift" "$S/SessionTaskCenter.swift" "$S/TaskAcknowledgement.swift" "$S/SessionHomeSections.swift" "$S/SessionTaskDerivedState.swift" tests/sessiontask/main.swift
 run tasknotifier "$S/TaskNotification.swift" "$S/TaskNotificationPlanner.swift" "$S/NotificationNavigation.swift" tests/tasknotifier/main.swift
@@ -181,7 +181,7 @@ run iteration53 -swift-version 5 -parse-as-library "$S/AttachmentHistory.swift" 
 run gateway -swift-version 6 -parse-as-library "$S/AttachmentHistory.swift" "$S/ChatCore.swift" "$S/Models.swift" "$S/GatewayRequests.swift" "$S/ReasoningEffortPolicy.swift" "$S/GatewayEventMap.swift" "$S/GatewayDecode.swift" "$S/GatewayAttachmentPaths.swift" "$S/GatewayModelCatalog.swift" "$S/GatewaySessionFilter.swift" tests/gateway/main.swift
 run blockcoalescer Vendor/Textual/Sources/Textual/Internal/StructuredText/BlockCoalescer.swift tests/blockcoalescer/main.swift
 run selectionpublication -swift-version 6 Vendor/Textual/Sources/Textual/Internal/Helpers/TextualSelectionPublication.swift tests/selectionpublication/main.swift
-run clientaudit "$S/AttachmentHistory.swift" "$S/Models.swift" "$S/CookieDomainPolicy.swift" tests/clientaudit/main.swift
+run clientaudit "$S/AttachmentHistory.swift" "$S/Models.swift" tests/legacy/CookieDomainPolicy.swift tests/clientaudit/main.swift
 run runtimelog "$S/RuntimeLogStorage.swift" tests/runtimelog/main.swift
 run runtimerecorder -parse-as-library "$S/RuntimeLogStorage.swift" "$S/RuntimeLogRecorder.swift" tests/runtimerecorder/main.swift
 run input "$S/ChatInputPolicy.swift" "$S/ChatReadingShortcutPolicy.swift" tests/input/main.swift
@@ -194,7 +194,7 @@ run renderscheduling -swift-version 5 -parse-as-library "$S/ChatRenderScheduler.
 run performancestats -swift-version 6 "$S/ChatPerformanceStatistics.swift" tests/performancestats/main.swift
 run inlineimage "$S/ChatCore.swift" "$S/AttachmentHistory.swift" "$S/AttachmentModels.swift" "$S/ImageRefKind.swift" tests/inlineimage/main.swift
 run attachmentinteraction -swift-version 6 -parse-as-library "$S/AttachmentInteractionState.swift" "$S/SharedAsyncResourcePool.swift" tests/attachmentinteraction/main.swift
-run discovery -swift-version 5 -parse-as-library "$S/AttachmentHistory.swift" "$S/Models.swift" "$S/ChatRequests.swift" "$S/SessionSearch.swift" "$S/SessionTaskCenter.swift" "$S/TaskAcknowledgement.swift" "$S/SessionTaskStore.swift" "$S/UnifiedSessionModel.swift" "$S/UnifiedTaskWorkspace.swift" "$S/SessionListService.swift" tests/discovery/Shims.swift tests/discovery/UnifiedSessionTests.swift tests/discovery/UnifiedTaskWorkspaceTests.swift tests/discovery/main.swift
+run discovery -swift-version 5 -parse-as-library "$S/AttachmentHistory.swift" "$S/Models.swift" tests/legacy/ChatRequests.swift "$S/SessionSearch.swift" "$S/SessionTaskCenter.swift" "$S/TaskAcknowledgement.swift" "$S/SessionTaskStore.swift" "$S/UnifiedSessionModel.swift" "$S/UnifiedTaskWorkspace.swift" "$S/SessionListService.swift" tests/legacy/SessionListFixtures.swift tests/discovery/Shims.swift tests/discovery/UnifiedSessionTests.swift tests/discovery/UnifiedTaskWorkspaceTests.swift tests/discovery/main.swift
 run credentials -swift-version 6 -parse-as-library "$S/AttachmentHistory.swift" "$S/ChatCore.swift" "$S/Models.swift" "$S/InstanceCredentialStore.swift" tests/credentials/main.swift
 
 # Build every recorded suite in parallel, then run them in declaration order.
@@ -227,7 +227,7 @@ run_extra core uitest-contract python3 -m unittest discover -s tests/uitest -p '
 # It needs a live WebUI base URL, a synthetic session id and a cookie on stdin, and it
 # performs GETs against a real gateway, so it cannot run in the offline suite.
 # Smoke it by hand against a synthetic conversation:
-#   swiftc Sources/HermesShell/{AttachmentHistory,ChatCore,ChatRequests}.swift \
+#   swiftc Sources/HermesShell/{AttachmentHistory,ChatCore}.swift tests/legacy/ChatRequests.swift \
 #          tests/integration/main.swift -o /tmp/live-probe
 #   echo "<cookie>" | /tmp/live-probe https://<webui-host> <synthetic-session-id>
 # Synthetic SSE/history fixtures are exercised by tests/core/main.swift via
