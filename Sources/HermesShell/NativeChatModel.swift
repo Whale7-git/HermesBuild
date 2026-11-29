@@ -944,6 +944,15 @@ final class NativeChatModel: ObservableObject {
         }
     }
 
+    /// Pending delivery evidence and unreadable recovery records are durable
+    /// reasons for the Outbox to stay paused. Queue restoration owns only its
+    /// own rows, so an empty queue cannot erase a pause owned by surviving
+    /// PendingSend evidence after a failed retirement or cold restart.
+    private func restoreDurableOutboxRecoveryPause() {
+        guard pendingSend != nil || recoveryRecordsUnreadable else { return }
+        pauseQueueForRecovery()
+    }
+
     /// A crash can leave the keyed queue record committed just before its
     /// PendingSend record. Reconstruct the exact delivery evidence, not a
     /// new submission. An unrelated accepted or unreadable record owns priority.
@@ -1646,6 +1655,7 @@ final class NativeChatModel: ObservableObject {
             pauseQueueForRecovery()
             recordLocalWrite(.failed(loadedQueue.result.failure ?? .corruptFile), kind: .queue)
         }
+        restoreDurableOutboxRecoveryPause()
         if let store = draftStore, store.supportsProtectedOutboxAttachments {
             if recoveryRecordsUnreadable {
                 messageOutbox.markAttachmentOwnershipUnverified()
