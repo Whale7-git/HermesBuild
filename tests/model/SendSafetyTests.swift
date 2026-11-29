@@ -287,6 +287,7 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished }
+            print("FIFO_DISCONNECT_DIAGNOSTIC suspended=\(model.suspended) stream=\(model.streamID ?? "-") queue=\(model.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-")" }) active=\(service.active ?? "-")")
             precondition(model.suspended && model.streamID == "run-1" &&
                          model.queuedTurns.first?.delivery == .submitting &&
                          model.queuedTurns.first?.acceptedRunID == nil,
