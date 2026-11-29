@@ -363,16 +363,17 @@ extension ModelTests {
         do {
             let queueRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: queueRoot) }
+            let writes = AtomicReadBackCounter()
             let queueFiles = LocalDataFileStore(instanceID: "queue-fault", accountScope: "account",
                 sessionID: "test", rootDirectory: queueRoot,
                 destinationReadBackVerifier: { url, data in
-                    // Reserve-only and PendingSend persistence precede this
-                    // boundary. Reject exactly the durable `.submitting`
-                    // transition, so the POST and accepted receipt occur
-                    // before queue retirement fails.
+                    // The queue writes are: seed two waiting rows, reserve
+                    // the first, publish `.submitting`, then retire it after
+                    // the accepted receipt is durable. Only that fourth write
+                    // fails. Do not reject `.submitting`: its recovery retry
+                    // must still be able to commit the same durable boundary.
                     if url.lastPathComponent.hasPrefix("queue-"),
-                       let queued = ChatSendQueueCodec.decode(data),
-                       queued.first?.id == "first", queued.first?.delivery == .submitting {
+                       ChatSendQueueCodec.decode(data) != nil, writes.next() >= 4 {
                         return false
                     }
                     return (try? Data(contentsOf: url)) == data

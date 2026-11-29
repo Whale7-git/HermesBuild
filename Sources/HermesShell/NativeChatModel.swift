@@ -1025,15 +1025,16 @@ final class NativeChatModel: ObservableObject {
         // accepted receipt must not consume another attempt of the same row.
         if let pending = pendingSend, pending.id == receipt.pendingSendID,
            pending.submissionKey != receipt.submissionKey { return false }
-        // The accepted Run receipt already owns execution evidence. Retire
-        // PendingSend first so a queue-write failure remains retryable after
-        // restart without discarding the attachment references.
-        if let pending = pendingSend, pending.id == receipt.pendingSendID {
-            guard clearPendingSend(expectedID: pending.id) else { return false }
-        }
+        // Keep both protected records until the accepted queue snapshot is
+        // durable. Removing PendingSend first loses its pre-POST evidence if
+        // the queue write fails. After a crash before either deletion, the
+        // receipt still supplies exact accepted Run and submission identity.
         if let id = receipt.queuedTurnID,
            !retireAcceptedQueueTurn(id: id, nextRunID: receipt.runID,
                                     submissionKey: receipt.submissionKey) { return false }
+        if let pending = pendingSend, pending.id == receipt.pendingSendID {
+            guard clearPendingSend(expectedID: pending.id) else { return false }
+        }
         return true
     }
 
