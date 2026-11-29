@@ -30,6 +30,8 @@ import Foundation
     var frames: [SSEFrame] = []
     var pendingControlSnapshot: GatewayPendingControlSnapshot?
     var historyCalls = 0
+    var runEvidenceCalls = 0
+    var activateOnOlderPage = false
     var recoveryUnavailable = false
     var runRecoveryUnavailable: Bool { recoveryUnavailable }
     var canonicalFIFO = false
@@ -46,7 +48,8 @@ import Foundation
             durableStatusRetentionSeconds: 86400, unknownResolutionSupported: true)
     }
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
-        SessionRunEvidence(sessionID: sessionID,
+        runEvidenceCalls += 1
+        return SessionRunEvidence(sessionID: sessionID,
             evidence: active.map(ActiveRunEvidence.active) ?? .absent, pendingControls: nil)
     }
     func enqueueAdmittedNativeTurn(sessionID: String, text: String,
@@ -74,6 +77,7 @@ import Foundation
 
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
         historyCalls += 1
+        if activateOnOlderPage && before != nil { active = "another-run" }
         if failHistory { throw URLError(.notConnectedToInternet) }
         let end = min(max(0, before ?? historyRows.count), historyRows.count)
         let offset = historyPageSize.map { max(0, end - $0) } ?? 0
@@ -84,6 +88,13 @@ import Foundation
         return try ChatSnapshot(data: JSONSerialization.data(withJSONObject: object),
                                 gatewayPendingControls: pendingControlSnapshot)
     }
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        let page = try await history(sessionID: sessionID, before: before)
+        guard canonicalFIFO else { return page }
+        return try ChatSnapshot(page: page, run: SessionRunEvidence(
+            sessionID: sessionID, evidence: .unknown, pendingControls: nil))
+    }
+
     func startNativeTurn(sessionID: String, text: String) async throws -> String {
         try await startNativeTurn(sessionID: sessionID, text: text, attachments: [])
     }
@@ -1246,6 +1257,32 @@ import Foundation
         let ready = await model.prepareQueuedTurnForRetry(id: turn.id)
         precondition(!ready && model.queuedTurns.isEmpty && service.startCalls == 0 && service.historyCalls == 4,
                      "three contiguous history pages plus head verification prove delivery without POST")
+        model.disconnect()
+    }
+
+    // Migrated unkeyed receipts use content-only pagination, not one
+    // status GET per page. A changed Run at the final head revokes proof.
+    for changesRun in [false, true] {
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.historyPageSize = 60
+        service.activateOnOlderPage = changesRun
+        service.historyRows = [["id": "older", "role": "user", "content": "previous"],
+            ["id": "old-accepted", "role": "user", "content": "migrated queue"]]
+        service.historyRows += (0..<145).map {
+            ["id": "assistant-\($0)", "role": "assistant", "content": "step \($0)"]
+        }
+        let model = NativeChatModel(sessionID: "independent-proof", api: service)
+        let turn = ChatQueuedTurn(id: "legacy-proof", text: "migrated queue", attachments: [],
+            composerText: "migrated queue", origin: .userInput, automaticAfterStreamID: nil,
+            delivery: .uncertain, historyEnd: 1, knownIDs: ["older"], submittedAt: 1_700_000_000)
+        model.setQueuedTurns([turn])
+        let ready = await model.prepareQueuedTurnForRetry(id: turn.id)
+        precondition(!ready && service.startCalls == 0 && service.historyCalls == 4 &&
+                     service.runEvidenceCalls == 2,
+                     "pagination reads content only, with two exact head authority checks")
+        precondition(model.queuedTurns.isEmpty == !changesRun,
+                     "a changed Run must preserve the uncertain receipt")
         model.disconnect()
     }
 

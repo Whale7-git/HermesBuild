@@ -469,7 +469,7 @@ extension NativeChatModel {
                 if finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
                     return
                 }
-                let finalHistory = try await recoveryHistory(sessionID: sessionID, before: nil)
+                let finalHistory = try await readDeliveryEvidenceHead()
                 guard accepts(context), stopping, !Task.isCancelled else { return }
                 if finalizeArchivedRun(runID: active, outcome: outcome,
                     history: finalHistory, verifiedStop: true) { return }

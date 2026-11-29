@@ -659,7 +659,7 @@ extension NativeChatModel {
                     && queuedTurns.first == original && pendingSend == nil
             }
             do {
-                let snapshot = try await recoveryHistory(sessionID: sessionID, before: nil)
+                let snapshot = try await readDeliveryEvidenceHead()
                 guard stillOwnsProof() else { return false }
                 guard snapshot.sessionID == sessionID,
                       !snapshot.readOnly, snapshot.activeRunEvidence == .absent else {
@@ -669,34 +669,44 @@ extension NativeChatModel {
                 var pages = [snapshot]
                 for _ in 0..<63 where (pages.last?.olderOffset ?? 0) > historyEnd {
                     guard stillOwnsProof(), let cursor = pages.last?.olderOffset else { return false }
-                    let older = try await recoveryHistory(sessionID: sessionID, before: cursor)
+                    let older = try await api.readHistoryPage(sessionID: sessionID, before: cursor)
                     guard stillOwnsProof() else { return false }
                     guard older.sessionID == sessionID, !older.readOnly,
-                          older.activeRunEvidence == .absent,
+                          (api.separatesRunAndHistory || older.activeRunEvidence == .absent),
                           older.rawMessageEndIndex == cursor, older.olderOffset < cursor else {
                         error = "较早的消息暂时无法完整读取，原消息仍保留，请稍后重试。"
                         return false
                     }
                     pages.append(older)
                 }
-                let decision = original.resolution(in: pages)
-                guard decision != .failed else {
-                    error = "历史证据不足，已保留队列记录；不会自动重发。"
-                    return false
-                }
+                var verifiedHead = snapshot
+                var proof = snapshot
                 if pages.count > 1 {
-                    let head = try await recoveryHistory(sessionID: sessionID, before: nil)
+                    // Only the head has execution evidence. Recheck both
+                    // content and execution before resolving the receipt.
+                    let head = try await readDeliveryEvidenceHead()
                     guard stillOwnsProof() else { return false }
                     guard head.sessionID == sessionID, !head.readOnly,
                           head.activeRunEvidence == .absent,
+                          head.olderOffset == snapshot.olderOffset,
                           head.rawMessageEndIndex == snapshot.rawMessageEndIndex,
-                          head.messages == snapshot.messages else {
-                        error = "同步期间消息发生变化，请重新同步后再发送。"
+                          head.messages == snapshot.messages, head.tools == snapshot.tools else {
+                        error = "同步期间消息发生变化，请稍后重试。"
                         return false
                     }
+                    verifiedHead = head
+                    let content = try ChatSnapshot(contentPagesNewestFirst: pages)
+                    proof = try ChatSnapshot(page: content, run: SessionRunEvidence(
+                        sessionID: head.sessionID, evidence: head.activeRunEvidence,
+                        pendingControls: head.gatewayPendingControls))
+                }
+                let decision = original.resolution(in: [proof])
+                guard decision != .failed else {
+                    error = "尚不能确认消息是否送达，已保留原消息。"
+                    return false
                 }
                 guard stillOwnsProof() else { return false }
-                try applySnapshot(snapshot, preserveLoadedOlder: true)
+                try applySnapshot(verifiedHead, preserveLoadedOlder: true)
                 guard stillOwnsProof(), activeTurnRecovery == nil else {
                     // 证明权已丢，或还有一份已受理未确认结束的 Run：这个 Run 的死活
                     // 现在确认不了，只能记 `.unknown`（无 id 也要锁）。
@@ -1366,14 +1376,14 @@ extension NativeChatModel {
                   pendingSend?.id == pending.id, !suspended else { return .failed }
             let cursor = walk.cursor
             do {
-                let older = try await recoveryHistory(sessionID: sessionID, before: cursor)
+                let older = try await api.readHistoryPage(sessionID: sessionID, before: cursor)
                 guard generation == revision, pendingSend?.id == pending.id,
                       !Task.isCancelled, !suspended,
                       older.sessionID == sessionID, !older.readOnly,
-                      older.activeRunEvidence == .absent,
+                      (api.separatesRunAndHistory || older.activeRunEvidence == .absent),
                       older.rawMessageEndIndex == cursor,
                       older.olderOffset < cursor else { pendingHistoryWalk = nil; return .failed }
-                guard walk.append(older) else { pendingHistoryWalk = nil; return .failed }
+                guard (api.separatesRunAndHistory ? walk.appendContentPage(older) : walk.append(older)) else { pendingHistoryWalk = nil; return .failed }
                 pendingHistoryWalk = walk
             } catch {
                 if handleAuthenticationFailure(error) { return .failed }
@@ -1389,7 +1399,7 @@ extension NativeChatModel {
         if pending.submissionKey != nil && rawDecision == .absent { return .failed }
         let decision = rawDecision
         do {
-            let current = try await recoveryHistory(sessionID: sessionID, before: nil)
+            let current = try await readDeliveryEvidenceHead()
             guard generation == revision, pendingSend?.id == pending.id,
                   !Task.isCancelled, !suspended,
                   current.sessionID == sessionID, !current.readOnly,

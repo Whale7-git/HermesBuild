@@ -189,7 +189,7 @@ extension NativeChatModel {
                 guard generation == revision, !Task.isCancelled, !suspended else { return }
                 snap = try ChatSnapshot(page: page, run: run)
             } else {
-                snap = try await recoveryHistory(sessionID: sessionID, before: nil)
+                snap = try await readDeliveryEvidenceHead()
             }
             guard generation == revision, !Task.isCancelled else { return }
             self.recordRuntimeLog(.info, "history",
@@ -1133,26 +1133,24 @@ extension NativeChatModel {
                   !Task.isCancelled, !suspended else { return false }
             let cursor = walk.cursor
             do {
-                let older = try await recoveryHistory(sessionID: sessionID, before: cursor)
+                let older = try await api.readHistoryPage(sessionID: sessionID, before: cursor)
                 guard generation == revision, activeTurnRecovery == receipt,
                       !Task.isCancelled, !suspended else { return false }
                 guard older.sessionID == sessionID, !older.readOnly,
                       older.rawMessageEndIndex == cursor,
                       older.olderOffset < cursor,
-                      older.activeRunEvidence == .absent else {
+                      (api.separatesRunAndHistory || older.activeRunEvidence == .absent) else {
                     acceptedHistoryWalk = nil
                     notice = "暂时无法读取完整消息，请稍后同步。"
                     return false
                 }
-                if older.activeStreamID == receipt.runID {
-                    notice = "回复仍在进行，结束前暂不能发送。"
+                // Content pages cannot grant or revoke execution authority.
+                // Combined historical fixtures must still report no active Run.
+                if !api.separatesRunAndHistory && older.activeStreamID != nil {
+                    acceptedHistoryWalk = nil
                     return false
                 }
-                guard older.activeStreamID == nil else {
-                    notice = "还有其他回复在进行，请稍后同步。"
-                    return false
-                }
-                guard walk.append(older) else { acceptedHistoryWalk = nil; return false }
+                guard (api.separatesRunAndHistory ? walk.appendContentPage(older) : walk.append(older)) else { acceptedHistoryWalk = nil; return false }
                 acceptedHistoryWalk = walk
             } catch {
                 guard generation == revision, !Task.isCancelled else { return false }
@@ -1176,7 +1174,7 @@ extension NativeChatModel {
         // Re-check the live tail after pagination: another client may have
         // appended rows or restarted execution while we were reading pages.
         do {
-            let current = try await recoveryHistory(sessionID: sessionID, before: nil)
+            let current = try await readDeliveryEvidenceHead()
             guard generation == revision, activeTurnRecovery == receipt,
                   !Task.isCancelled, !suspended else { return false }
             guard current.sessionID == sessionID, current.activeRunEvidence == .absent,
@@ -1465,7 +1463,7 @@ extension NativeChatModel {
                     self.streamID = nil
                     if self.finalizeArchivedRun(runID: receipt.runID, outcome: outcome) { return }
                     do {
-                        let finalHistory = try await self.recoveryHistory(sessionID: self.sessionID, before: nil)
+                        let finalHistory = try await self.readDeliveryEvidenceHead()
                         guard generation == self.revision, !Task.isCancelled, !self.suspended,
                               self.activeTurnRecovery == terminalReceipt else { return }
                         if self.finalizeArchivedRun(runID: receipt.runID, outcome: outcome, history: finalHistory) {
@@ -1872,7 +1870,7 @@ extension NativeChatModel {
                             $0.role == "assistant" && $0.id.hasPrefix("streaming:")
                         }
                         let receipt = activeTurnRecovery
-                        var snap = try await recoveryHistory(sessionID:sessionID,before:nil)
+                        var snap = try await readDeliveryEvidenceHead()
                         let recoveredOutput = api.runTerminalOutput(sessionID: sessionID, runID: active)
                         for attempt in 0..<3 {
                             guard accepts(runContext(for: active, generation: generation)),
@@ -1902,7 +1900,7 @@ extension NativeChatModel {
                                 return
                             }
                             try await Task.sleep(nanoseconds: UInt64(attempt + 1) * 200_000_000)
-                            snap = try await recoveryHistory(sessionID:sessionID,before:nil)
+                            snap = try await readDeliveryEvidenceHead()
                         }
                         guard accepts(runContext(for: active, generation: generation)),
                               !Task.isCancelled else { return }
@@ -1989,7 +1987,7 @@ extension NativeChatModel {
                     do {
                         try await Task.sleep(nanoseconds:UInt64(retries) * 100_000_000)
                         guard generation == revision, !Task.isCancelled else { return }
-                        let snap = try await recoveryHistory(sessionID:sessionID,before:nil)
+                        let snap = try await readDeliveryEvidenceHead()
                         guard generation == revision, !Task.isCancelled else { return }
                         let trackingAccepted = activeTurnRecovery != nil
                         try applySnapshot(snap, preserveLoadedOlder: true)
@@ -2152,7 +2150,7 @@ extension NativeChatModel {
                 // 事实：GET /v1/runs/{id} 报了终态（正文用服务端记下的最终回复，
                 // 与历史是否已落盘无关）。
                 if finalizeArchivedRun(runID: active, outcome: outcome) { return }
-                let snap = try await recoveryHistory(sessionID: sessionID, before: nil)
+                let snap = try await readDeliveryEvidenceHead()
                 guard accepts(runContext(for: active, generation: generation)), !Task.isCancelled else { return }
                 if finalizeArchivedRun(runID: active, outcome: outcome, history: snap) { return }
                 guard !stopping, snap.sessionID == sessionID, !snap.readOnly,

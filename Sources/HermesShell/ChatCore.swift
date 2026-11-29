@@ -832,8 +832,14 @@ struct RecoveryHistoryWalk {
 
     @discardableResult
     mutating func append(_ page: ChatSnapshot) -> Bool {
+        guard page.activeRunEvidence == .absent else { return false }
+        return appendContentPage(page)
+    }
+
+    /// The initial and final head checks own execution evidence.
+    @discardableResult
+    mutating func appendContentPage(_ page: ChatSnapshot) -> Bool {
         guard page.sessionID == head.sessionID, !page.readOnly,
-              page.activeRunEvidence == .absent,
               page.rawMessageEndIndex == cursor, page.olderOffset < cursor else { return false }
         for row in page.messages.reversed() {
             guard let index = row.sourceIndex, index >= boundary,

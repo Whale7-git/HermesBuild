@@ -442,32 +442,18 @@ final class NativeChatModel: ObservableObject {
         recoveryInstanceID ?? (displayScope.isEmpty ? String(describing: ObjectIdentifier(api)) : displayScope)
     }
 
-    func recoveryHistory(sessionID: String, before: Int?) async throws -> ChatSnapshot {
-        try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
-            // Repair an interrupted local index commit only from durable
-            // exact terminal evidence, never a guess from history or 404.
-            if !runtimeRetired, !suspended, sessionID == self.sessionID,
-               let receipt = activeTurnRecovery {
-                if let outcome = receipt.terminalStatus {
-                    api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID,
-                                                   outcome: outcome)
-                } else {
-                    if queuedTurns.contains(where: {
-                        $0.id == receipt.queuedTurnID && $0.acceptedRunID == receipt.runID &&
-                        $0.submissionKey == receipt.submissionKey
-                    }) {
-                        _ = api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: receipt.runID)
-                    } else {
-                        api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
-                    }
-                }
-            }
-            if api.separatesRunAndHistory {
-                let evidence = try await api.fetchSessionRunEvidence(sessionID: sessionID)
-                let page = try await api.readHistoryPage(sessionID: sessionID, before: before)
-                return try ChatSnapshot(page: page, run: evidence)
-            }
-            return try await api.history(sessionID: sessionID, before: before)
+    /// Delivery proof joins a canonical head with a fresh execution
+    /// observation. Older content pages never cause Run-status requests.
+    func readDeliveryEvidenceHead() async throws -> ChatSnapshot {
+        if api.separatesRunAndHistory {
+            let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+            try Task.checkCancellation()
+            guard !runtimeRetired, !suspended else { throw CancellationError() }
+            let run = try await recoveryRunEvidence()
+            return try ChatSnapshot(page: page, run: run)
+        }
+        return try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
+            try await api.history(sessionID: sessionID, before: nil)
         }
     }
 
@@ -475,6 +461,8 @@ final class NativeChatModel: ObservableObject {
     /// Existing accepted receipts are the only source for index repair.
     func recoveryRunEvidence() async throws -> SessionRunEvidence {
         try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
+            try Task.checkCancellation()
+            guard !runtimeRetired, !suspended else { throw CancellationError() }
             if let receipt = activeTurnRecovery {
                 if let outcome = receipt.terminalStatus {
                     api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
@@ -1260,7 +1248,7 @@ final class NativeChatModel: ObservableObject {
             if uncertain { scheduleAutomaticReconciliation() }
         }
         do {
-            let fresh = try await recoveryHistory(sessionID: sessionID, before: nil)
+            let fresh = try await readDeliveryEvidenceHead()
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
                   pendingSend?.id == pending.id, pendingSend?.submissionKey == pending.submissionKey,
                   activeTurnRecovery == nil, fresh.sessionID == sessionID, !fresh.readOnly,
@@ -1322,7 +1310,7 @@ final class NativeChatModel: ObservableObject {
                 }
                 return finalizeArchivedRun(runID: runID, outcome: nil, userConfirmedEnded: true)
             }
-            let history = try await recoveryHistory(sessionID: sessionID, before: nil)
+            let history = try await readDeliveryEvidenceHead()
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
                   activeTurnRecovery == receipt, history.sessionID == sessionID,
                   !history.readOnly, history.activeStreamID == nil,
@@ -1357,7 +1345,7 @@ final class NativeChatModel: ObservableObject {
             }
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
                   activeTurnRecovery == receipt else { return false }
-            let fresh = try await recoveryHistory(sessionID: sessionID, before: nil)
+            let fresh = try await readDeliveryEvidenceHead()
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
                   activeTurnRecovery == receipt, fresh.sessionID == sessionID,
                   !fresh.readOnly, fresh.activeRunEvidence == .absent,
