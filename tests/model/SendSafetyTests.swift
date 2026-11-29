@@ -296,11 +296,27 @@ import Foundation
             _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
             reopened.requestOutboxDispatch()
             await Task.yield()
-            print("FIFO_RESTART_DIAGNOSTIC posts=\(service.startCalls) fifo=\(service.canonicalFIFORequests.count) run=\(reopened.streamID ?? "-") queue=\(reopened.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-"):\($0.submissionKey ?? "-")" }) active=\(service.active ?? "-") paused=\(reopened.queueRecoveryPaused) receipt=\(reopened.activeTurnRecovery?.runID ?? "-")")
+            let recovered = reopened.queuedTurns.first
             precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
-                         reopened.queuedTurns.first?.id == queuedID &&
-                         reopened.queuedTurns.first?.delivery == .uncertain,
-                         "restart cannot replay a FIFO POST whose response was interrupted")
+                         recovered?.id == queuedID && recovered?.submissionKey == submissionKey &&
+                         (recovered?.delivery == .uncertain || recovered?.delivery == .accepted) &&
+                         reopened.streamID != "run-2",
+                         "restart retains either an accepted receipt or uncertain delivery without replay")
+            if recovered?.delivery == .accepted {
+                precondition(reopened.streamID == "run-1" && recovered?.acceptedRunID == "run-2",
+                             "the accepted follower waits for the exact predecessor")
+                service.active = nil
+                service.frames.append(SSEFrame(event: "stream_end",
+                    data: "{\"status\":\"completed\",\"output\":\"first answer\"}",
+                    id: "finish-disconnected-predecessor"))
+                try await ModelTests.eventually { reopened.streamID == "run-2" && reopened.running }
+                precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                             service.adoptedFIFO == ["run-2"],
+                             "the accepted follower is adopted by observation without another POST")
+            } else {
+                precondition(reopened.queueRecoveryPaused,
+                             "an uncertain restored row remains locked for recovery")
+            }
             reopened.retireRuntime()
         default:
             let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
