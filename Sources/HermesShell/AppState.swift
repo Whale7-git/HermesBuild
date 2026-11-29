@@ -438,7 +438,7 @@ final class AppState: ObservableObject {
         createGeneration = UUID()
         creating = false
         homeTurnClaim.cancel()
-        homeAttachmentSessionID = nil
+        homeAttachmentIntent = nil
     }
 
     private func retainKnownCreatedSession(_ sid: String, instanceID: String,
@@ -1861,7 +1861,7 @@ final class AppState: ObservableObject {
     private func switchTo(_ index: Int, snapshotDeparting: Bool) {
         guard instances.indices.contains(index) else { return }
         homeTurnClaim.cancel()
-        homeAttachmentSessionID = nil
+        homeAttachmentIntent = nil
         homeSendError = nil
         // Snapshot the departing scope before replacing the API. Local list
         // mutations (delete/archive/rename) must not be undone on return.
@@ -2432,7 +2432,7 @@ final class AppState: ObservableObject {
                 return false
             }
             if sendImmediately {
-                homeAttachmentSessionID = nil
+                homeAttachmentIntent = nil
                 homeTurnClaim.arm(.init(instanceID: instanceID, accountScope: accountScope,
                                         sessionID: sid, text: text))
             } else {
@@ -2486,7 +2486,7 @@ final class AppState: ObservableObject {
     func createSession() async {
         guard !creating, !clearingHistory, !needsLogin else { return }
         homeTurnClaim.cancel()
-        homeAttachmentSessionID = nil
+        homeAttachmentIntent = nil
         let scope = actionScope
         let instanceID = historyInstanceID
         let accountScope = historyAccountScope
