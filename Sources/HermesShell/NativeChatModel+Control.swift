@@ -371,7 +371,7 @@ extension NativeChatModel {
         // STOP is an explicit cancellation boundary: preserve any user pause
         // and prohibit ordinary terminal-event queue dispatch from now on.
         pauseQueueForRecovery()
-        transition(to: .stopping)
+        streamActivity = .stopping
         do {
             try await api.stopNativeTurn(streamID: active)
             noteRunRecoveryState()
@@ -450,7 +450,7 @@ extension NativeChatModel {
                 pauseQueueForRecovery()
                 streamID = nil
                 stopAcknowledged = false
-                transition(to: .idle)
+                streamActivity = .detached
                 notice = "服务暂时找不到这次任务，尚不能确认是否停止。"
                 scheduleAutomaticReconciliation()
             case .terminal(let outcome):
@@ -527,7 +527,7 @@ extension NativeChatModel {
                 if outcome == .cancelled || outcome == .interrupted {
                     buffer.appendStopNotice()
                 }
-                transition(to: .idle)
+                streamActivity = .detached
                 if try !finalizeVerifiedRun(finalHistory, runID: active, outcome: outcome) {
                     scheduleAutomaticReconciliation()
                 }
@@ -615,7 +615,10 @@ extension NativeChatModel {
         sessionProvider = nil
         suspended = false
         // 登录失效是相位本身，不是叠加在相位上的事实：直接落 `.needsLogin`。
-        transition(to: .needsLogin)
+        authenticationRequired = true
+        submitting = false
+        historyReadActivity = .idle
+        streamActivity = .detached
         readOnly = true
         // 401 不能证明这笔在途 POST 没被受理，也不能证明服务端那条 Run 消失了
         // （见下方注释）：Run 的结局只能记 unknown。`.needsLogin` 相位本身已经

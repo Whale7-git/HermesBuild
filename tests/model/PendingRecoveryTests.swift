@@ -789,7 +789,7 @@ extension ModelTests {
             service.holdHistory = true
             let refresh = Task { await model.refresh(silent: true) }
             try await eventually { service.historyWait != nil }
-            precondition(model.canSend && model.phase == .idle && !model.uncertain,
+            precondition(model.canSend && model.dispatchIdle && !model.uncertain,
                          "message-only I/O cannot disable an authorized settled composer")
             let requests = service.historyCalls
             await model.refresh(silent: true)

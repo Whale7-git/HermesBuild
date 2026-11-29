@@ -1040,7 +1040,7 @@ extension NativeChatModel {
         let startedAt = Date().timeIntervalSince1970
         // POST 在途 + 本轮已开始：`.submitting` 同时表达这两件事，
         // 这正是「18 个布尔能组合出非法状态」的典型例子。
-        transition(to: .submitting)
+        submitting = true
         if case .settled = observedRun { observedRun = .none }
         lastFinalizedRecord = nil
         if let cleared = draftStore?.saveRunOutcome(nil) {
@@ -1070,7 +1070,7 @@ extension NativeChatModel {
             if let queuedTurnID {
                 guard let key = queuedTurns.first(where: { $0.id == queuedTurnID })?.submissionKey,
                       RunSubmissionIdentity.valid(key) else {
-                    transition(to: .idle)
+                    submitting = false
                     // 什么都没发出去：POST 根本没离开设备。锁必须落在「本地记录
                     // 不完整」上，不能写成「投递未知」（那会诱使按结果未知处理）。
                     outboxStorageHealth = .degraded(reason: "queue-record-incomplete")
@@ -1097,7 +1097,7 @@ extension NativeChatModel {
                                   queuedTurnID: queuedTurnID, submissionKey: submissionKey,
                                   reasoningEffort: effort)
         guard preparePendingSubmission(pending).succeeded else {
-            transition(to: .idle)
+            submitting = false
             // 同样没发出：PendingSend 已经在内存里（hasPendingSend 自会挡发送），
             // 这里锁的是「写不进盘」这件事。
             outboxStorageHealth = .degraded(reason: "pending-save-failed")
@@ -1156,7 +1156,7 @@ extension NativeChatModel {
             // uncertain durable row, even when the old server accepted POST.
             // Manual sends keep their pre-POST PendingSend for GET-only review.
             if runtimeRetired || (generation != revision &&
-               (phase != .submitting || pendingSend?.id != pendingID)) {
+               (!submitting || pendingSend?.id != pendingID)) {
                 recordRuntimeLog(.warning, "send",
                     "retired POST success retained for read-only reconciliation")
                 return SubmitResult(accepted: false, completed: true)
@@ -1190,17 +1190,17 @@ extension NativeChatModel {
             observedRun.observe(.active(runID: active))
 
             guard generation == revision else {
-                transition(to: .idle)
+                submitting = false
                 // Session was switched while POST was in flight. Only
                 // reconcile its result; do not attach an old stream to a new UI.
                 let shouldResume = resumeRequested || !suspended
                 resumeRequested = false
                 if shouldResume { await load(silent: true, preserveLoadedOlder: true) }
-                else { transition(to: .streaming(connected: false)) }
+                else { streamActivity = .streaming(connected: false) }
                 return SubmitResult(accepted: true, completed: true)
             }
             resumeRequested = false
-            transition(to: .streaming(connected: false))
+            submitting = false
             attach(streamID: active)
             return SubmitResult(accepted: true, completed: true)
         } catch {
@@ -1210,8 +1210,8 @@ extension NativeChatModel {
             guard generation == revision else {
                 // A different phase or submission must never be reset by an
                 // old failure. The durable pending record stays fail-closed.
-                if phase == .submitting && pendingSend?.id == pendingID {
-                    transition(to: .idle)
+                if submitting && pendingSend?.id == pendingID {
+                    submitting = false
                 }
                 return SubmitResult(accepted: false, completed: true)
             }
@@ -1235,7 +1235,7 @@ extension NativeChatModel {
             // 而 401 不能证明这次 POST 没被受理（见 handleAuthenticationFailure），
             // 409 更是服务端已换会话、POST 其实已生效。宁可多锁一次会话，
             // 也不在这里引入任何可重发路径。
-            transition(to: .idle)
+            submitting = false
             submissionDisposition = .awaitingDecision
             setDelivery(.unconfirmed, for:pendingID)
             flush()

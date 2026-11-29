@@ -44,6 +44,7 @@ enum OutboxStorageHealth: Equatable, Sendable {
 struct MessageOutbox: Equatable {
     private(set) var entries: [ChatQueuedTurn] = []
     var disposition: OutboxDeliveryDisposition = .none
+    var submissionInFlight = false
     var storageHealth: OutboxStorageHealth = .ok
     var hasUnresolvedDelivery: Bool {
         disposition.unresolved || storageHealth != .ok

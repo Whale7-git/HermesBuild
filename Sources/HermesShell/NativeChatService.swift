@@ -357,3 +357,30 @@ enum GatewayRunObservation: Equatable, Sendable {
         }
     }
 }
+
+// Local SSE/STOP operation only. It does not own message admission,
+// pending receipts, content reads or authentication.
+enum GatewayStreamActivity: Equatable, Sendable {
+    case detached
+    case streaming(connected: Bool)
+    case reconnecting
+    case stopping
+}
+
+/// Immutable scope captured before any awaited network operation. A callback
+/// cannot authorize a new send merely because its session still has a matching
+/// title or its HTTP request returned successfully.
+struct ChatRunContext: Equatable, Sendable {
+    let instanceScope: String
+    let sessionID: String
+    let runID: String
+    let revision: UInt
+
+    func matches(instanceScope: String, sessionID: String, runID: String?,
+                 revision: UInt, suspended: Bool) -> Bool {
+        !suspended && !self.runID.isEmpty
+            && self.instanceScope == instanceScope && self.sessionID == sessionID
+            && self.runID == runID && self.revision == revision
+    }
+}
+

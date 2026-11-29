@@ -316,7 +316,7 @@ import Foundation
         // root is a different safety case and must never permit a new send.
         try FileManager.default.removeItem(at: root)
         try Data("not-a-directory".utf8).write(to: root)
-        model.transition(to: .streaming(connected: true))
+        model.streamActivity = .streaming(connected: true)
         model.sendMode = .queue; model.draft = "wait"; let locallyAccepted = await model.send()
         precondition(model.localPersistenceIssue?.kind == .queue)
         precondition(model.localPersistenceIssue?.failure == .diskWrite)
@@ -325,7 +325,7 @@ import Foundation
                      "failed queue persistence must retain the draft and must not report acceptance")
         // Fail closed if storage is still broken when the turn becomes eligible.
         // A pending POST without durable evidence cannot be safely retried.
-        model.transition(to: .idle)
+        model.streamActivity = .detached
         model.streamID = nil
         precondition(model.canSend, "test setup must allow an otherwise valid send")
         let callsBeforeFailure = service.startCalls

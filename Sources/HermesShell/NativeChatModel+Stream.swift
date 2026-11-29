@@ -40,7 +40,7 @@ extension NativeChatModel {
         readOnly = true
         streamID = nil
         lastEventID = nil
-        transition(to: .cached(savedAt: cached.savedAt, syncing: loading || syncing))
+        historyReadActivity = .cached(savedAt: cached.savedAt, syncing: loading || syncing)
         flush()
     }
 
@@ -80,10 +80,14 @@ extension NativeChatModel {
         // 缓存」这个事实，而 `applySnapshot` 正靠它决定丢弃过期的 model/usage
         // 元数据（缓存里存的是上次快照的值，联网后必须被权威值替换而不是合并）。
         // 保持 `.cached(syncing: true)` 也更符合界面语义：内容可见、正在核对。
-        if let savedAt = phase.cachedSince {
-            transition(to: .cached(savedAt: savedAt, syncing: true))
+        // No stream request owns this refresh. Preserve the cached-content
+        // marker while starting the independent authority/content read.
+        streamActivity = .detached
+        authenticationRequired = false
+        if let savedAt = cachedHistoryDate {
+            historyReadActivity = .cached(savedAt: savedAt, syncing: true)
         } else {
-            transition(to: silent ? .syncing : .loading)
+            historyReadActivity = silent ? .refresh : .initial
         }
         error = nil
         // 只清「本次 load 自己置起的」过渡态。若 load 过程中已挂上流
@@ -92,11 +96,11 @@ extension NativeChatModel {
             if historyContentReadGeneration == generation {
                 historyContentReadGeneration = nil
             }
-            if generation == revision, !phase.isRunning {
-                if let savedAt = phase.cachedSince, syncing {
-                    transition(to: .cached(savedAt: savedAt, syncing: false))
-                } else if !phase.isCached {
-                    transition(to: .idle)
+            if generation == revision, !running {
+                if let savedAt = cachedHistoryDate {
+                    historyReadActivity = .cached(savedAt: savedAt, syncing: false)
+                } else {
+                    historyReadActivity = .idle
                 }
                 if needsAutomaticReconciliation {
                     scheduleAutomaticReconciliation()
@@ -155,7 +159,7 @@ extension NativeChatModel {
                     historyContentReadGeneration = generation
                     confirmedHistoryEnd = nil
                     historyFresh = false
-                    transition(to: .idle)
+                    historyReadActivity = .idle
                     requestOutboxDispatch()
                     await syncIdleHistoryPage(generation: generation,
                                               preserveLoadedOlder: preserveLoadedOlder)
@@ -218,9 +222,9 @@ extension NativeChatModel {
                         observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
                     }
                     if let savedAt = cachedHistoryDate {
-                        transition(to: .cached(savedAt: savedAt, syncing: false))
+                        historyReadActivity = .cached(savedAt: savedAt, syncing: false)
                     } else {
-                        transition(to: .idle)
+                        historyReadActivity = .idle
                     }
                     notice = pendingSend != nil
                         ? "已显示本地消息，联网同步成功前暂不能发送。"
@@ -244,10 +248,10 @@ extension NativeChatModel {
                     }
                     // 缓存失败保留 `.cached`（历史还在屏幕上），只是不再声称在核对。
                     if let savedAt = cachedHistoryDate {
-                        transition(to: .cached(savedAt: savedAt, syncing: false))
+                        historyReadActivity = .cached(savedAt: savedAt, syncing: false)
                         notice = "已显示本地消息，联网同步成功前暂不能发送。"
                     } else {
-                        transition(to: .idle)
+                        historyReadActivity = .idle
                     }
                 }
             }
@@ -535,7 +539,8 @@ extension NativeChatModel {
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         historyFresh = false
         reconciling = false
-        transition(to: .idle)
+        historyReadActivity = .idle
+        streamActivity = .detached
         // A normal, verified SSE completion preserves both pause flags.
         // Recovery/STOP cannot implicitly resume an existing queue.
         if !restoreAutomaticQueue || outcome != .completed || uncertain {
@@ -693,7 +698,7 @@ extension NativeChatModel {
         if let first = buffer.messages.first?.sourceIndex {
             olderOffset = max(olderOffset, first)
         }
-        if cachedHistoryDate != nil { transition(to: .idle) }
+        if cachedHistoryDate != nil { historyReadActivity = .idle }
         flush()
         return true
     }
@@ -1022,7 +1027,8 @@ extension NativeChatModel {
         // 收到权威快照即证明登录有效、且已脱离「只显示磁盘历史」的缓存态。
         // 相位落到与 `active_stream_id` 一致的终态：有活跃流就是流式（尚未收到帧），
         // 否则回到静止态。调用方（load/attach 的收尾）若需要别的相位会在之后覆盖。
-        transition(to: snap.activeStreamID == nil ? .idle : .streaming(connected: false))
+        historyReadActivity = .idle
+        streamActivity = snap.activeStreamID == nil ? .detached : .streaming(connected: false)
         var record = ChatHistoryRecord(snapshot: snap)
         if !earlierMessages.isEmpty {
             // Do not overwrite the disk cache into a record that holds only the
@@ -1470,7 +1476,7 @@ extension NativeChatModel {
                         self.streamTask = nil
                         self.streamID = nil
                     }
-                    self.transition(to: .idle)
+                    self.streamActivity = .detached
                     self.notice = "这次任务的状态暂不可用，仍可查看消息；正在自动同步。"
                 case .unknown:
                     // A：status 落不到本地，Run 死活未知。
@@ -1502,7 +1508,7 @@ extension NativeChatModel {
         guard archiveBackfillTask == nil, historyContentReadGeneration != revision,
               !archivedRunReplies.isEmpty,
               !runtimeRetired, !suspended, !readOnly, !uncertain,
-              phase == .idle, !reconciling, pendingSend == nil,
+              dispatchIdle, !reconciling, pendingSend == nil,
               activeTurnRecovery == nil else { return }
         let ticket = UUID()
         let generation = revision
@@ -1524,7 +1530,7 @@ extension NativeChatModel {
                 do { try await Task.sleep(nanoseconds: delays[min(attempt, delays.count - 1)] * 1_000_000_000) }
                 catch { return }
                 guard self.revision == generation, !self.runtimeRetired, !self.suspended,
-                      self.phase == .idle, !self.reconciling, self.pendingSend == nil,
+                      self.dispatchIdle, !self.reconciling, self.pendingSend == nil,
                       self.activeTurnRecovery == nil, !self.uncertain,
                       !self.archivedRunReplies.isEmpty else { return }
                 do {
@@ -1541,7 +1547,7 @@ extension NativeChatModel {
                         try await self.api.readHistoryPage(sessionID: id, before: before)
                     }
                     guard self.archiveBackfillTicket == ticket, self.revision == generation,
-                          !Task.isCancelled, self.phase == .idle, !self.reconciling,
+                          !Task.isCancelled, self.dispatchIdle, !self.reconciling,
                           self.pendingSend == nil, self.activeTurnRecovery == nil,
                           snap.sessionID == self.sessionID, !snap.readOnly else { return }
                     // A late/rewritten window must not erase newer content.
@@ -1602,7 +1608,8 @@ extension NativeChatModel {
         revision &+= 1
         let generation = revision
         suspended = false
-        transition(to: .streaming(connected: false))
+        historyReadActivity = .idle
+        streamActivity = .streaming(connected: false)
         observedRun.observe(.active(runID: streamID))
         streamTask = Task { [weak self] in
             guard let self else { return }
@@ -1610,10 +1617,8 @@ extension NativeChatModel {
                 if generation == revision {
                     self.streamTask = nil
                     // 收尾时「已连上」这一位必然失效：流已经断了。
-                    if case .streaming = self.phase {
-                        self.transition(to: .streaming(connected: false))
-                    } else if case .reconnecting = self.phase {
-                        self.transition(to: .streaming(connected: false))
+                    if self.streamActivity != .detached && !self.stopping {
+                        self.streamActivity = .streaming(connected: false)
                     }
                     self.reconciling = false
                     // Arm read-only recovery after releasing stream ownership.
@@ -1642,8 +1647,8 @@ extension NativeChatModel {
                         // 收到帧即「已连上」。若此前处于重连中，这一帧就结束了恢复期，
                         // 恢复提示与残留错误一并撤掉。
                         let wasReconnecting = self.reconnecting
-                        if self.phase != .streaming(connected: true) && !self.stopping {
-                            self.transition(to: .streaming(connected: true))
+                        if !self.streamConnected && !self.stopping {
+                            self.streamActivity = .streaming(connected: true)
                         }
                         if wasReconnecting {
                             self.notice = nil
@@ -1766,7 +1771,7 @@ extension NativeChatModel {
                                 return true
                             }
                             // 终态已到：本轮结束。核对标志与相位正交，单独置起。
-                            self.transition(to: .idle)
+                            self.streamActivity = .detached
                             self.reconciling = true
                             self.error = self.buffer.failure
                             return true
@@ -1818,7 +1823,7 @@ extension NativeChatModel {
                             }
                         } else {
                             reconciling = false
-                            transition(to: .idle)
+                            streamActivity = .detached
                             pauseQueueForRecovery()
                             scheduleAutomaticReconciliation()
                         }
@@ -1857,7 +1862,7 @@ extension NativeChatModel {
                                 // D：回复已在屏上，纯历史没落盘。
                                 historyFresh = false
                                 pauseQueueForRecovery()
-                                transition(to: .idle)
+                                streamActivity = .detached
                                 reconciling = false
                                 notice = "回复已结束，最后的消息尚未同步；已保留内容并暂停队列。"
                                 flush()
@@ -1875,7 +1880,7 @@ extension NativeChatModel {
                         error = terminalFailure
                         if finalized && outcome == .completed { completedReplies &+= 1 }
                         reconciling = false
-                        transition(to: .idle)
+                        streamActivity = .detached
                         finalHistoryConfirmed = finalized
                         settled = finalized && outcome == .completed
                     } catch {
@@ -1885,7 +1890,7 @@ extension NativeChatModel {
                         self.error = error.localizedDescription
                         // 核对失败：本轮结局仍无证据，退回静止态。
                         // D：只说明这次历史没读到，不据此改判 Run 的死活。
-                        transition(to: .idle)
+                        streamActivity = .detached
                         // D：收尾的那次历史 GET 失败。
                         historyFresh = false
                         notice = "消息同步失败，暂不能发送，请稍后重试。"
@@ -1948,7 +1953,7 @@ extension NativeChatModel {
                     // 重连期间本轮**未结束**：相位是 `.reconnecting`，
                     // `isRunning` 为真，但 `allowsSteer` 为假（服务端此刻没有
                     // 活跃 agent 可注入）。这是本版修掉的真实缺陷。
-                    transition(to: .reconnecting)
+                    streamActivity = .reconnecting
                     notice = "连接中断，正在恢复后台状态（不会重发消息）。"
                     do {
                         try await Task.sleep(nanoseconds:UInt64(retries) * 100_000_000)
@@ -1964,7 +1969,7 @@ extension NativeChatModel {
                             // applySnapshot. Its history boundary is now nil;
                             // do not incorrectly fall through to "unconfirmed".
                             notice = nil
-                            transition(to: .idle)
+                            streamActivity = .detached
                             return
                         }
                         if let next = snap.activeStreamID {
@@ -2002,7 +2007,7 @@ extension NativeChatModel {
                             guard resubscribed <= 3 else {
                                 self.recordRuntimeLog(.error, "stream",
                                     "resubscribe gave no frames stream=\(next)")
-                                transition(to: .idle)
+                                streamActivity = .detached
                                 // A：报着 active 却一帧也没有，Run 死活未知。
                                 observedRun.observe(.unknown(runID: active))
                                 notice = "网络不稳定，暂时无法确认回复是否结束。请同步状态，不会重复发送。"
@@ -2014,7 +2019,7 @@ extension NativeChatModel {
                             //
                             // 服务端可能仍在跑，只是这次 GET 没返回活跃 id（写盘/路由
                             // 的瞬时不一致，或 run 刚结束但终态还没落到历史里）。原来这里
-                            // 直接 `transition(to: .idle)` 并返回，绕过完成计数与队列 flush
+                            // 直接 `streamActivity = .detached` 并返回，绕过完成计数与队列 flush
                             // 判定：一旦误判，`canSend` 变真，排队的那条会被自动发出，
                             // 造成两个轮次并发。
                             //
@@ -2024,12 +2029,12 @@ extension NativeChatModel {
                             if !uncertain && activeTurnRecovery == nil && snap.confirmsRunFinished(afterRawIndex: activeTurnHistoryBoundary) {
                                 error = nil
                                 notice = nil
-                                transition(to: .idle)
+                                streamActivity = .detached
                                 return
                             }
                             error = nil
                             notice = "连接已恢复，上一条回复状态尚未确认，已暂停队列。"
-                            transition(to: .idle)
+                            streamActivity = .detached
                             // A：上一轮是否结束没有证据。
                             observedRun.observe(.unknown(runID: active))
                             return
@@ -2043,7 +2048,7 @@ extension NativeChatModel {
                 if !recovered {
                     self.recordRuntimeLog(.error, "stream", "recover exhausted retries=\(retries)")
                     // 预算耗尽：本轮仍未确认结束，退回静止态并锁住发送。
-                    transition(to: .idle)
+                    streamActivity = .detached
                     // A：预算耗尽，Run 结局仍未确认。
                     observedRun.observe(.unknown(runID: active))
                     // 文案只说用户能做的事。
@@ -2126,7 +2131,7 @@ extension NativeChatModel {
                 }
                 if try finalizeVerifiedRun(snap, runID: active, outcome: outcome) {
                     self.error = nil
-                    transition(to: .idle)
+                    streamActivity = .detached
                 } else {
                     lockDownRunStatus("最终内容仍在同步，确认前不会重新发送。",
                                       because: .historyPending)
@@ -2158,7 +2163,7 @@ extension NativeChatModel {
     /// Run 锁——这是 `uncertain` 混装四类事实最集中的一处。
     private func lockDownRunStatus(_ message: String, because fact: RunStatusLockdown) {
         guard !stopping else { return }
-        transition(to: .idle)
+        streamActivity = .detached
         switch fact {
         case .run(let state):
             observedRun.observe(state)
@@ -2215,7 +2220,7 @@ extension NativeChatModel {
         revision &+= 1
         streamTask?.cancel()
         streamTask = nil
-        if case .reconnecting = phase { transition(to: .idle) }
+        if reconnecting { streamActivity = .detached }
         await load(silent: silent, preserveLoadedOlder: preserveLoadedOlder,
                    allowWhileReconciling: !resetReconciling)
     }
@@ -2260,13 +2265,38 @@ extension NativeChatModel {
         //   会把所有请求挡在门外。
         // - `.cached`：保留。磁盘历史还在屏幕上，`applySnapshot` 靠它判断
         //   要丢弃过期的 model/usage 元数据。
-        switch phase {
-        case .submitting, .stopping, .cached, .needsLogin:
-            break
-        case .streaming, .reconnecting:
-            transition(to: .streaming(connected: false))
-        case .idle, .loading, .syncing:
-            transition(to: .idle)
+        // Cancelling a history request does not clear a POST or STOP.
+        if let savedAt = cachedHistoryDate {
+            historyReadActivity = .cached(savedAt: savedAt, syncing: false)
+        } else {
+            historyReadActivity = .idle
         }
+        if streamActivity != .detached && !stopping {
+            streamActivity = .streaming(connected: false)
+        }
+    }
+}
+
+/// Every terminal handler and queued dispatch uses this one policy. STOP has
+/// priority over an in-flight SSE terminal, and a verified reply cannot reset
+/// a separately persisted user pause or a recovery safety pause.
+enum ChatRuntimeCoordinator {
+    enum TerminalAction: Equatable {
+        case verifyStop
+        case keepLocked
+        case finishWithoutDispatch
+        case finishAndDispatch
+    }
+
+    static func terminalAction(stopPending: Bool, sameRun: Bool,
+                               terminalFrame: Bool, finalHistoryConfirmed: Bool,
+                               successful: Bool, uncertain: Bool, userPaused: Bool,
+                               recoveryPaused: Bool) -> TerminalAction {
+        if stopPending { return .verifyStop }
+        guard sameRun, terminalFrame, finalHistoryConfirmed, !uncertain else {
+            return .keepLocked
+        }
+        return !successful || userPaused || recoveryPaused
+            ? .finishWithoutDispatch : .finishAndDispatch
     }
 }

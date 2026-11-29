@@ -13,51 +13,25 @@ extension ModelTests {
             checks += 1; precondition(condition(), label)
         }
 
-        // MARK: 相位互斥：一次只有一个
-
-        expect(ChatPhase.idle.isRunning == false && ChatPhase.idle.isLoading == false
-               && ChatPhase.idle.isSyncing == false && ChatPhase.idle.isConnected == false,
-               "idle is the only fully static phase")
-
-        expect(ChatPhase.loading.isLoading && !ChatPhase.loading.isRunning,
-               "loading is not running: the first frame has not arrived yet")
-        expect(ChatPhase.syncing.isSyncing && !ChatPhase.syncing.isRunning,
-               "silent sync keeps the conversation visible and is not running")
-        expect(ChatPhase.submitting.isRunning && !ChatPhase.submitting.isConnected,
-               "submitting is running but has no stream yet")
-        expect(ChatPhase.stopping.isRunning, "stopping is still part of the same turn")
-        expect(ChatPhase.reconnecting.isRunning && !ChatPhase.reconnecting.isConnected,
-               "reconnecting is running: the server turn did not end, only the socket did")
-        expect(ChatPhase.streaming(connected: false).isRunning
-               && !ChatPhase.streaming(connected: false).isConnected,
-               "streaming before the first frame is running but not connected")
-        expect(ChatPhase.streaming(connected: true).isConnected,
-               "streaming after a frame is connected")
-        expect(ChatPhase.needsLogin.isRunning == false && ChatPhase.needsLogin.isConnected == false,
-               "an expired session owns no stream")
-
-        // 磁盘缓存：只读、非运行、可带 syncing 位
         let stamp = Date(timeIntervalSince1970: 1_700_000_000)
-        let cachedIdle = ChatPhase.cached(savedAt: stamp, syncing: false)
-        let cachedBusy = ChatPhase.cached(savedAt: stamp, syncing: true)
-        expect(cachedIdle.isCached && !cachedIdle.isRunning && !cachedIdle.isSyncing,
-               "cached without a network round trip is not syncing")
-        expect(cachedBusy.isSyncing, "cached while verifying the network reports syncing")
-        expect(cachedIdle.cachedSince == stamp && ChatPhase.idle.cachedSince == nil,
-               "only the cached phase carries a disk timestamp")
+        expect(!ConversationReadActivity.idle.isSyncing, "idle content does not sync")
+        expect(ConversationReadActivity.initial.isSyncing && ConversationReadActivity.refresh.isSyncing,
+               "initial and silent content reads report progress")
+        expect(!ConversationReadActivity.cached(savedAt: stamp, syncing: false).isSyncing,
+               "cached content can be shown without a request")
+        expect(ConversationReadActivity.cached(savedAt: stamp, syncing: true).cachedSince == stamp,
+               "cached content retains the exact timestamp during refresh")
 
         // Verify the actual production model rather than a second
         // independently constructed set of state/policy facts.
         let policy = NativeChatModel(sessionID: "policy", api: PhaseOnlyService())
         policy.readOnly = false
-        for phase in allPhases() {
-            policy.phase = phase
-            expect(policy.canAcceptMessage, "local admission remains available in \(phase)")
-            expect(policy.canSend == (phase == .idle),
-                   "legacy HTTP dispatch needs an idle authorized session, got \(phase)")
-            let steering: Bool
-            if case .streaming = phase { steering = true } else { steering = false }
-            expect(policy.canSendWhileRunning == steering, "steering follows actual stream ownership")
+        for fixture in operationFixtures() {
+            fixture.apply(to: policy)
+            expect(policy.canAcceptMessage, "local admission remains available in \(fixture.name)")
+            expect(policy.canSend == fixture.canDispatch,
+                   "network dispatch needs verified authority, got \(fixture.name)")
+            expect(policy.canSendWhileRunning == fixture.canSteer, "steering follows actual stream ownership")
             expect(!policy.canResendPending, "no pending receipt means no resend")
         }
 
@@ -73,10 +47,10 @@ extension ModelTests {
         ]
         for (name, set) in blockers {
             set(policy, true)
-            for phase in allPhases() {
-                policy.phase = phase
+            for fixture in operationFixtures() {
+                fixture.apply(to: policy)
                 expect(!policy.canSend && !policy.canSendWhileRunning,
-                       "\(name) must prevent network mutation in \(phase)")
+                       "\(name) must prevent network mutation in \(fixture.name)")
                 expect(policy.canAcceptMessage,
                        "\(name) cannot prevent durable local message admission")
             }
@@ -89,15 +63,15 @@ extension ModelTests {
         policy.pendingSend = receipt
         policy.pendingAbsent = true
         policy.submissionDisposition = .absent
-        for phase in allPhases() {
-            policy.phase = phase
+        for fixture in operationFixtures() {
+            fixture.apply(to: policy)
             expect(!policy.canSend && !policy.canSendWhileRunning,
                    "unretired receipt prevents a new network mutation")
-            expect(policy.canResendPending == (phase == .idle),
+            expect(policy.canResendPending == fixture.canDispatch,
                    "explicit positive absence proof only permits idle resend")
         }
         policy.pendingAbsent = false
-        policy.phase = .idle
+        operationFixtures()[0].apply(to: policy)
         expect(!policy.canResendPending, "unknown delivery cannot be replayed")
         policy.disconnect()
 
@@ -105,35 +79,39 @@ extension ModelTests {
 
         let model = NativeChatModel(sessionID: "phase", api: PhaseOnlyService())
         model.readOnly = false
-        model.transition(to: .idle)
+        operationFixtures()[0].apply(to: model)
         expect(model.activity == .ready, "idle with a writable session is ready")
-        model.transition(to: .reconnecting)
+        model.streamActivity = .reconnecting
         expect(model.activity == .reconnecting, "reconnecting outranks ready")
-        model.transition(to: .streaming(connected: false))
+        model.streamActivity = .streaming(connected: false)
         expect(model.activity == .connecting, "an attached stream without frames says connecting")
-        model.transition(to: .streaming(connected: true))
+        model.streamActivity = .streaming(connected: true)
         expect(model.activity == .replying, "a connected stream says replying")
-        model.transition(to: .stopping)
+        model.historyReadActivity = .refresh
+        expect(model.running && model.syncing && model.streamConnected && model.canAcceptMessage,
+               "content progress does not reset the live transport or input")
+        model.historyReadActivity = .idle
+        model.streamActivity = .stopping
         expect(model.activity == .stopping, "stopping outranks the running turn")
-        model.transition(to: .needsLogin)
+        model.authenticationRequired = true
         expect(model.activity == .needsLogin, "an expired session outranks everything")
-        model.transition(to: .idle)
+        operationFixtures()[0].apply(to: model)
         // 暂停是与相位正交的事实，且优先级高于相位自身。
-        model.transition(to: .streaming(connected: true))
+        model.streamActivity = .streaming(connected: true)
         model.suspended = true
         expect(model.activity == .suspended, "suspension overrides a live turn")
         model.suspended = false
         // 只读会话：相位静止但后端说不可写。
-        model.transition(to: .idle)
+        operationFixtures()[0].apply(to: model)
         model.readOnly = true
         expect(model.activity == .readOnly, "a read-only session reports read-only, not ready")
 
         // MARK: transition 幂等且不改动等价相位
 
         model.readOnly = false
-        model.transition(to: .idle)
-        model.transition(to: .idle)
-        expect(model.phase == .idle, "transition to the same phase is a no-op")
+        operationFixtures()[0].apply(to: model)
+        operationFixtures()[0].apply(to: model)
+        expect(model.dispatchIdle, "transition to the same phase is a no-op")
 
         // build179: Run/Session/instance/generation must ALL agree.
         let context = ChatRunContext(instanceScope: "host-a/account-a",
@@ -194,15 +172,37 @@ extension ModelTests {
         print("PHASE_PASS \(checks) assertions")
     }
 
-    /// 所有不带关联值的相位（用于穷举谓词）。带关联值的单独按语义构造。
-    static func allPhases() -> [ChatPhase] {
+    struct OperationFixture {
+        let name: String
+        var history: ConversationReadActivity = .idle
+        var stream: GatewayStreamActivity = .detached
+        var submitting = false
+        var auth = false
+        var canDispatch = false
+        var canSteer = false
+        @MainActor func apply(to model: NativeChatModel) {
+            model.historyReadActivity = history
+            model.streamActivity = stream
+            model.submitting = submitting
+            model.authenticationRequired = auth
+        }
+    }
+
+    static func operationFixtures() -> [OperationFixture] {
         let stamp = Date(timeIntervalSince1970: 1_700_000_000)
-        return [.idle,
-                .cached(savedAt: stamp, syncing: false),
-                .cached(savedAt: stamp, syncing: true),
-                .loading, .syncing, .reconnecting, .submitting,
-                .streaming(connected: false), .streaming(connected: true),
-                .stopping, .needsLogin]
+        return [
+            .init(name: "idle", canDispatch: true),
+            .init(name: "cached", history: .cached(savedAt: stamp, syncing: false)),
+            .init(name: "cached-refresh", history: .cached(savedAt: stamp, syncing: true)),
+            .init(name: "initial-history", history: .initial),
+            .init(name: "refresh", history: .refresh),
+            .init(name: "reconnecting", stream: .reconnecting),
+            .init(name: "submitting", submitting: true),
+            .init(name: "connecting", stream: .streaming(connected: false), canSteer: true),
+            .init(name: "streaming", stream: .streaming(connected: true), canSteer: true),
+            .init(name: "stop", stream: .stopping),
+            .init(name: "auth", auth: true)
+        ]
     }
 }
 

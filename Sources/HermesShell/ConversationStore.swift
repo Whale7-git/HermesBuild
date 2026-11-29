@@ -9,6 +9,7 @@ struct ConversationStore {
     var confirmedEnd: Int?
     var hasAttemptedCacheRead = false
     var historyFresh = false
+    var readActivity: ConversationReadActivity = .idle
 
     var presentation: ChatTranscript {
         RunReplyArchive.project(accumulator, archives: archives)
@@ -340,4 +341,24 @@ extension ConversationStore {
         return (earlierMessages, earlierTools)
     }
 
+}
+
+// History operation state belongs exclusively to ConversationStore.
+enum ConversationReadActivity: Equatable {
+    case idle
+    case initial
+    case refresh
+    case cached(savedAt: Date, syncing: Bool)
+
+    var isSyncing: Bool {
+        switch self {
+        case .initial, .refresh: return true
+        case .cached(_, let syncing): return syncing
+        case .idle: return false
+        }
+    }
+    var cachedSince: Date? {
+        if case .cached(let savedAt, _) = self { return savedAt }
+        return nil
+    }
 }

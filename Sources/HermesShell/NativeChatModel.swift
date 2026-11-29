@@ -119,10 +119,10 @@ final class NativeChatModel: ObservableObject {
     // 真正的外部隔离由「类型本身不导出到模块外」保证，不是靠 setter 修饰符。
     @Published var transcript = ChatTranscript()
 
-    /// 唯一可变真相。**所有迁移必须走 `transition(to:)`**，不要直接赋值：
-    /// 那是唯一能挂上合法性断言的地方。下面的 `loading` / `running` / `syncing` …
-    /// 都是它的派生只读视图，保留它们是为了让 67 处读取点与既有断言不必改写。
-    @Published var phase: ChatPhase = .idle
+    // Independent transport and authentication observations. Neither is
+    // a global conversation phase or an input admission switch.
+    @Published var streamActivity: GatewayStreamActivity = .detached
+    @Published var authenticationRequired = false
 
     @Published var completedReplies: UInt = 0
     /// Sticky per chat page: once a recovery write fails, keep the limitation
@@ -150,7 +150,7 @@ final class NativeChatModel: ObservableObject {
     var unresolvedExecutionOrDelivery: Bool {
         observedRun.isUnknown || messageOutbox.hasUnresolvedDelivery
     }
-    var uncertain: Bool { unresolvedExecutionOrDelivery || (observedRun.isActive && !phase.isRunning) }
+    var uncertain: Bool { unresolvedExecutionOrDelivery || (observedRun.isActive && !running) }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
     /// 所以这是与相位正交的独立事实，不能塞进枚举。
     @Published var suspended = false
@@ -158,31 +158,33 @@ final class NativeChatModel: ObservableObject {
     /// 那次 GET 自身会走 `.syncing`，「核对中」和「同步中」必须同时成立。
     @Published var reconciling = false
 
-    // MARK: - 派生状态（只读，不可赋值）
-
-    /// 首次加载/前台恢复，界面显示整页占位。
-    var loading: Bool { phase.isLoading }
-    /// 静默同步历史（含「显示磁盘历史的同时在联网核对」）。
-    var syncing: Bool { phase.isSyncing }
-    /// 本轮未结束：提交中 / 流式中 / 重连中 / 停止中。
-    var running: Bool { phase.isRunning }
-    /// 流已收到帧。只有 `.streaming` 能携带这个信息。
-    var streamConnected: Bool { phase.isConnected }
-    var stopping: Bool { phase == .stopping }
-    var submitting: Bool { phase == .submitting }
-    var reconnecting: Bool { phase == .reconnecting }
-    var authenticationRequired: Bool { phase == .needsLogin }
-    /// 磁盘历史的时间戳；非 nil 表示当前显示的是本地缓存、尚未联网核对。
-    var cachedHistoryDate: Date? { phase.cachedSince }
-
-    /// 迁移到新相位。**所有相位变化都必须走这里**：这是唯一能挂断言的地方。
-    /// 用 `assert` 而非 `precondition`：接线错误在 debug/离线测试里炸出来，
-    /// release 构建不因为一个断言把用户界面打死。
-    func transition(to next: ChatPhase) {
-        guard phase != next else { return }
-        assert(ChatPhase.isPlausibleTransition(from: phase, to: next),
-               "implausible chat phase transition \(phase) -> \(next)")
-        phase = next
+    // Operation owners publish only their own changes. History progress can
+    // coexist with transport activity without resetting that activity.
+    var historyReadActivity: ConversationReadActivity {
+        get { conversationStore.readActivity }
+        set {
+            guard newValue != conversationStore.readActivity else { return }
+            #if canImport(SwiftUI)
+            objectWillChange.send()
+            #endif
+            conversationStore.readActivity = newValue
+        }
+    }
+    var submitting: Bool {
+        get { messageOutbox.submissionInFlight }
+        set { messageOutbox.submissionInFlight = newValue }
+    }
+    var loading: Bool { historyReadActivity == .initial }
+    var syncing: Bool { historyReadActivity.isSyncing }
+    var cachedHistoryDate: Date? { historyReadActivity.cachedSince }
+    var running: Bool { submitting || streamActivity != .detached }
+    var streamConnected: Bool { streamActivity == .streaming(connected: true) }
+    var stopping: Bool { streamActivity == .stopping }
+    var reconnecting: Bool { streamActivity == .reconnecting }
+    /// A combined authority refresh must finish before legacy dispatch.
+    /// Independent content-only reads are not represented by this activity.
+    var dispatchIdle: Bool {
+        !running && historyReadActivity == .idle && !authenticationRequired
     }
 
     /// Observe the backend after every operation that can write a run record.
@@ -1443,7 +1445,7 @@ final class NativeChatModel: ObservableObject {
 
     var canSend: Bool {
         !recoveryOnly && networkMutationSafe && !observedRun.isActive &&
-            !reconciling && pendingSend == nil && !sendingWhileRunning && phase == .idle
+            !reconciling && pendingSend == nil && !sendingWhileRunning && dispatchIdle
     }
 
     var canAcceptMessage: Bool {
@@ -1453,7 +1455,7 @@ final class NativeChatModel: ObservableObject {
     var canSendWhileRunning: Bool {
         guard !recoveryOnly, networkMutationSafe, !reconciling,
               pendingSend == nil, !sendingWhileRunning else { return false }
-        if case .streaming = phase { return true }
+        if case .streaming = streamActivity { return true }
         return false
     }
 
@@ -1461,7 +1463,7 @@ final class NativeChatModel: ObservableObject {
     /// must not use the local-acceptance predicate as network permission.
     var canResendPending: Bool {
         networkMutationSafe && !observedRun.isActive && pendingAbsent &&
-            pendingSend != nil && phase == .idle
+            pendingSend != nil && dispatchIdle
     }
 
     var hasPendingSend: Bool { pendingSend != nil }
@@ -1505,21 +1507,21 @@ final class NativeChatModel: ObservableObject {
     /// 相位只回答「在做什么」，正交事实（登录失效/暂停/核对）由这里按优先级
     /// 覆盖——它们能盖过相位，因为对用户来说它们是更强的信息。
     var activity: ChatActivity {
-        if case .needsLogin = phase { return .needsLogin }
-        if case .stopping = phase { return .stopping }
-        if case .submitting = phase { return .sending }
+        if authenticationRequired { return .needsLogin }
+        if stopping { return .stopping }
+        if submitting { return .sending }
         if suspended { return .suspended }
-        if case .cached(_, let syncing) = phase { return .cached(syncing: syncing) }
-        if case .loading = phase { return .loading }
-        if case .reconnecting = phase { return .reconnecting }
+        if case .cached(_, let syncing) = historyReadActivity { return .cached(syncing: syncing) }
+        if loading { return .loading }
+        if reconnecting { return .reconnecting }
         if reconciling { return .verifying }
-        if case .syncing = phase { return .syncing }
+        if syncing { return .syncing }
         if uncertain || recoveryRecordsUnreadable ||
-            pendingSend != nil || (activeTurnRecovery != nil && !phase.isRunning) {
+            pendingSend != nil || (activeTurnRecovery != nil && !running) {
             return .needsVerification
         }
         if readOnly { return .readOnly }
-        if case .streaming(let connected) = phase {
+        if case .streaming(let connected) = streamActivity {
             // A live turn outranks a leftover error string: the stream may still
             // recover, and "操作未完成" would contradict the running spinner.
             if !connected { return .connecting }
