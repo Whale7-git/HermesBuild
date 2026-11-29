@@ -1988,12 +1988,12 @@ import Foundation
             composerText: "same", origin: .userInput, automaticAfterStreamID: nil,
             delivery: .uncertain, historyEnd: 0, knownIDs: [], submittedAt: 1)
         model.setQueuedTurns([queued])
-        model.pendingSend = NativeChatModel.PendingSend(id: "unrelated", text: "same",
+        model.restorePendingSendForTesting(NativeChatModel.PendingSend(id: "unrelated", text: "same",
             attachments: [], composerText: "same", historyEnd: 0, knownIDs: [],
             createdAt: 1, origin: .userInput)
         let receipt = ActiveTurnRecovery(runID: "accepted", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "earlier", queuedTurnID: queued.id)
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         precondition(model.settleAcceptedReceipt(receipt))
         precondition(model.pendingSend?.id == "unrelated" && model.queuedTurns.isEmpty)
         precondition(model.clearPendingSend(expectedID: "earlier") == false)
@@ -2041,17 +2041,17 @@ import Foundation
             delivery: .uncertain, historyEnd: 0, knownIDs: [], submittedAt: 1,
             submissionKey: key)
         model.setQueuedTurns([queued])
-        model.pendingSend = NativeChatModel.PendingSend(id: "same-pending", text: "same",
+        model.restorePendingSendForTesting(NativeChatModel.PendingSend(id: "same-pending", text: "same",
             attachments: [], composerText: "same", historyEnd: 0, knownIDs: [],
             createdAt: 1, origin: .userInput, queuedTurnID: queued.id, submissionKey: key)
         var receipt = ActiveTurnRecovery(runID: "run", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "same-pending",
             queuedTurnID: queued.id, submissionKey: other)
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         precondition(!model.settleAcceptedReceipt(receipt) && model.queuedTurns == [queued] &&
                      model.pendingSend?.submissionKey == key)
         receipt.submissionKey = key
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         precondition(model.settleAcceptedReceipt(receipt) && model.queuedTurns.isEmpty && model.pendingSend == nil)
         model.disconnect()
     }
