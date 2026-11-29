@@ -47,7 +47,10 @@ struct AddInstanceView: View {
 
                 if !legacyConnection {
                     Section {
-                        SecureField(editingID == nil ? "API_SERVER_KEY" : "新 API_SERVER_KEY（留空不变）", text: $apiKey)
+                        SecureField(editingID == nil
+                                    ? "Gateway 访问密钥"
+                                    : "新访问密钥（留空不变）",
+                                    text: $apiKey)
                             // Gateway API keys are not website passwords.
                             // Avoid offering iOS Passwords save/autofill during
                             // new instance setup (same policy as Gateway login).

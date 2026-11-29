@@ -100,7 +100,7 @@ enum BackendKind: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .webui: return "WebUI"
+        case .webui: return "旧版连接"
         case .gateway: return "网关直连"
         }
     }

@@ -250,10 +250,12 @@ class SimulatorPlanTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         add_instance = (root / "Sources" / "HermesShell" /
                         "AddInstanceView.swift").read_text()
-        marker = 'SecureField(editingID == nil ? "API_SERVER_KEY"'
+        marker = "SecureField(editingID == nil"
         self.assertIn(marker, add_instance)
         gateway_field = add_instance.split(marker, 1)[1].split(
             '// No WebUI fallback', 1)[0]
+        self.assertIn('"Gateway 访问密钥"', gateway_field)
+        self.assertIn('"新访问密钥（留空不变）"', gateway_field)
         self.assertIn(".textContentType(nil)", gateway_field)
         self.assertNotIn(".textContentType(.password)", gateway_field)
         login_settings = (root / "Sources" / "HermesShell" /

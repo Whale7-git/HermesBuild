@@ -120,10 +120,10 @@ struct OutboxDeliveryDetails: View {
                 }
 
                 if model.activeRecoveryUnreadable {
-                    Section("运行恢复记录不可读") {
-                        Text("服务端任务可能仍在执行。请先通过服务端历史确认，再决定是否放弃这份本地记录。")
+                    Section("上次任务记录无法读取") {
+                        Text("服务端任务可能仍在执行。请先通过服务端历史确认，再决定是否放弃这条本地记录。")
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Button("已确认任务状态，放弃本地记录", role: .destructive) {
+                        Button("已确认任务状态，放弃这条记录", role: .destructive) {
                             confirmAbandonCorruptActive = true
                         }
                     }
@@ -132,12 +132,12 @@ struct OutboxDeliveryDetails: View {
                     if let capabilities = remoteRecoveryCapabilities {
                         if let retention = capabilities.durableStatusRetentionSeconds {
                             statusRow(icon: "checkmark.shield", color: AppTheme.success,
-                                title: "服务支持持久任务状态",
-                                detail: "新任务支持服务端持久记录（\(retention >= 3600 && retention % 3600 == 0 ? "\(retention / 3600) 小时" : "\(retention) 秒")）；旧任务仍需同步确认。")
+                                title: "服务可长期保存任务状态",
+                                detail: "新任务可在服务端保留状态（\(retention >= 3600 && retention % 3600 == 0 ? "\(retention / 3600) 小时" : "\(retention) 秒")）；较早任务仍需同步确认。")
                         } else {
                             statusRow(icon: "info.circle", color: .secondary,
-                                title: "服务未声明持久任务状态",
-                                detail: "继续使用兼容恢复方式，不会重复发送。")
+                                title: "服务暂未确认长期状态",
+                                detail: "App 会继续同步这次回复，不会重复发送。")
                         }
                     }
                     if model.activeTurnRecovery != nil {
@@ -146,7 +146,7 @@ struct OutboxDeliveryDetails: View {
                                   title: model.activeTurnRecovery?.terminalStatus != nil
                                     ? "回复已结束，等待历史补齐"
                                     : (model.running ? "服务端任务仍在运行" : "上一条回复是否结束尚未确认"),
-                                  detail: "运行标识已保存；状态查询不会重复提交消息。")
+                                  detail: "已保存这次回复的恢复信息；同步状态不会重复提交消息。")
                     }
                     if model.canConfirmEndedRunLocally {
                         Button("已确认任务结束，恢复原会话") {
@@ -159,13 +159,13 @@ struct OutboxDeliveryDetails: View {
                               ? "exclamationmark.triangle.fill" : "arrow.triangle.2.circlepath",
                               color: model.runRecoveryNoticeShown ? AppTheme.warning : AppTheme.success,
                               title: model.runRecoveryNoticeShown
-                                ? "后台恢复记录降级" : "后台运行恢复可用",
+                                ? "本次恢复信息未完整保存" : "回复恢复信息已保存",
                               detail: model.runRecoveryNoticeShown
                                 ? "不会因此重复发送；重启 App 后可能需要重新同步。"
-                                : "本轮运行标识已写入本机。")
+                                : "这次回复的恢复信息已保存在本机。")
                     statusRow(icon: model.cachedHistoryDate == nil ? "internaldrive" : "wifi.exclamationmark",
                               color: model.cachedHistoryDate == nil ? AppTheme.success : AppTheme.warning,
-                              title: model.cachedHistoryDate == nil ? "历史缓存正常" : "正在使用本地历史",
+                              title: model.cachedHistoryDate == nil ? "当前显示在线历史" : "正在使用本地历史",
                               detail: model.cachedHistoryDate == nil
                                 ? "打开会话时先显示本地历史，再同步最新内容。"
                                 : "正在显示本地历史，可以继续保存新消息。")
@@ -252,7 +252,7 @@ struct OutboxDeliveryDetails: View {
                 } header: {
                     Text("本地存储")
                 } footer: {
-                    Text("诊断提示不包含消息正文。为避免重复发送，本机受保护的恢复文件会暂存当前轮次文本、附件路径与运行标识；确认完成后删除。")
+                    Text("诊断提示不包含消息正文。为可靠恢复，App 会在本机保存当前消息、附件和回复关联信息；确认完成后删除。")
                 }
 
                 if let resultText {
@@ -304,7 +304,7 @@ struct OutboxDeliveryDetails: View {
             } message: {
                 Text("必须先在服务端确认任务已经结束。找不到任务记录不代表结束。本操作不会停止任务、重发原消息或继续队列；若你无法确认，请使用新会话。")
             }
-            .confirmationDialog("放弃损坏的运行恢复记录？",
+            .confirmationDialog("放弃无法读取的任务记录？",
                                 isPresented: $confirmAbandonCorruptActive, titleVisibility: .visible) {
                 Button("仅放弃损坏记录", role: .destructive) {
                     model.abandonUnreadableActiveRecovery()

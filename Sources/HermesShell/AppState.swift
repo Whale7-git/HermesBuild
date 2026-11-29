@@ -1942,11 +1942,11 @@ final class AppState: ObservableObject {
             return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。")
         }
         guard backend == .gateway, webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return fail("仅支持 Hermes Gateway HTTP API。")
+            return fail("仅支持直连 Hermes Gateway。")
         }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if backend == .gateway, key.isEmpty {
-            return fail("网关实例必须填 API_SERVER_KEY。")
+            return fail("网关实例必须填写访问密钥。")
         }
         if apiKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
             return fail("API 密钥不能包含换行或控制字符。")
@@ -2009,7 +2009,7 @@ final class AppState: ObservableObject {
         let newKey = replacementAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let endpointChanged = primary != old.baseURL
         if old.backend == .gateway && endpointChanged && newKey.isEmpty {
-            return fail("网关地址变化时必须重新输入 API_SERVER_KEY，以免将旧密钥发送到新服务器。")
+            return fail("网关地址变化时必须重新输入访问密钥，以免将旧密钥发送到新服务器。")
         }
         var edited = old
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2018,7 +2018,7 @@ final class AppState: ObservableObject {
         if old.backend == .gateway {
             if !newKey.isEmpty { edited.apiKey = newKey }
             guard !edited.apiKey.isEmpty || (!endpointChanged && newKey.isEmpty) else {
-                return fail("网关实例必须配置 API_SERVER_KEY。")
+                return fail("网关实例必须配置访问密钥。")
             }
             let dataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
             // An empty editor field means "leave the legacy path unchanged";

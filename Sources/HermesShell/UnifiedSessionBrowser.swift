@@ -649,7 +649,7 @@ struct UnifiedSessionBrowser: View {
                                     Image(systemName: "clock.badge.questionmark")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
-                                        .accessibilityLabel("历史运行记录，当前状态未确认")
+                                        .accessibilityLabel("较早的任务记录，当前状态未确认")
                                 case .recentlyNotRunning, .unknown:
                                     EmptyView()
                                 }

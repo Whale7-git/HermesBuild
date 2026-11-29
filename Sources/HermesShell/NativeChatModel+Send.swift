@@ -1067,7 +1067,7 @@ extension NativeChatModel {
         }
         if !next[0].admission.isAdmitted {
             guard next[0].submittedAt == nil else {
-                error = "旧版队列记录含有未结算的提交证据，请先在恢复中心核对。"
+                error = "这条旧版排队消息还不能确认是否已发送。请先在恢复中心同步状态。"
                 return false
             }
             next[0].admittedAt = Date().timeIntervalSince1970

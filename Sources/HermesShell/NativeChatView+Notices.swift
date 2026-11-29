@@ -431,7 +431,7 @@ extension NativeChatView {
             case .draft: name = "草稿"
             case .queue: name = "消息队列"
             case .historyCache: name = "历史缓存"
-            case .runRecovery: name = "运行恢复记录"
+            case .runRecovery: name = "任务恢复信息"
             }
             return "\(name)未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
         }
@@ -441,7 +441,7 @@ extension NativeChatView {
         if model.runRecoveryNoticeShown,
            model.error == nil, model.cachedHistoryDate == nil,
            !model.hasPendingSend, !model.uncertain {
-            return "这次回复的恢复记录未能保存；不会重复发送，重启 App 后可能需要重新同步。"
+            return "这次回复的恢复信息未能完整保存；不会重复发送，重启 App 后可能需要重新同步。"
         }
         if model.authenticationRequired { return model.activity.title }
         if model.cachedHistoryDate != nil && model.error != nil {

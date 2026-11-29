@@ -215,50 +215,7 @@ struct ChatQueueManager: View {
                     .padding(.leading, 42)
             }
             if turn.delivery != .accepted {
-                HStack(spacing: 4) {
-                    Button {
-                        guard let snapshot = model.beginQueuedTurnEdit(id: turn.id) else { return }
-                        editingText = snapshot.composerText
-                        editingOriginalText = snapshot.composerText
-                        editingError = false
-                        editingID = snapshot.id
-                    } label: {
-                        Label("编辑", systemImage: "square.and.pencil")
-                    }
-                    .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil)
-                    .accessibilityHint(turn.delivery == .uncertain
-                        ? "发送结果未确认；确认未送达后才能编辑"
-                        : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
-                    Spacer()
-                    Button {
-                        recoveringID = turn.id
-                        Task {
-                            defer { recoveringID = nil }
-                            await model.dispatchSelectedQueuedTurn(id: turn.id)
-                        }
-                    } label: {
-                        Label(recoveringID == turn.id
-                              ? "正在同步…"
-                              : (turn.delivery == .uncertain
-                                    ? "确认后重试"
-                                    : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")),
-                              systemImage: turn.delivery == .uncertain
-                                  ? "arrow.clockwise" : "paperplane")
-                    }
-                    .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
-                              || !model.canDispatchSelectedQueuedTurn(id: turn.id)
-                              || (turn.delivery == .waiting && !model.canSend))
-                    .accessibilityHint(turn.requiresAdmissionMigration
-                        ? "先把当前会话设置保存到这条旧版消息，再按正常队列流程发送"
-                        : "")
-                    if model.canSteerQueuedTurn(id: turn.id) {
-                        Button {
-                            Task { await model.steerQueuedTurn(id: turn.id) }
-                        } label: {
-                            Label("补充给当前回复", systemImage: "arrow.turn.down.right")
-                        }
-                    }
-                }
+                queueActionRow(turn)
                 .font(.caption)
                 .buttonStyle(.borderless)
                 .padding(.leading, 42)
@@ -267,6 +224,72 @@ struct ChatQueueManager: View {
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("第 \(index + 1) 条\(deliveryLabel(turn))")
+    }
+
+    private func queueActionRow(_ turn: ChatQueuedTurn) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                queueActionButtons(turn)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            VStack(alignment: .leading, spacing: 0) {
+                queueActionButtons(turn)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func queueActionButtons(_ turn: ChatQueuedTurn) -> some View {
+        Button {
+            guard let snapshot = model.beginQueuedTurnEdit(id: turn.id) else { return }
+            editingText = snapshot.composerText
+            editingOriginalText = snapshot.composerText
+            editingError = false
+            editingID = snapshot.id
+        } label: {
+            Label("编辑", systemImage: "square.and.pencil")
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil)
+        .accessibilityHint(turn.delivery == .uncertain
+            ? "发送结果未确认；确认未送达后才能编辑"
+            : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
+
+        Button {
+            recoveringID = turn.id
+            Task {
+                defer { recoveringID = nil }
+                await model.dispatchSelectedQueuedTurn(id: turn.id)
+            }
+        } label: {
+            Label(recoveringID == turn.id
+                  ? "正在同步…"
+                  : (turn.delivery == .uncertain
+                        ? "确认后重试"
+                        : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")),
+                  systemImage: turn.delivery == .uncertain
+                      ? "arrow.clockwise" : "paperplane")
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
+                  || !model.canDispatchSelectedQueuedTurn(id: turn.id)
+                  || (turn.delivery == .waiting && !model.canSend))
+        .accessibilityHint(turn.requiresAdmissionMigration
+            ? "先把当前会话设置保存到这条旧版消息，再按正常队列流程发送"
+            : "")
+
+        if model.canSteerQueuedTurn(id: turn.id) {
+            Button {
+                Task { await model.steerQueuedTurn(id: turn.id) }
+            } label: {
+                Label("补充给当前回复", systemImage: "arrow.turn.down.right")
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+        }
     }
 
     @ViewBuilder
