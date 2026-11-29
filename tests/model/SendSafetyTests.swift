@@ -549,6 +549,10 @@ import Foundation
         precondition(MessageOutbox.restore(from: store).entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
         model.setQueueAutomaticDispatchPaused(true)
         let protected = model.queuedTurns
+        let durableBefore = store.loadQueuedResult()
+        precondition(durableBefore.result.succeeded && durableBefore.value != nil)
+        let restoredBefore = MessageOutbox.restore(from: store)
+        precondition(restoredBefore.result.succeeded && restoredBefore.entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
         // Colliding durable identities must never survive an Outbox write
         // or a cold restore, even when the UI row IDs are distinct.
         for field in ["submission_key", "accepted_run_id"] {
@@ -560,8 +564,11 @@ import Foundation
             }
             precondition(ChatSendQueueCodec.encode(colliding) == nil)
             precondition(!MessageOutbox.persist(colliding, to: store).succeeded)
-            precondition(MessageOutbox.restore(from: store).entries == protected,
-                         "invalid mutation must preserve the last durable queue")
+            let durableAfter = store.loadQueuedResult()
+            precondition(durableAfter.result.succeeded && durableAfter.value == durableBefore.value,
+                         "invalid mutation must preserve every byte of the last durable queue")
+            precondition(MessageOutbox.restore(from: store).entries == restoredBefore.entries,
+                         "rejected writes must not change restored receipts")
             // Bypass the checked writer to simulate a corrupt on-disk snapshot.
             let valid = ChatSendQueueCodec.encode(protected)!
             var object = try JSONSerialization.jsonObject(with: valid) as! [String: Any]
