@@ -350,8 +350,12 @@ struct MessageOutbox: Equatable {
         return result
     }
 
-    mutating func preserveUnresolvedAttachmentStages(_ result: LocalStoreWriteResult) {
-        unresolvedStageFiles.insert("recovery-unreadable")
+    /// Unreadable recovery records prevent attachment ownership from being
+    /// proven, so network mutations remain degraded until a later successful
+    /// read reconciles the actual stage files. Never invent a stage filename:
+    /// the synthetic entry has no filesystem owner and can permanently block
+    /// sending after the user explicitly abandons the damaged record.
+    mutating func markAttachmentOwnershipUnverified(_ result: LocalStoreWriteResult) {
         storageHealth = .degraded(reason: result.failure?.rawValue ?? "corruptFile")
     }
 }

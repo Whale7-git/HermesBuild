@@ -1655,7 +1655,7 @@ final class NativeChatModel: ObservableObject {
         }
         if let store = draftStore {
             if recoveryRecordsUnreadable {
-                messageOutbox.preserveUnresolvedAttachmentStages(.failed(.corruptFile))
+                messageOutbox.markAttachmentOwnershipUnverified(.failed(.corruptFile))
                 pauseQueueForRecovery()
             } else {
                 let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
