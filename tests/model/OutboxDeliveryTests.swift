@@ -813,9 +813,10 @@ extension ModelTests {
             restarted.pendingSend == nil &&
             restarted.activeTurnRecovery == nil &&
             !restarted.queueRecoveryPaused &&
+            !restarted.historyFresh &&
             restarted.canSend &&
             restarted.canAcceptMessage,
-            "restart after explicit removal must no longer inherit the uncertain recovery pause")
+            "restart after explicit removal retires the local recovery pause without inventing fresh history")
         restarted.draft = "next safe \(suffix)"
         let admitted = await restarted.acceptMessage()
         precondition(admitted)

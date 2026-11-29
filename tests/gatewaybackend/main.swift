@@ -167,21 +167,21 @@ actor ConcurrencyProbe {
             }
         }
         print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
-        let transport = FixtureTransport()
-        transport.unknownResolutionSupported = true
-        transport.advertisedIdempotency = ["supported": true, "durable": true,
-                                           "retention_seconds": 86400]
-        let defaults = UserDefaults(suiteName: "server-fifo-" + UUID().uuidString)!
-        let store = GatewayRunStore(scope: "server-fifo|fixture", defaults: defaults)
+        let fifoTransport = FixtureTransport()
+        fifoTransport.unknownResolutionSupported = true
+        fifoTransport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+        let fifoDefaults = UserDefaults(suiteName: "server-fifo-" + UUID().uuidString)!
+        let store = GatewayRunStore(scope: "server-fifo|fixture", defaults: fifoDefaults)
         store.remember(runID: "older-active", sessionID: "s")
         let service: any NativeChatService = GatewayBackend(
             gatewayBaseURL: URL(string: "https://fixture.invalid")!,
-            apiKey: "fixture-only", transport: transport, runStore: store)
+            apiKey: "fixture-only", transport: fifoTransport, runStore: store)
         let queued = try await service.enqueueAdmittedNativeTurn(sessionID: "s",
             text: "follow-up", attachments: [], reasoningEffort: nil,
             submissionKey: "stable-follow-up", isCurrent: { true })
         check(queued == nil, "no advertised FIFO contract keeps followers on the local Outbox")
-        check(transport.requests.filter { $0.httpMethod == "POST" }.isEmpty,
+        check(fifoTransport.requests.filter { $0.httpMethod == "POST" }.isEmpty,
               "unproven server FIFO cannot receive an early POST")
         check(store.runID(for: "s") == "older-active", "queue receipt cannot overwrite active Run")
         print("GATEWAY_FIFO_FAIL_CLOSED_PASS receipt and resolution capability do not imply server FIFO")
@@ -257,9 +257,9 @@ actor ConcurrencyProbe {
         check(fallbackPage.hasMore && fallbackPage.rows.count == 2,
               "missing has_more retains page-size pagination fallback")
         let transport = FixtureTransport()
-        let suite = "HermesGatewayTests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let pageSuite = "HermesGatewayTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: pageSuite)!
+        defer { defaults.removePersistentDomain(forName: pageSuite) }
         func backend(scope: String = "instance|account") -> GatewayBackend {
             GatewayBackend(gatewayBaseURL: URL(string: "https://fixture.invalid")!, apiKey: "fixture-only",
                            transport: transport,
@@ -525,9 +525,11 @@ actor ConcurrencyProbe {
         check(rejectedResurrection == .unresolved
               && missingStore.runID(for: "s") == nil,
               "late alive response cannot resurrect a retired run")
-        check(transport.requests.filter {
+        let postsAfterRejectedResurrection = transport.requests.filter {
             $0.url?.path == "/v1/runs" && $0.httpMethod == "POST"
-        }.count == beforeProbePOSTs, "verification cannot submit a second POST")
+        }.count
+        check(postsAfterRejectedResurrection == beforeProbePOSTs,
+              "verification cannot submit a second POST")
         transport.status = "completed"
         transport.statusOutput = "recovered after tombstone"
         let confirmedHistory = try await backend(scope: missingScope).history(sessionID: "s", before: nil)
@@ -670,9 +672,12 @@ actor ConcurrencyProbe {
         let resolutionRequests = transport.requests.filter { $0.url?.path.hasSuffix("/resolve-unknown") == true }
         check(resolutionRequests.count == 1, "one explicit resolution request, never original POST replay")
         let resolutionBody = try JSONSerialization.jsonObject(with: resolutionRequests[0].httpBody!) as? [String: Any]
-        check(Set(resolutionBody?.keys.map { $0 } ?? []) == ["admission_id", "execution_generation"] &&
-              resolutionBody?["admission_id"] as? String == "admission-fixture" &&
-              resolutionBody?["execution_generation"] as? Int == 5,
+        let resolutionKeys = Set(resolutionBody?.keys.map { $0 } ?? [])
+        let resolutionAdmission = resolutionBody?["admission_id"] as? String
+        let resolutionGeneration = resolutionBody?["execution_generation"] as? Int
+        check(resolutionKeys == ["admission_id", "execution_generation"] &&
+              resolutionAdmission == "admission-fixture" &&
+              resolutionGeneration == 5,
               "wire contract contains only the confirmed admission and epoch")
         check(GatewayRunStore(scope: resolveScope, defaults: defaults).runID(for: "s") == nil,
               "terminal proof retires exact local owner")
