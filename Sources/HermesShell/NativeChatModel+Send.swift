@@ -39,7 +39,7 @@ extension NativeChatModel {
             if localBatch != nil, let store = draftStore {
                 let rollback = store.saveOutboxAttachment(turnID: id, value: nil)
                 if !rollback.succeeded {
-                    _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
+                    _ = reconcileOutboxAttachmentStages(sessionID: sessionID, to: store)
                     self.error = "消息未保存；本地附件暂存也未能清理，请检查本地存储。"
                 }
             }
