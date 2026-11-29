@@ -713,7 +713,7 @@ final class NativeChatModel: ObservableObject {
     var stageCleanupFailed: Bool { messageOutbox.stageCleanupFailed }
 
     func commitOutboxSnapshot(_ next: [ChatQueuedTurn]) -> LocalStoreWriteResult {
-        let result = messageOutbox.commit(next, to: draftStore, sessionID: sessionID)
+        let result = messageOutbox.commit(next, to: draftStore)
         if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
         return result
     }

@@ -96,8 +96,7 @@ struct MessageOutbox: Equatable {
 
     /// Publish the snapshot only after the verified write. The durable queue
     /// drops its stage reference before the bytes become eligible for removal.
-    mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?,
-                         sessionID: String) -> LocalStoreWriteResult {
+    mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
         let result = Self.persist(next, to: store)
         guard result.succeeded else { return result }
         let previousStages = Set(entries.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
@@ -105,7 +104,7 @@ struct MessageOutbox: Equatable {
         let released = previousStages.subtracting(nextStages)
         entries = next
         guard let store else { return released.isEmpty ? .ok : .failed(.diskWrite) }
-        return reconcileAttachmentStages(sessionID: sessionID, to: store, releasedTurnIDs: released)
+        return reconcileAttachmentStages(sessionID: store.sessionID, to: store, releasedTurnIDs: released)
     }
 
     /// Queue entries and delivery receipts share one transactional owner.

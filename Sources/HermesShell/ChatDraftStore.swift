@@ -6,6 +6,7 @@ struct ChatDraftStore {
     private let defaults: UserDefaults
     private let fileStore: LocalDataFileStore?
     private let key: String
+    let sessionID: String
     /// Stable identity always determines the original local namespace. Network
     /// backend addresses never select a draft migration source.
     static func legacyBaseURL(instanceID: String) -> String? {
@@ -23,6 +24,7 @@ struct ChatDraftStore {
     init(instanceID: String, sessionID: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.fileStore = nil
+        self.sessionID = sessionID
         self.key = "HermesNative.chatDraft.v1." + Self.encodedTuple([instanceID, sessionID])
         self.legacyKey = nil
     }
@@ -33,6 +35,7 @@ struct ChatDraftStore {
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.fileStore = nil
+        self.sessionID = sessionID
         self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
         if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
             self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
@@ -49,6 +52,7 @@ struct ChatDraftStore {
          fileStore: LocalDataFileStore) {
         self.defaults = defaults
         self.fileStore = fileStore
+        self.sessionID = sessionID
         self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
         if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
             self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
