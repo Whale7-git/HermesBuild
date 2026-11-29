@@ -425,6 +425,9 @@ struct AttachmentComposerBar: View {
     var showsPicker = true
     var showsItems = true
     var launchPicker = 0
+    var launchPickerIntent: HomeAttachmentIntent?
+    var onLaunchPickerPresented: (HomeAttachmentIntent) -> Void = { _ in }
+    var onLaunchPickerFinished: (HomeAttachmentIntent) -> Void = { _ in }
     @State private var askAttachmentSource = false
     @State private var confirmDiscardUnreadable = false
     @State private var choosingFiles = false
@@ -526,8 +529,15 @@ struct AttachmentComposerBar: View {
         } message: {
             Text("此操作仅删除本地附件草稿，无法确认服务器上是否还保留文件。")
         }
-        .onChange(of: launchPicker) { _, trigger in
-            if trigger > 0 && !isLocked && !model.draftRecoveryUnreadable { askAttachmentSource = true }
+        .onChange(of: launchPicker, initial: true) { _, trigger in
+            if trigger > 0 && !isLocked && !model.draftRecoveryUnreadable && !model.isImporting {
+                askAttachmentSource = true
+            }
+        }
+        .onChange(of: askAttachmentSource, initial: true) { _, presenting in
+            guard let intent = launchPickerIntent else { return }
+            if presenting { onLaunchPickerPresented(intent) }
+            else { onLaunchPickerFinished(intent) }
         }
         .confirmationDialog("添加附件", isPresented: $askAttachmentSource,
                             titleVisibility: .visible) {
@@ -539,6 +549,9 @@ struct AttachmentComposerBar: View {
             }
             Button("选择文件", systemImage: "folder") { choosingFiles = true }
             Button("取消", role: .cancel) {}
+        }
+        .onChange(of: askAttachmentSource) { _, presenting in
+            if !presenting { launchPicker = 0 }
         }
         .fileImporter(isPresented:$choosingFiles, allowedContentTypes:[.item], allowsMultipleSelection:true) { result in
             // A picker opened before the send lock must not mutate a submitted draft.

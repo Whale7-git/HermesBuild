@@ -86,7 +86,10 @@ extension NativeChatView {
                 }
             },
             onStop: { Task { await model.stop() } },
-            onAttach: { showAttachInfo = true },
+            onAttach: {
+                pendingHomeAttachmentIntent = nil
+                showAttachInfo = true
+            },
             attachments: AnyView(
                 AttachmentComposerBar(model: attachments,
                     isLocked: !model.canAcceptMessage || preparingAttachmentSend,
@@ -96,7 +99,22 @@ extension NativeChatView {
             attachmentMenu: AnyView(
                 AttachmentComposerBar(model: attachments,
                     isLocked: !model.canAcceptMessage || preparingAttachmentSend,
-                    showsItems: false, launchPicker: attachmentPickerTrigger)
+                    showsItems: false, launchPicker: attachmentPickerTrigger,
+                    launchPickerIntent: pendingHomeAttachmentIntent,
+                    onLaunchPickerPresented: { intent in
+                        guard pendingHomeAttachmentIntent?.id == intent.id,
+                              app.currentSessionID == sessionID,
+                              intent.owns(instanceID: app.historyInstanceID,
+                                          accountScope: app.historyAccountScope,
+                                          sessionID: sessionID) else { return }
+                        app.acknowledgeHomeAttachmentIntent(intent.id)
+                    },
+                    onLaunchPickerFinished: { intent in
+                        guard pendingHomeAttachmentIntent?.id == intent.id,
+                              app.currentSessionID == sessionID else { return }
+                        pendingHomeAttachmentIntent = nil
+                        consumedHomeAttachmentIntent = intent.id
+                    })
             ),
             readOnlyMessage: composerStatusMessage,
             // Keep routine history sync quiet while preserving actionable notices.

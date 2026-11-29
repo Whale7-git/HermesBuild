@@ -80,6 +80,13 @@ expect(Command.menuSuggestions(for: "hello /co", caretUTF16Offset: 9).isEmpty,
        "the menu only opens for a leading slash token")
 expect(Command.menuSuggestions(for: "/co", caretUTF16Offset: 99).isEmpty,
        "an invalid UTF-16 caret yields no suggestion")
+expect(Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: 3).map(\.command) == ["/compress", "/compact"],
+       "a caret inside an emoji surrogate keeps the valid slash-command prefix")
+for offset in 0...("/c😀o" as NSString).length {
+    _ = Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: offset)
+}
+expect(Command.menuSuggestions(for: "/c👨‍👩‍👧‍👦o", caretUTF16Offset: 5).isEmpty,
+       "a caret inside an extended grapheme never opens an invalid command prefix")
 expect(Command.suggestions.allSatisfy { $0.insertion == $0.command + " " },
        "selecting a suggestion only inserts command text")
 

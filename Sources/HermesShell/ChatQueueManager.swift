@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Full queue editor. Ordering, editing and dispatch stay on NativeChatModel;
+/// Full queue editor. Ordering, editing and delivery stay in the Outbox;
 /// this view only supplies a complete, bounded surface for all queued turns.
 struct ChatQueueManager: View {
     @ObservedObject var model: NativeChatModel
@@ -144,7 +144,12 @@ struct ChatQueueManager: View {
             // Empty/uncertain states are List rows. They must not cover
             // the auto-dispatch switch, toolbar, or queue action buttons.
             .interactiveDismissDisabled(editingID != nil)
-            .onDisappear { cancelEditing() }
+            .onDisappear {
+                // onDisappear can follow an already cancelled edit. Only the
+                // matching lease is released, without altering queued content
+                // or either independent source of automatic-dispatch pause.
+                if let id = editingID { model.cancelQueuedTurnEdit(id: id) }
+            }
             .alert("未保存队列修改", isPresented: $confirmDiscardEdit) {
                 Button("继续编辑", role: .cancel) {}
                 Button("放弃修改", role: .destructive) {

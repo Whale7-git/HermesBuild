@@ -374,7 +374,8 @@ final class AppState: ObservableObject {
     private var homeTurnClaim = HomeTurnClaim()
     /// Exactly one pending first-open attachment request. Consumed only in
     /// its own Session, never on another host or following a restart.
-    private var homeAttachmentSessionID: String?
+    private(set) var homeAttachmentIntent: HomeAttachmentIntent?
+    var homeAttachmentSessionID: String? { homeAttachmentIntent?.sessionID }
     @Published private(set) var homeSendError: String?
 
     func forkMessage(_ plan: MessageForkPlan, from sessionID: String) async {
@@ -2438,7 +2439,8 @@ final class AppState: ObservableObject {
                 // Attachment intent stages a draft in the new Session; it must
                 // NOT send it until the user has added attachments and taps Send.
                 homeTurnClaim.cancel()
-                homeAttachmentSessionID = sid
+                homeAttachmentIntent = .init(id: UUID(), instanceID: instanceID,
+                    accountScope: accountScope, sessionID: sid)
             }
             // A new Session must be visible in the drawer immediately, even if
             // the list GET lags behind the server-side create response.
@@ -2468,9 +2470,16 @@ final class AppState: ObservableObject {
 
     func consumeHomeAttachmentRequest(for sessionID: String) -> Bool {
         guard currentSessionID == sessionID,
-              homeAttachmentSessionID == sessionID else { return false }
-        homeAttachmentSessionID = nil
+              let intent = homeAttachmentIntent,
+              intent.owns(instanceID: historyInstanceID, accountScope: historyAccountScope,
+                          sessionID: sessionID) else { return false }
+        homeAttachmentIntent = nil
         return true
+    }
+
+    func acknowledgeHomeAttachmentIntent(_ id: UUID) {
+        guard homeAttachmentIntent?.id == id else { return }
+        homeAttachmentIntent = nil
     }
 
     /// 新建失败明确报错，绝不退回网页或静默换会话。

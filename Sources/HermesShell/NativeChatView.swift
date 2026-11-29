@@ -68,8 +68,9 @@ final class ChatSessionObjects: ObservableObject {
         self.imageRatios = ImageRatioStore.shared.snapshot(scope: scope, sessionID: sessionID)
         self.initialReadingPosition = readingStore.load()
         self.initialDraft = model.draftRecoveryUnreadable ? "" : store.load()
-        // 去掉首值：初值已经通过 initialDraft 播种，重复推送会白跑一次同步。
-        self.draftChanges = model.$draft.dropFirst().eraseToAnyPublisher()
+        // The view seeds syncedDraft with this same value. Keeping it in the
+        // publisher covers a host publication before the task starts.
+        self.draftChanges = model.$draft.prepend(model.draft).eraseToAnyPublisher()
         model.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &subscriptions)
@@ -145,6 +146,8 @@ struct NativeChatView: View {
     @State var visible = false
     @State var showAttachInfo = false
     @State var attachmentPickerTrigger = 0
+    @State var consumedHomeAttachmentIntent: UUID?
+    @State var pendingHomeAttachmentIntent: HomeAttachmentIntent?
     @State var attachmentTarget: String?
     @State var attachmentHighlight: String?
     @State var attachmentHighlightTask: Task<Void, Never>?
@@ -201,6 +204,7 @@ struct NativeChatView: View {
         _objects = StateObject(wrappedValue: ChatSessionObjects(
             sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope,
             readingStore: readingStore, historyStore: historyStore, registry: registry))
+        _syncedDraft = State(initialValue: objects.initialDraft)
     }
 
     var model: NativeChatModel { objects.model }
@@ -368,14 +372,10 @@ struct NativeChatView: View {
             // The initial disk restore may already contain an unresolved
             // accepted POST; onChange cannot see that pre-existing value.
             model.scheduleAutomaticReconciliation()
+            presentHomeAttachmentIntentIfReady()
             guard !Task.isCancelled, visible, app.active.id == instance,
                   app.historyAccountScope == account, app.activeChangeToken == changeToken,
                   app.currentSessionID == sessionID else { return }
-            if app.consumeHomeAttachmentRequest(for: sessionID) {
-                // An explicit Plus tap opens the real native Files/Photos
-                // source chooser in the destination Session; it NEVER posts.
-                attachmentPickerTrigger &+= 1
-            }
             restoreCollapsedCells()
             prepareResumeHint()
             await restoreReadingPosition()
@@ -403,6 +403,15 @@ struct NativeChatView: View {
                 else { composerFocused = true }
             }
         }
+        .onAppear { presentHomeAttachmentIntentIfReady() }
+        .onChange(of: app.homeAttachmentIntent) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: preparingAttachmentSend) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: model.canAcceptMessage) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: model.draftRecoveryUnreadable) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: activePanel) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: showAttachInfo) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: showRename) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: attachments.isImporting) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onDisappear {
             attachmentSendTask?.cancel(); attachmentSendTask = nil
             attachments.detachPresentation()
@@ -422,6 +431,10 @@ struct NativeChatView: View {
             Task { @MainActor [weak app] in
                 app?.wakeUnopenedSessionRecovery()
             }
+            if let intent = pendingHomeAttachmentIntent {
+                app.acknowledgeHomeAttachmentIntent(intent.id)
+                pendingHomeAttachmentIntent = nil
+            }
             pendingPanel = nil; afterPanelAction = nil; activePanel = nil
             attachmentHighlightTask?.cancel()
             attachmentHighlight = nil
@@ -431,6 +444,23 @@ struct NativeChatView: View {
             foregroundResumeTask?.cancel(); foregroundResumeTask = nil
         }
         // AppState observes runtime state even after the presentation detaches.
+    }
+
+    func presentHomeAttachmentIntentIfReady() {
+        guard visible, let intent = app.homeAttachmentIntent,
+              intent.owns(instanceID: app.historyInstanceID, accountScope: app.historyAccountScope,
+                          sessionID: sessionID) else { return }
+        if HomeAttachmentIntentPolicy.shouldOpen(intent,
+                consumed: consumedHomeAttachmentIntent,
+                available: objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
+                presenting: activePanel != nil || showAttachInfo || showRename,
+                readOnly: !model.canAcceptMessage || preparingAttachmentSend,
+                recovering: model.draftRecoveryUnreadable, importing: attachments.isImporting) {
+            pendingHomeAttachmentIntent = intent
+            // The destination view owns the trigger. AppState keeps the
+            // request until AttachmentComposerBar actually presents it.
+            attachmentPickerTrigger &+= 1
+        }
     }
 
     private var observationContent: some View {

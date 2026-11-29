@@ -942,6 +942,14 @@ import Foundation
         precondition(!model.commitQueuedTurnEdit(id: second.id, composerText: "  "))
         model.cancelQueuedTurnEdit(id: second.id)
         precondition(model.queuedTurns[1] == second)
+        precondition(model.queueEditingTurnID == nil && !model.queueUserPaused,
+                     "cancelling an editor releases only its own lease, not a user pause")
+        model.setQueueAutomaticDispatchPaused(true)
+        precondition(model.beginQueuedTurnEdit(id: second.id) != nil)
+        model.cancelQueuedTurnEdit(id: second.id)
+        precondition(model.queueEditingTurnID == nil && model.queueUserPaused,
+                     "closing the queue editor preserves the independent user pause")
+        model.setQueueAutomaticDispatchPaused(false)
         var unknown = second
         unknown.delivery = .uncertain
         model.setQueuedTurns([unknown])

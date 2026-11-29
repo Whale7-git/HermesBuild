@@ -62,7 +62,11 @@ enum ChatSlashCommand {
     static func menuSuggestions(for text: String, caretUTF16Offset: Int) -> [Suggestion] {
         let ns = text as NSString
         guard ns.length > 0, caretUTF16Offset >= 0, caretUTF16Offset <= ns.length else { return [] }
-        let prefix = ns.substring(to: caretUTF16Offset)
+        // UITextView reports UTF-16 offsets. Swift rounds an offset inside
+        // an extended grapheme to a valid boundary; NSString would throw for
+        // the middle of a surrogate pair and terminate the composer.
+        let boundary = String.Index(utf16Offset: caretUTF16Offset, in: text)
+        let prefix = String(text[..<boundary])
         guard prefix.hasPrefix("/"), !prefix.contains(where: \.isWhitespace) else { return [] }
         let needle = String(prefix.dropFirst()).lowercased()
         guard !needle.isEmpty else { return suggestions }
