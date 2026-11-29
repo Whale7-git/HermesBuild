@@ -113,12 +113,32 @@ extension NativeChatModel {
         // One-shot per model; the authoritative request remains mandatory.
         await warmupCachedHistory()
         guard generation == revision, !Task.isCancelled else { return }
+        var independentRunEvidence: SessionRunEvidence?
         do {
             let snap: ChatSnapshot
             if api.separatesRunAndHistory {
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended,
                       run.sessionID == sessionID else { return }
+                independentRunEvidence = run
+                // Record execution observations before any potentially slow
+                // message request. A mismatching accepted receipt still owns
+                // its own exact recovery; another run cannot replace it.
+                switch run.evidence {
+                case .active(let id):
+                    if activeTurnRecovery == nil || activeTurnRecovery?.runID == id {
+                        observedRun.observe(.active(runID: id))
+                    }
+                case .unknown:
+                    observedRun.observe(.unknown(runID: run.unavailableRunID ?? activeTurnRecovery?.runID))
+                    if let unavailable = run.unavailableRunID {
+                        unavailableRunStatusID = unavailable
+                        automaticRecoveryQuiet = false
+                    }
+                case .absent:
+                    // Absence of a local index is not proof of completion.
+                    break
+                }
                 recordRuntimeLog(.info, "run-status", "source=GET status=\(run.serverStatus ?? "no-verified-status")")
                 // Recover a crash between explicit missing-Run release and
                 // protected receipt retirement, without another mutation.
@@ -212,22 +232,14 @@ extension NativeChatModel {
                     //   已结算 → 确定结束，失败只是历史没读到（D，不影响发送）
                     //   否则   → 连「服务端有没有 Run 在跑」都答不上来（A），
                     //            当成 D 处理就会在真有一轮在跑时放行重发。
-                    if case .settled = observedRun {
-                        historyFresh = false
-                    } else if activeTurnRecovery == nil, pendingSend == nil,
-                              !readOnly, !recoveryRecordsUnreadable,
-                              api.settledTerminalRunID(sessionID: sessionID) != nil {
-                        historyFresh = false
-                    } else {
-                        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
-                    }
+                    preserveExecutionOnHistoryFailure(independentRunEvidence)
                     if let savedAt = cachedHistoryDate {
                         historyReadActivity = .cached(savedAt: savedAt, syncing: false)
                     } else {
                         historyReadActivity = .idle
                     }
                     notice = pendingSend != nil
-                        ? "已显示本地消息，联网同步成功前暂不能发送。"
+                        ? "上一条消息尚未确认送达，新消息会先保存在本机。"
                         : "网络暂时不可用，正在自动重试。"
                     // 有未决 POST 时，补读归核对流程（`reconcilePending`）所有，
                     // 这里不能再排一个 GET 去和它抢。
@@ -237,25 +249,44 @@ extension NativeChatModel {
                     historyLoadFailurePending = false
                     self.error = error.localizedDescription
                     // 同 transient 分支：没有已结算证据时这是 A，不是 D。
-                    if case .settled = observedRun {
-                        historyFresh = false
-                    } else if activeTurnRecovery == nil, pendingSend == nil,
-                              !readOnly, !recoveryRecordsUnreadable,
-                              api.settledTerminalRunID(sessionID: sessionID) != nil {
-                        historyFresh = false
-                    } else {
-                        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
-                    }
+                    preserveExecutionOnHistoryFailure(independentRunEvidence)
                     // 缓存失败保留 `.cached`（历史还在屏幕上），只是不再声称在核对。
                     if let savedAt = cachedHistoryDate {
                         historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-                        notice = "已显示本地消息，联网同步成功前暂不能发送。"
+                        notice = "暂未更新历史，仍可撰写消息。"
                     } else {
                         historyReadActivity = .idle
                     }
                 }
             }
         }
+    }
+
+    /// A content error cannot erase a separately observed active or
+    /// unavailable Run. Without independent evidence, retain the conservative
+    /// legacy recovery behavior. Never manufacture an idle state on error.
+    private func preserveExecutionOnHistoryFailure(_ evidence: SessionRunEvidence?) {
+        historyFresh = false
+        if let evidence {
+            switch evidence.evidence {
+            case .active(let id):
+                if activeTurnRecovery == nil || activeTurnRecovery?.runID == id {
+                    observedRun.observe(.active(runID: id))
+                } else {
+                    observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
+                }
+                return
+            case .unknown:
+                observedRun.observe(.unknown(runID: evidence.unavailableRunID ?? activeTurnRecovery?.runID))
+                return
+            case .absent:
+                break
+            }
+        }
+        if case .settled = observedRun { return }
+        if activeTurnRecovery == nil, pendingSend == nil, !readOnly,
+           !recoveryRecordsUnreadable, api.settledTerminalRunID(sessionID: sessionID) != nil { return }
+        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
     }
 
     func loadOlder() async {

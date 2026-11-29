@@ -831,6 +831,39 @@ extension ModelTests {
         }
         print("PENDING_PASS settled history request cannot lock or replace a new turn")
 
+        // Independent status must survive a subsequent unavailable message
+        // page. Admission stays local; no duplicate run is posted.
+        for unavailable in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = ChatDraftStore(instanceID: "status-content", accountScope: "account",
+                sessionID: "test", fileStore: LocalDataFileStore(instanceID: "status-content",
+                    accountScope: "account", sessionID: "test", rootDirectory: root))
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            service.active = unavailable ? nil : "still-running"
+            service.statusUnknown = unavailable
+            service.unavailableRunID = unavailable ? "expired" : nil
+            service.failHistory = true
+            await model.refresh(silent: true)
+            if unavailable {
+                precondition(model.observedRun == .unknown(runID: "expired"))
+                precondition(model.unavailableRunStatusID == "expired")
+            } else {
+                precondition(model.observedRun == .active(runID: "still-running"))
+            }
+            precondition(!model.historyFresh && !model.canSend && model.canAcceptMessage)
+            model.draft = "saved during history outage"
+            let accepted = await model.acceptMessage()
+            precondition(accepted && service.startCalls == 0)
+            precondition(model.queuedTurns.contains { $0.text == "saved during history outage" })
+            model.disconnect()
+        }
+        print("PENDING_PASS independent Run observations survive unavailable history")
+
         // A previously authorized idle session need not have a terminal Run
         // to separate its message GET from actual delivery.
         do {
