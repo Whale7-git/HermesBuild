@@ -58,10 +58,14 @@ struct OutboxPendingSend: Codable, Equatable {
 }
 
 extension OutboxPendingSend {
-    /// A queued submission already persisted the exact request and recovery
-    /// boundary. Copy that reservation rather than resampling model state.
+    /// A queued reservation already persisted the exact request and recovery
+    /// boundary. Copy it rather than resampling model state. Restored
+    /// in-flight rows are intentionally exposed as `.uncertain`, so all three
+    /// nonterminal delivery values are valid sources for this recovery proof.
     init?(queuedTurn: ChatQueuedTurn) {
-        guard queuedTurn.isWaiting,
+        guard queuedTurn.delivery == .waiting ||
+                queuedTurn.delivery == .submitting ||
+                queuedTurn.delivery == .uncertain,
               queuedTurn.steerRunID == nil,
               let createdAt = queuedTurn.submittedAt,
               createdAt.isFinite,
@@ -69,8 +73,13 @@ extension OutboxPendingSend {
               queuedTurn.knownIDs.count <= ChatQueuedTurn.maximumKnownIDs else {
             return nil
         }
+        // Preserve the identity used by records created before queue admission
+        // was persisted. New admissions keep the canonical Outbox row identity.
+        let pendingID = queuedTurn.admittedAt == nil
+            ? "local-recovered-" + queuedTurn.id
+            : queuedTurn.localMessageID
         self.init(
-            id: queuedTurn.localMessageID,
+            id: pendingID,
             text: queuedTurn.text,
             attachments: queuedTurn.attachments,
             composerText: queuedTurn.composerText,
@@ -167,10 +176,29 @@ struct MessageOutbox: Equatable {
         storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed
     }
 
-    /// Called only for a restored snapshot or a published model mutation.
-    /// Network dispatch remains separate from local message acceptance.
-    mutating func adopt(_ snapshot: [ChatQueuedTurn]) {
-        entries = snapshot
+    /// Publish a decoded snapshot through the Outbox's recovery semantics.
+    /// A reservation may precede its PendingSend write, so restored
+    /// `.submitting` rows and waiting rows carrying a submitted timestamp are
+    /// represented as uncertain and cannot be dispatched automatically.
+    mutating func restore(_ snapshot: [ChatQueuedTurn]) {
+        entries = ChatQueueOrdering.prioritize(snapshot.map { original in
+            var turn = original
+            if turn.delivery == .submitting ||
+                (turn.delivery == .waiting && turn.submittedAt != nil) {
+                turn.delivery = .uncertain
+                turn.automaticAfterStreamID = nil
+            }
+            return turn
+        })
+    }
+
+    /// A never-submitted admission can remain queued after restore. Any other
+    /// unresolved row must pause automatic dispatch until an explicit,
+    /// verified recovery action resolves it.
+    var requiresRecoveryPauseAfterRestore: Bool {
+        entries.contains {
+            !$0.isUnsubmittedAdmission && $0.delivery != .accepted
+        }
     }
 
     func indexOfSteerableTurn(_ id: String) -> Int? {

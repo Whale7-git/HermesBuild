@@ -713,8 +713,7 @@ final class NativeChatModel: ObservableObject {
         latestAdmittedMessageID = turn.localMessageID
     }
     var queuedTurns: [ChatQueuedTurn] {
-        get { messageOutbox.entries }
-        set { messageOutbox.adopt(newValue) }
+        messageOutbox.entries
     }
     var stageCleanupFailed: Bool { messageOutbox.stageCleanupFailed }
     var outboxStorageNeedsAttention: Bool { messageOutbox.storageNeedsAttention }
@@ -930,20 +929,9 @@ final class NativeChatModel: ObservableObject {
     }
 
     private func restoreQueueSnapshot(_ turns: [ChatQueuedTurn]) {
-        queuedTurns = ChatQueueOrdering.prioritize(turns.map { original in
-            var turn = original
-            // A reservation precedes PendingSend. Recover its immutable key
-            // and boundary instead of reducing the saved message to a
-            // text-only row after a crash between those two writes.
-            if turn.delivery == .submitting ||
-                (turn.delivery == .waiting && turn.submittedAt != nil) {
-                turn.delivery = .uncertain
-                turn.automaticAfterStreamID = nil
-            }
-            return turn
-        })
+        messageOutbox.restore(turns)
         // Do not treat a durable, never-submitted admission as a failed POST.
-        if queuedTurns.contains(where: { !$0.isUnsubmittedAdmission && $0.delivery != .accepted }) {
+        if messageOutbox.requiresRecoveryPauseAfterRestore {
             pauseQueueForRecovery()
         }
     }
@@ -955,12 +943,9 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable,
               pendingSend == nil, activeTurnRecovery == nil,
               let turn = queuedTurns.first, turn.delivery == .uncertain, turn.steerRunID == nil,
-              let key = turn.submissionKey,
-              RunSubmissionIdentity.valid(key), let submittedAt = turn.submittedAt else { return }
-        let pending = PendingSend(id: turn.admittedAt == nil ? "local-recovered-" + turn.id : turn.localMessageID, text: turn.text,
-            attachments: turn.attachments, composerText: turn.composerText,
-            historyEnd: turn.historyEnd, knownIDs: turn.knownIDs, createdAt: submittedAt,
-            origin: turn.origin, queuedTurnID: turn.id, submissionKey: key)
+              let pending = PendingSend(queuedTurn: turn),
+              let key = pending.submissionKey,
+              RunSubmissionIdentity.valid(key) else { return }
         _ = preparePendingSubmission(pending)
         submissionDisposition = .awaitingDecision
         pauseQueueForRecovery()

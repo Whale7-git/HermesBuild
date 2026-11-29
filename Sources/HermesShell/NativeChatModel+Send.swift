@@ -1396,9 +1396,8 @@ extension NativeChatModel {
                 return SubmitResult(accepted: false, completed: true)
             }
             // 事实：这次 POST 在传输层失败，服务端是否受理无人知道。只观察。
-            // 用 `isRetryableSubmitFailure` 划界，是因为它判的正是「这个错误无法
-            // 证明服务端明确拒绝」：4xx 是明确拒绝（本文件下方刻意不为之分流），
-            // 把它记成「结果未知」就是伪造事实。
+            // 错误分类不能证明服务端明确拒绝还是已经受理，因此这里不把任何
+            // 失败类别转换成自动重发权限。
             self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "send", "post fail category=\(Self.runtimeErrorCategory(error))")
             // A key alone is not proof of durable server-side idempotency.
@@ -1434,27 +1433,6 @@ extension NativeChatModel {
             if resumeRequested { resumeRequested = false; await load(silent: true, preserveLoadedOlder: true) }
         }
         return SubmitResult(accepted: false, completed: true)
-    }
-
-    /// POST 失败是否值得用同一个幂等 key 再补一次。
-    ///
-    /// 判据只有一条：**这个错误是否能证明「服务端已经明确拒绝」**。能证明的就不补——
-    /// 补了也是同样的拒绝，而且会把一个真实的请求错误伪装成网络抖动。
-    /// 其余（连接中断、超时、5xx、503 排水）都属于「不知道服务端有没有受理」，
-    /// 正是幂等 ledger 存在的意义。
-    static func isRetryableSubmitFailure(_ error: Error) -> Bool {
-        // `HTTPStatusProviding` 是仓库已有的抽象（`APIError` 等都实现了），
-        // 用它判断就不必在这里认识具体的错误枚举。
-        if let status = (error as? HTTPStatusProviding)?.httpStatusHint {
-            // 400/422 请求不合法；401/403 认证；409 是 key 配了不同 payload。
-            // 这些都重试无益。5xx（含 503 runtime_draining / storage_unavailable）可以补。
-            return !(400...499).contains(status)
-        }
-        if let urlError = error as? URLError {
-            // 取消不是失败；其余网络类错误都可以补。
-            return urlError.code != .cancelled
-        }
-        return true
     }
 
     /// 最后一条尚未确认送达的本地用户气泡 id；视图据此显示三态并提供核对入口。

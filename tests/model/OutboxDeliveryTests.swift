@@ -201,6 +201,39 @@ extension ModelTests {
     }
 
     @MainActor static func outboxSubmissionBoundaryTests() async throws {
+        var restoredOutbox = MessageOutbox()
+        let reservedWaiting = ChatQueuedTurn(
+            id: "restored-waiting-reservation", text: "waiting reservation",
+            attachments: [], composerText: "waiting reservation",
+            origin: .userInput, automaticAfterStreamID: "old-stream",
+            delivery: .waiting, historyEnd: 4, knownIDs: ["known"],
+            submittedAt: 10, submissionKey: RunSubmissionIdentity.make(),
+            admittedAt: 9)
+        let interruptedSubmitting = ChatQueuedTurn(
+            id: "restored-submitting", text: "interrupted submitting",
+            attachments: [], composerText: "interrupted submitting",
+            origin: .userInput, automaticAfterStreamID: "old-stream",
+            delivery: .submitting, historyEnd: 5, knownIDs: ["known"],
+            submittedAt: 11, submissionKey: RunSubmissionIdentity.make(),
+            admittedAt: 9)
+        let legacyWaiting = ChatQueuedTurn(
+            id: "restored-legacy", text: "legacy waiting",
+            attachments: [], composerText: "legacy waiting",
+            origin: .userInput, automaticAfterStreamID: "old-stream")
+        restoredOutbox.restore([legacyWaiting, interruptedSubmitting, reservedWaiting])
+        precondition(restoredOutbox.entries.map(\.id) == [
+            "restored-submitting", "restored-waiting-reservation", "restored-legacy"
+        ], "restored unresolved reservations are published ahead of ordinary queue work")
+        precondition(restoredOutbox.entries[0].delivery == .uncertain &&
+            restoredOutbox.entries[0].automaticAfterStreamID == nil &&
+            restoredOutbox.entries[1].delivery == .uncertain &&
+            restoredOutbox.entries[1].automaticAfterStreamID == nil,
+            "both interrupted submission shapes fail closed as uncertain")
+        precondition(restoredOutbox.entries[2] == legacyWaiting &&
+            restoredOutbox.entries[2].admission == .legacyRestored &&
+            restoredOutbox.requiresRecoveryPauseAfterRestore,
+            "old waiting records remain readable but require explicit admission and recovery pause")
+
         let sessionID = "submission-boundary"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
