@@ -51,9 +51,9 @@ import Foundation
     }
     func enqueueAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
-        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String? {
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
         guard canonicalFIFO, isCurrent() else { return nil }
-        guard let submissionKey, RunSubmissionIdentity.valid(submissionKey),
+        guard RunSubmissionIdentity.valid(submissionKey),
               !canonicalSubmissionKeys.contains(submissionKey) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
