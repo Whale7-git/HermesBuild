@@ -132,10 +132,25 @@ final class NativeChatModel: ObservableObject {
     @Published var runRecoveryNoticeShown = false
     /// 后端声明这段历史只读（联网核对完成前也一律只读）。与相位正交。
     @Published var readOnly = true
-    /// Admission is derived from a single set of execution and transaction
-    /// facts. Publishing the gate invalidates views without a mirrored flag.
-    @Published var gate = SendGate()
-    var uncertain: Bool { gate.uncertain || (gate.isRunning && !phase.isRunning) }
+    /// Cached authoritative Gateway evidence, not an admission state machine.
+    @Published var observedRun: GatewayRunObservation = .none
+    /// Delivery, disk health and Run evidence have independent owners.
+    var submissionDisposition: OutboxDeliveryDisposition {
+        get { messageOutbox.disposition }
+        set { messageOutbox.disposition = newValue }
+    }
+    var outboxStorageHealth: OutboxStorageHealth {
+        get { messageOutbox.storageHealth }
+        set { messageOutbox.storageHealth = newValue }
+    }
+    var historyFresh: Bool {
+        get { conversationStore.historyFresh }
+        set { conversationStore.historyFresh = newValue }
+    }
+    var unresolvedExecutionOrDelivery: Bool {
+        observedRun.isUnknown || messageOutbox.hasUnresolvedDelivery
+    }
+    var uncertain: Bool { unresolvedExecutionOrDelivery || (observedRun.isActive && !phase.isRunning) }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
     /// 所以这是与相位正交的独立事实，不能塞进枚举。
     @Published var suspended = false
@@ -863,11 +878,11 @@ final class NativeChatModel: ObservableObject {
         // 同样属于 B。只有「队列里全是普通待发项」时才是纯读取降级（D）。
         let restoredUncertainTurn = queuedTurns.contains { $0.delivery == .uncertain && $0.steerRunID == nil }
         if pendingRecoveryUnreadable || pendingSend != nil || restoredUncertainTurn {
-            gate.pending = .awaitingDecision
+            submissionDisposition = .awaitingDecision
         } else if activeRecoveryUnreadable || activeTurnRecovery != nil {
-            gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
+            observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
         } else {
-            gate.historyFresh = false
+            historyFresh = false
         }
         pauseQueueForRecovery()
         if !recoveryRecordsUnreadable {
@@ -905,7 +920,7 @@ final class NativeChatModel: ObservableObject {
             historyEnd: turn.historyEnd, knownIDs: turn.knownIDs, createdAt: submittedAt,
             origin: turn.origin, queuedTurnID: turn.id, submissionKey: key)
         _ = preparePendingSubmission(pending)
-        gate.pending = .awaitingDecision
+        submissionDisposition = .awaitingDecision
         pauseQueueForRecovery()
     }
 
@@ -916,7 +931,7 @@ final class NativeChatModel: ObservableObject {
         pendingRecoveryUnreadable = false
         recordSuccessfulLocalWrite(record: .pendingSend)
         // 本地证据已被销毁，但 POST 可能已经到达服务端：仍按「结果未知」处理。
-        gate.pending = .awaitingDecision
+        submissionDisposition = .awaitingDecision
         notice = "已放弃损坏的本地记录，请同步消息后再发送。"
     }
 
@@ -964,7 +979,7 @@ final class NativeChatModel: ObservableObject {
         let result = draftStore?.savePending(nil) ?? .ok
         guard result.succeeded else {
             recordLocalWrite(result, record: .pendingSend)
-            gate.store = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             pauseQueueForRecovery()
             return false
         }
@@ -1144,7 +1159,7 @@ final class NativeChatModel: ObservableObject {
         guard let receipt = activeTurnRecovery else { return true }
         guard settleAcceptedReceipt(receipt) else {
             // 退休失败：受理证据还在磁盘上，写不下/删不掉就是存储降级。
-            gate.store = .degraded(reason: "receiptUnretired")
+            outboxStorageHealth = .degraded(reason: "receiptUnretired")
             pauseQueueForRecovery()
             return false
         }
@@ -1156,7 +1171,7 @@ final class NativeChatModel: ObservableObject {
         let result = draftStore?.saveActiveRun(nil) ?? .ok
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
-            gate.store = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             return false
         }
         recordSuccessfulLocalWrite(record: .activeRun)
@@ -1261,9 +1276,9 @@ final class NativeChatModel: ObservableObject {
             try applySnapshot(fresh, preserveLoadedOlder: true)
             // 这笔 POST 已被权威历史确认并成功退休；剩下只有记录不可读，属历史新鲜度。
             // 同一份快照的 activeRunEvidence == .absent 也权威地证明了没有在跑的 Run。
-            gate.resetRunForNewTransaction()
-            gate.pending = SendGate.PendingState.none
-            gate.historyFresh = !recoveryRecordsUnreadable
+            observedRun = .none
+            submissionDisposition = OutboxDeliveryDisposition.none
+            historyFresh = !recoveryRecordsUnreadable
             error = nil
             notice = "已按你的确认恢复原会话。原消息未重发，队列保持暂停。"
             return !uncertain
@@ -1271,7 +1286,7 @@ final class NativeChatModel: ObservableObject {
             if revision == generation && !runtimeRetired && !suspended {
                 if !handleAuthenticationFailure(error) {
                     // 一次核对 GET 失败只说明历史没追上，不是发送锁。
-                    gate.historyFresh = false
+                    historyFresh = false
                 }
             }
             return false
@@ -1363,9 +1378,9 @@ final class NativeChatModel: ObservableObject {
             reapedTransportRunID = nil
             unavailableRunStatusID = nil
             // 权威历史已证明没有在跑的 Run；这不是伪造终态，只是「没有 Run」。
-            gate.resetRunForNewTransaction()
-            gate.pending = pendingSend != nil ? .awaitingDecision : SendGate.PendingState.none
-            gate.historyFresh = !recoveryRecordsUnreadable
+            observedRun = .none
+            submissionDisposition = pendingSend != nil ? .awaitingDecision : OutboxDeliveryDisposition.none
+            historyFresh = !recoveryRecordsUnreadable
             error = nil
             if !uncertain {
                 automaticReconciliationTask?.cancel()
@@ -1379,7 +1394,7 @@ final class NativeChatModel: ObservableObject {
         } catch {
             if revision == generation && !runtimeRetired && !suspended {
                 if !handleAuthenticationFailure(error) {
-                    gate.historyFresh = false
+                    historyFresh = false
                     notice = "同步未完成，原消息和恢复记录已保留。"
                 }
             }
@@ -1395,7 +1410,7 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .activeRun)
         pauseQueueForRecovery()
         // 记录被销毁 = 再也无法证明那个 Run 是否还在服务端跑。
-        gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
+        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
         notice = "已放弃损坏的任务记录，请同步消息；不会自动重发或继续队列。"
     }
 
@@ -1427,7 +1442,7 @@ final class NativeChatModel: ObservableObject {
     }
 
     var canSend: Bool {
-        !recoveryOnly && networkMutationSafe && !gate.isRunning &&
+        !recoveryOnly && networkMutationSafe && !observedRun.isActive &&
             !reconciling && pendingSend == nil && !sendingWhileRunning && phase == .idle
     }
 
@@ -1445,7 +1460,7 @@ final class NativeChatModel: ObservableObject {
     /// Explicit legacy resend still requires positive absence proof. It
     /// must not use the local-acceptance predicate as network permission.
     var canResendPending: Bool {
-        networkMutationSafe && !gate.isRunning && pendingAbsent &&
+        networkMutationSafe && !observedRun.isActive && pendingAbsent &&
             pendingSend != nil && phase == .idle
     }
 
@@ -1547,7 +1562,7 @@ final class NativeChatModel: ObservableObject {
         if let data = restored?.value {
             if let pending = try? JSONDecoder().decode(PendingSend.self, from: data) {
                 pendingSend = pending
-                gate.pending = .awaitingDecision
+                submissionDisposition = .awaitingDecision
                 if pending.hiddenFromTranscript != true {
                     buffer.messages = [ChatMessage(id: pending.id, role: "user", content: pending.text,
                         timestamp: pending.createdAt, sourceIndex: nil,
@@ -1557,14 +1572,14 @@ final class NativeChatModel: ObservableObject {
                 notice = "上次消息尚未确认送达，不会自动重发。"
             } else {
                 // 坏字节里可能藏着一条未结算的 POST：保守按 B 处理。
-                gate.pending = .awaitingDecision
+                submissionDisposition = .awaitingDecision
                 pendingRecoveryUnreadable = true
                 localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: .corruptFile, observedAt: Date())
             }
         } else if let failure = restored?.result.failure {
             pendingRecoveryUnreadable = true
             // 读失败同样可能藏着一条已发出的 POST（B/D 混合，按保守的 B 处理）。
-            gate.pending = .awaitingDecision
+            submissionDisposition = .awaitingDecision
             localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: failure, observedAt: Date())
         }
         let restoredActive = draftStore?.loadActiveRun()
@@ -1573,9 +1588,9 @@ final class NativeChatModel: ObservableObject {
                 activeTurnRecovery = receipt
                 activeTurnHistoryBoundary = receipt.historyEnd
                 if let outcome = receipt.terminalStatus {
-                    gate.observeRun(.settled(runID: receipt.runID, outcome: outcome))
+                    observedRun.observe(.settled(runID: receipt.runID, outcome: outcome))
                 } else {
-                    gate.observeRun(.unknown(runID: receipt.runID))
+                    observedRun.observe(.unknown(runID: receipt.runID))
                 }
                 if pendingSend == nil {
                     notice = "正在恢复上次回复，不会重复发送消息。"
@@ -1583,14 +1598,14 @@ final class NativeChatModel: ObservableObject {
             } else {
                 activeRecoveryUnreadable = true
                 // 坏记录可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
-                gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
+                observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
                 localRecordIssues[.activeRun] = LocalDataIssue(
                     kind: .runRecovery, failure: .corruptFile, observedAt: Date())
             }
         } else if let failure = restoredActive?.result.failure {
             activeRecoveryUnreadable = true
             // 读失败同样可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
-            gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
+            observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
             localRecordIssues[.activeRun] = LocalDataIssue(
                 kind: .runRecovery, failure: failure, observedAt: Date())
         }
@@ -1609,7 +1624,7 @@ final class NativeChatModel: ObservableObject {
         } else if !loadedQueue.result.succeeded {
             queueRecoveryUnreadable = true
             // 队列文件坏 ≠ 有未结算的 POST：只记历史新鲜度，队列闸门由 queuePersistenceFailed 单独管。
-            gate.historyFresh = false
+            historyFresh = false
             pauseQueueForRecovery()
             recordLocalWrite(.failed(loadedQueue.result.failure ?? .corruptFile), kind: .queue)
         }

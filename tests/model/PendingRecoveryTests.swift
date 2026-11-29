@@ -833,7 +833,7 @@ extension ModelTests {
             precondition(model.canSend && service.startCalls == 0)
             service.failHistory = true
             await model.refresh(silent: true)
-            precondition(model.canSend && !model.uncertain && !model.gate.historyFresh,
+            precondition(model.canSend && !model.uncertain && !model.historyFresh,
                          "a failed content GET cannot invent an unknown execution")
             service.failHistory = false
             service.holdHistory = true
@@ -915,7 +915,7 @@ extension ModelTests {
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
             model.activeTurnRecovery = receipt
-            model.gate.observeRun(.settled(runID: "previous", outcome: .completed))
+            model.observedRun.observe(.settled(runID: "previous", outcome: .completed))
             model.pauseQueueForRecovery()
             model.draft = "queued while resolving"
             let accepted = await model.acceptMessage()
@@ -950,7 +950,7 @@ extension ModelTests {
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
             model.activeTurnRecovery = receipt
-            model.gate.observeRun(.settled(runID: "verified", outcome: .completed))
+            model.observedRun.observe(.settled(runID: "verified", outcome: .completed))
             service.terminalReplyOutput = "final without history"
             service.failHistory = true
             await model.refresh(silent: true)
@@ -983,7 +983,7 @@ extension ModelTests {
             precondition(store.saveActiveRun(encoded).succeeded)
             model.activeTurnRecovery = receipt
             model.unavailableRunStatusID = receipt.runID
-            model.gate.observeRun(.unknown(runID: receipt.runID))
+            model.observedRun.observe(.unknown(runID: receipt.runID))
             model.buffer.messages.append(ChatMessage(id: "streaming:missing", role: "assistant",
                 content: "locally retained reply"))
             service.statusUnknown = true
@@ -1312,7 +1312,7 @@ extension ModelTests {
             model.buffer.messages = [ChatMessage(id: "streaming:long-terminal", role: "assistant",
                 content: "complete streamed answer")]
             model.buffer.terminal = true
-            model.gate.observeRun(.settled(runID: "long-terminal", outcome: .completed))
+            model.observedRun.observe(.settled(runID: "long-terminal", outcome: .completed))
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
             model.automaticDeepRecoveryRetryNanoseconds = 8_000_000

@@ -64,8 +64,8 @@ extension ModelTests {
         let blockers: [(String, (NativeChatModel, Bool) -> Void)] = [
             ("readOnly", { $0.readOnly = $1 }),
             ("uncertain", { model, blocked in
-                if blocked { model.gate.observeRun(.unknown(runID: "unknown")) }
-                else { model.gate.resetRunForNewTransaction() }
+                if blocked { model.observedRun.observe(.unknown(runID: "unknown")) }
+                else { model.observedRun = .none }
             }),
             ("suspended", { $0.suspended = $1 }),
             ("reconciling", { $0.reconciling = $1 }),
@@ -88,7 +88,7 @@ extension ModelTests {
             knownIDs: [], createdAt: 1, origin: .userInput)
         policy.pendingSend = receipt
         policy.pendingAbsent = true
-        policy.gate.pending = .absent
+        policy.submissionDisposition = .absent
         for phase in allPhases() {
             policy.phase = phase
             expect(!policy.canSend && !policy.canSendWhileRunning,

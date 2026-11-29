@@ -440,7 +440,7 @@ import Foundation
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
         await model.load()
-        model.gate.observeRun(.unknown(runID: "old-run"))
+        model.observedRun.observe(.unknown(runID: "old-run"))
         model.setQueueAutomaticDispatchPaused(true)
         precondition(model.canAcceptMessage && !model.canSend)
         for number in 1...20 {
@@ -534,7 +534,7 @@ import Foundation
             fifoProbes += 1
             if fifoProbes == 1 || fifoProbes % 1000 == 0 {
                 let states = model.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-")" }
-                print("FIFO_DIAGNOSTIC states=\(states) posts=\(service.startCalls) canDeliver=\(model.canSendWhileRunning) run=\(model.gate.run.label) pending=\(model.gate.pending.label) store=\(model.gate.store.label) pendingReceipt=\(model.pendingSend != nil) paused=\(model.queueAutomaticDispatchPaused) userPause=\(model.queueUserPaused) recoveryPause=\(model.queueRecoveryPaused) submittingFIFO=\(model.serverQueueDeliveryID != nil) readonly=\(model.readOnly) reconciling=\(model.reconciling) sendingControl=\(model.sendingWhileRunning) error=\(model.error ?? "-")")
+                print("FIFO_DIAGNOSTIC states=\(states) posts=\(service.startCalls) canDeliver=\(model.canSendWhileRunning) run=\(model.observedRun.label) pending=\(model.submissionDisposition.label) store=\(model.outboxStorageHealth.label) pendingReceipt=\(model.pendingSend != nil) paused=\(model.queueAutomaticDispatchPaused) userPause=\(model.queueUserPaused) recoveryPause=\(model.queueRecoveryPaused) submittingFIFO=\(model.serverQueueDeliveryID != nil) readonly=\(model.readOnly) reconciling=\(model.reconciling) sendingControl=\(model.sendingWhileRunning) error=\(model.error ?? "-")")
             }
             return model.queuedTurns.map(\.acceptedRunID) == ["run-2"]
         }
@@ -1870,7 +1870,7 @@ import Foundation
         precondition(model.queuedTurns.isEmpty && model.queueClearRefusal == nil,
                      "a successful clear retires stale refusal feedback")
         model.setQueueAutomaticDispatchPaused(true)
-        model.gate.pending = .awaitingDecision // An unresolved POST owns the recovery lock.
+        model.submissionDisposition = .awaitingDecision // An unresolved POST owns the recovery lock.
         model.pauseQueueForRecovery()
         model.setQueueAutomaticDispatchPaused(false)
         precondition(model.queueRecoveryPaused && model.queueAutomaticDispatchPaused

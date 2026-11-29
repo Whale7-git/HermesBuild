@@ -12,8 +12,42 @@ extension ChatQueuedTurn {
     }
 }
 
+/// Disposition of the exact pending delivery receipt. It does not describe
+/// Gateway execution, history loading or composer admission.
+enum OutboxDeliveryDisposition: Equatable, Sendable {
+    case none, reconciling, awaitingDecision, acceptedUnretired, absent
+
+    var unresolved: Bool {
+        switch self {
+        case .reconciling, .awaitingDecision, .acceptedUnretired: return true
+        case .none, .absent: return false
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .none: return "none"
+        case .reconciling: return "reconciling"
+        case .awaitingDecision: return "awaitingDecision"
+        case .acceptedUnretired: return "acceptedUnretired"
+        case .absent: return "absent"
+        }
+    }
+}
+
+enum OutboxStorageHealth: Equatable, Sendable {
+    case ok
+    case degraded(reason: String)
+    var label: String { self == .ok ? "ok" : "degraded" }
+}
+
 struct MessageOutbox: Equatable {
     private(set) var entries: [ChatQueuedTurn] = []
+    var disposition: OutboxDeliveryDisposition = .none
+    var storageHealth: OutboxStorageHealth = .ok
+    var hasUnresolvedDelivery: Bool {
+        disposition.unresolved || storageHealth != .ok
+    }
 
     /// Called only for a restored snapshot or a published model mutation.
     /// Network dispatch remains separate from local message acceptance.

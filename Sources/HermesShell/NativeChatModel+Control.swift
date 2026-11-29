@@ -49,7 +49,7 @@ extension NativeChatModel {
             if handleAuthenticationFailure(error) { return false }
             // 这次 resolve 问的就是「这条 Run 到底结束没有」，resolve 失败即答案
             // 仍然未知。这是 Run 事实（A），与历史是否新鲜无关。
-            gate.observeRun(.unknown(runID: offer.runID))
+            observedRun.observe(.unknown(runID: offer.runID))
             notice = "暂时无法确认恢复结果，不会自动重复提交。请同步状态。"
             return false
         }
@@ -156,8 +156,8 @@ extension NativeChatModel {
             // 张冠李戴的情况下放开输入栏。
             // 已有更强的未决事实（核对在途 / 已受理未退休）时不降级：那两种
             // 状态都不许把界面引向「重发」，而 `awaitingDecision` 会。
-            if gate.pending == .none || gate.pending == .absent {
-                gate.pending = .awaitingDecision
+            if submissionDisposition == .none || submissionDisposition == .absent {
+                submissionDisposition = .awaitingDecision
             }
             pauseQueueForRecovery()
             notice = "还有需要你处理的请求，暂时未能完整加载。已保留原请求，暂不能发送。"
@@ -387,7 +387,7 @@ extension NativeChatModel {
             self.error = error.localizedDescription
             // STOP 只是请求，不是终态证据（见下方注释）；这次调用要确认的是
             // 「这条 Run 停了没有」，所以是 A。
-            gate.observeRun(.unknown(runID: active))
+            observedRun.observe(.unknown(runID: active))
             pauseQueueForRecovery()
             if let stopError = error as? ChatStopHTTPError,
                case .rejected(let code) = stopError {
@@ -444,9 +444,9 @@ extension NativeChatModel {
                 unavailableRunStatusID = active
                 automaticRecoveryQuiet = false
                 // 服务端找不到这条 Run：没有终态证据，Run 的死活仍然未知。
-                // 这里故意把相位拉回 `.idle` 却保留锁——锁必须活在 gate.run 上，
+                // 这里故意把相位拉回 `.idle` 却保留锁——锁必须活在 observedRun 上，
                 // 不能靠相位代劳。
-                gate.observeRun(.unknown(runID: active))
+                observedRun.observe(.unknown(runID: active))
                 pauseQueueForRecovery()
                 streamID = nil
                 stopAcknowledged = false
@@ -462,7 +462,7 @@ extension NativeChatModel {
                     // 终态已经由 probe 证明（Run 事实），失败的只是「把这份终态
                     // 写进本地 receipt」：编码/写盘失败，或与已存终态冲突。
                     // 这是本地持久化（C），不是 Run 未知。
-                    gate.store = .degraded(reason: "terminalEvidence")
+                    outboxStorageHealth = .degraded(reason: "terminalEvidence")
                     pauseQueueForRecovery()
                     return
                 }
@@ -476,7 +476,7 @@ extension NativeChatModel {
                 guard finalHistory.sessionID == sessionID, !finalHistory.readOnly else {
                     // 终态已落盘，缺的只是「最后一屏正文」。这是历史新鲜度（D），
                     // 刻意不进发送判定。
-                    gate.historyFresh = false
+                    historyFresh = false
                     pauseQueueForRecovery()
                     notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
                     return
@@ -505,9 +505,9 @@ extension NativeChatModel {
                     // 快照明确点名了另一条 run 就记 active；说不清就记 unknown。
                     // 两者都只关 Run 的事（A），与正文是否同步无关。
                     if case .active(let other) = finalHistory.activeRunEvidence {
-                        gate.observeRun(.active(runID: other))
+                        observedRun.observe(.active(runID: other))
                     } else {
-                        gate.observeRun(.unknown(runID: active))
+                        observedRun.observe(.unknown(runID: active))
                     }
                     pauseQueueForRecovery()
                     notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
@@ -539,7 +539,7 @@ extension NativeChatModel {
             stopStatusProbeFailures = min(stopStatusProbeFailures + 1, 64)
             // 触发原因是读失败（GET 抛错），但断言的是「Run 是否已停」仍未知：
             // 按保守口径归 A，绝不因为一次 GET 失败就在 STOP 未确认时放开输入栏。
-            gate.observeRun(.unknown(runID: active))
+            observedRun.observe(.unknown(runID: active))
             pauseQueueForRecovery()
             notice = "暂时无法同步停止状态或最后的回复，不会重复发送消息。"
         }
@@ -620,7 +620,7 @@ extension NativeChatModel {
         // 401 不能证明这笔在途 POST 没被受理，也不能证明服务端那条 Run 消失了
         // （见下方注释）：Run 的结局只能记 unknown。`.needsLogin` 相位本身已经
         // 挡住发送，这里的作用是防止别的路径误放行。
-        gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
+        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
         // Hide the transcript and disable every mutation while unauthenticated.
         // A 401 alone does not prove the account or accepted POST disappeared.
         // AppState's explicit account retirement performs scoped deletion.

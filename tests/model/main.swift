@@ -217,7 +217,7 @@ var transcriptPublications = 0
         try await activityRecoveryTests()
         historyClassificationTests()
         try runSettlementTests()
-        sendGateTests()
+        outboxDeliveryTests()
         officialContractTests()
         try await automaticReconciliationTests()
         try await runPagingBudgetTests()

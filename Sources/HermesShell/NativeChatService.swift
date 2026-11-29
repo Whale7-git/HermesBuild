@@ -316,3 +316,44 @@ final class RecoveryScheduler {
         return try await operation()
     }
 }
+
+// A scoped observation of Gateway execution, never a local send-permission
+// state machine. The calling request must already have validated identity.
+enum GatewayRunObservation: Equatable, Sendable {
+    case none
+    case active(runID: String)
+    case unknown(runID: String?)
+    case settled(runID: String, outcome: RunTerminalStatus)
+
+    var isActive: Bool {
+        if case .active = self { return true }
+        return false
+    }
+    var isUnknown: Bool {
+        if case .unknown = self { return true }
+        return false
+    }
+
+    /// Same-Run late observations cannot revoke exact terminal authority.
+    mutating func observe(_ observation: Self) {
+        if case .settled(let id, _) = self {
+            switch observation {
+            case .none, .unknown(runID: nil): return
+            case .active(let incoming) where incoming == id: return
+            case .unknown(let incoming) where incoming == id: return
+            case .settled: return
+            default: break
+            }
+        }
+        self = observation
+    }
+
+    var label: String {
+        switch self {
+        case .none: return "none"
+        case .active: return "active"
+        case .unknown: return "unknown"
+        case .settled(_, let outcome): return "settled(\(outcome))"
+        }
+    }
+}

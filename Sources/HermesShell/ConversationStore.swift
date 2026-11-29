@@ -8,6 +8,7 @@ struct ConversationStore {
     var confirmedHistory: ChatHistoryRecord?
     var confirmedEnd: Int?
     var hasAttemptedCacheRead = false
+    var historyFresh = false
 
     var presentation: ChatTranscript {
         RunReplyArchive.project(accumulator, archives: archives)
