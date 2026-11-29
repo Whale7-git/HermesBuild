@@ -160,7 +160,7 @@ extension NativeChatModel {
                 submissionDisposition = .awaitingDecision
             }
             pauseQueueForRecovery()
-            notice = "还有需要你处理的请求，暂时未能完整加载。已保留原请求，暂不能发送。"
+            notice = "暂时无法完整加载待处理的请求，原请求已保留，新消息可以先保存。"
             return
         }
 
@@ -257,7 +257,7 @@ extension NativeChatModel {
                 recordRuntimeLog(.info, "approval", "choice=\(choice) accepted")
             case "unsupported":
                 // Unsupported response does not prove the server prompt ended.
-                notice = "这次审批需要在网页版完成，App 暂不支持。"
+                notice = "当前服务端不支持在 App 内完成这次审批。"
                 error = notice
             case "not_pending":
                 removePendingApproval(id: pending.id)
@@ -332,7 +332,7 @@ extension NativeChatModel {
                 notice = nil
                 recordRuntimeLog(.info, "clarify", "answered chars=\(text.count)")
             case "unsupported":
-                notice = "这次补充信息需要在网页版填写，App 暂不支持。"
+                notice = "当前服务端不支持在 App 内回答这次请求。"
                 error = notice
             case "not_pending":
                 removePendingClarify(id: pending.id)
@@ -392,10 +392,10 @@ extension NativeChatModel {
             if let stopError = error as? ChatStopHTTPError,
                case .rejected(let code) = stopError {
                 stopRejectedStatusCode = code
-                notice = "停止请求未被接受，正在确认回复状态，暂不能发送。"
+                notice = "停止请求未被接受，正在同步回复状态。新消息可以先保存。"
             } else {
                 stopRejectedStatusCode = nil
-                notice = "停止请求结果未知，正在确认回复状态，暂不能发送。"
+                notice = "暂时无法确认是否停止，正在同步回复状态。新消息可以先保存。"
             }
             // A failed/unknown STOP response is not terminal evidence. Perform
             // a fresh GET-only check, then continue the bounded poll if needed.
@@ -422,7 +422,7 @@ extension NativeChatModel {
             case .alive:
                 stopStatusProbeFailures = 0
                 if stopAcknowledged {
-                    notice = "已请求停止，回复尚未结束，暂不能发送。"
+                    notice = "已请求停止，正在等待回复结束。新消息可以先保存。"
                 } else if stopRejectedStatusCode != nil {
                     notice = "停止请求未被接受，回复仍在进行。"
                 } else {

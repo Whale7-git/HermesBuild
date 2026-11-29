@@ -1327,7 +1327,7 @@ final class NativeChatModel: ObservableObject {
                 guard try await api.releaseMissingRunAfterUserConfirmation(sessionID: sessionID, runID: runID),
                       generation == revision, !runtimeRetired, !suspended,
                       !Task.isCancelled, activeTurnRecovery == receipt else {
-                    notice = "服务端仍可能在运行，未恢复发送。"
+                    notice = "服务端可能仍在处理上一条消息，新消息可以先保存。"
                     return false
                 }
                 return finalizeArchivedRun(runID: runID, outcome: nil, userConfirmedEnded: true)

@@ -156,7 +156,7 @@ final class AppState: ObservableObject {
             return true
         }
         sessionTaskPersistenceWarning =
-            "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新核对。"
+            "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新同步。"
         RuntimeLogRecorder.shared.recordApp(.error, "task-store",
             "task observation persistence failed")
         return false
@@ -266,7 +266,7 @@ final class AppState: ObservableObject {
             if persisted.isEmpty { rows.removeValue(forKey: key.sessionID) }
             else { rows[key.sessionID] = SessionTaskObservation.updating(rows[key.sessionID], signals: persisted) }
             if !SessionTaskStore.save(rows, instanceID: key.instanceID, accountScope: key.accountScope) {
-                sessionTaskPersistenceWarning = "部分后台任务状态未能保存。"
+                sessionTaskPersistenceWarning = "部分任务状态未能保存到设备。"
             }
         }
     }
@@ -449,7 +449,7 @@ final class AppState: ObservableObject {
                 sessions.insert(.placeholder(id: sid), at: 0)
             }
             if !persisted {
-                homeSendError = "远端会话已创建，但恢复标识保存失败；请刷新会话列表核对。"
+                homeSendError = "会话已创建，但未能保存到设备；请刷新会话列表。"
             }
         }
     }
@@ -1227,7 +1227,7 @@ final class AppState: ObservableObject {
     var supportsArchive: Bool { api.capabilities.canArchive }
 
     static let archiveUnsupportedMessage =
-        "当前实例不支持归档：网关后端没有归档列表，归档后无法在 App 内查看或恢复。请改用支持归档的 WebUI 实例。"
+        "当前服务端不支持在 App 内查看和恢复归档会话，因此暂不提供归档操作。"
 
     /// 尚未配置实例时的提示。与 `InstanceStore.loadResult` 的首次启动文案一致，
     /// 用在「配置提示丢失了但仍未配置」的兜底路径上。
@@ -2433,7 +2433,7 @@ final class AppState: ObservableObject {
             guard saved.succeeded else {
                 retainKnownCreatedSession(sid, instanceID: instanceID,
                                           accountScope: accountScope)
-                homeSendError = "远端会话已创建，但草稿保存失败；消息未发送。请保留输入内容，并在会话列表中核对新会话。"
+                homeSendError = "会话已创建，但草稿保存失败，消息未发送。请保留输入内容，并在会话列表查看新会话。"
                 return false
             }
             if sendImmediately {
@@ -2460,8 +2460,8 @@ final class AppState: ObservableObject {
             }
             guard isCurrent(scope), createGeneration == generation else { return false }
             homeSendError = createdSID == nil
-                ? "新建结果不明确，远端可能已创建会话。请先刷新会话列表核对，勿直接重复发送：\(error.localizedDescription)"
-                : "会话已创建，但后续处理未完成；原消息未发送。请在会话列表核对：\(error.localizedDescription)"
+                ? "暂时无法确认会话是否已创建。请先刷新会话列表，不要重复创建：\(error.localizedDescription)"
+                : "会话已创建，但后续处理未完成，原消息未发送。请查看会话列表：\(error.localizedDescription)"
             return false
         }
     }
@@ -2505,7 +2505,7 @@ final class AppState: ObservableObject {
             currentSessionID = sid
         } catch {
             guard isCurrent(scope), createGeneration == generation else { return }
-            errorText = "新建会话结果不明确，请刷新会话列表核对后再操作：\(error.localizedDescription)"
+            errorText = "暂时无法确认会话是否已创建，请先刷新会话列表：\(error.localizedDescription)"
         }
     }
 }

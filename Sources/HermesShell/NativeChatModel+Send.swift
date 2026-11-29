@@ -752,7 +752,7 @@ extension NativeChatModel {
                 guard pendingSend == nil else { return false }
             case .failed:
                 error = pendingDeliveryIsVerified ? "消息已送达，仍需确认任务是否结束。请在恢复中心处理。"
-                    : "仍无法确认队列首条消息是否送达，暂不能发送，请稍后同步。"
+                    : "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
                 return false
             }
         } else if pendingSend != nil {
@@ -867,7 +867,7 @@ extension NativeChatModel {
                     // 证据不足（分页不连续 / 窗口没覆盖 boundary / keyed 记录），
                     // 投递结果仍未确定：保持锁，绝不当成 proven absent。
                     submissionDisposition = .awaitingDecision
-                    error = "仍无法确认队列首条消息是否送达，暂不能发送，请稍后同步。"
+                    error = "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
                     return false
                 }
             } catch {

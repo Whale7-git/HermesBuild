@@ -950,7 +950,7 @@ extension NativeChatModel {
                 }
                 notice = receipt.terminalStatus != nil
                     ? "回复已结束，正在补齐历史消息。"
-                    : "正在核对这次回复的完整历史。"
+                    : "正在同步完整回复。"
                 return
             }
             throw ChatCoreError.server("最终历史尚未确认本轮回复，流式内容已保留")
@@ -1132,11 +1132,11 @@ extension NativeChatModel {
             return false
         }
         if latest.activeStreamID == receipt.runID {
-            notice = "回复仍在进行，结束前暂不能发送。"
+            notice = "上一条回复仍在进行，新消息可以先保存。"
             return false
         }
         guard latest.activeStreamID == nil else {
-            notice = "服务端还有后台任务在运行，暂不能通过历史确认本轮结束。"
+            notice = "服务端仍有任务在进行，新消息可以先保存。"
             return false
         }
         guard latest.olderOffset > boundary else {
@@ -1192,13 +1192,13 @@ extension NativeChatModel {
             }
         }
         guard walk.complete else {
-            notice = "正在核对较长回复的历史，已保留本次进度。"
+            notice = "正在同步较长的回复，进度已保留。"
             recordRuntimeLog(.info, "recovery", "history walk retained progress")
             return false
         }
         guard walk.provesAccepted(receipt, requireReply: true,
             allowAdditionalUsers: permitsAdditionalUserTurns(latest, receipt: receipt)) else {
-            notice = "尚无法确认原消息与回复是否匹配，暂不能发送。"
+            notice = "暂时无法确认上一条消息是否送达，新消息可以先保存。"
             return false
         }
         // Re-check the live tail after pagination: another client may have
@@ -1742,7 +1742,7 @@ extension NativeChatModel {
                             // A：重放窗口过期，Run 可能仍在跑。
                             self.observedRun.observe(.unknown(runID: self.streamID ?? active))
                             self.pauseQueueForRecovery()
-                            self.notice = "连接无法继续，已保留消息与待处理请求，暂不能发送。"
+                            self.notice = "连接已中断，消息和待处理请求已保留。新消息可以先保存。"
                         }
                         if frame.event == "approval" {
                             // run 挂在服务端等这一票。能认出请求就出卡片；
@@ -1757,7 +1757,7 @@ extension NativeChatModel {
                                     self.onApprovalArrived?(self.sessionID, pending.requestID)
                                 }
                             } else {
-                                self.notice = "这次审批暂不能在 App 内处理，可在网页版继续。"
+                                self.notice = "服务端未提供可操作的审批信息，暂时无法在这里审批。"
                             }
                         } else if frame.event == "approval_resolved" {
                             if let resolved = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any],
@@ -1781,7 +1781,7 @@ extension NativeChatModel {
                             } else {
                                 // 解析不出 request_id / execution_generation 就没法答复，
                                 // 与其留一张点了会 400 的卡片，不如明说去哪儿处理。
-                                self.notice = "这次补充信息暂不能在 App 内填写，可在网页版继续。"
+                                self.notice = "服务端未提供可操作的补充信息请求，暂时无法在这里回答。"
                             }
                         } else if frame.event == "clarify_resolved" {
                             if let resolved = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any],
@@ -1960,7 +1960,7 @@ extension NativeChatModel {
                         streamActivity = .detached
                         // D：收尾的那次历史 GET 失败。
                         historyFresh = false
-                        notice = "消息同步失败，暂不能发送，请稍后重试。"
+                        notice = "消息同步失败，已保留本地内容，请稍后重试。"
                     }
                     let decision = ChatRuntimeCoordinator.terminalAction(
                         stopPending: stopping || stopAcknowledged,
