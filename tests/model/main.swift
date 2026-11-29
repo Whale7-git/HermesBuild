@@ -229,6 +229,7 @@ var transcriptPublications = 0
         runQueuePresentationTests()
         await runSendModeTests()
         try await runSendSafetyTests()
+        try await testCanonicalFIFOInterruptedAdmission()
         try await testRetiredPostCompletions()
         try await phaseTransitionTests()
         let foregroundService = FakeChatService()

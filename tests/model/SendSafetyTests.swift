@@ -47,6 +47,10 @@ import Foundation
     var separatesRunAndHistory: Bool { canonicalFIFO }
     var holdCanonicalStart = false
     var pendingCanonicalStart: CheckedContinuation<Void, Never>?
+    var holdCanonicalFIFO = false
+    var pendingCanonicalFIFO: CheckedContinuation<String?, Error>?
+    var canonicalFIFOCompletion: (() -> Void)?
+    var canonicalFIFORequests: [(sessionID: String, submissionKey: String)] = []
     var canonicalSubmissionKeys: [String] = []
     var acceptedFIFO: [String] = []
     var adoptedFIFO: [String] = []
@@ -67,6 +71,13 @@ import Foundation
         guard RunSubmissionIdentity.valid(submissionKey),
               !canonicalSubmissionKeys.contains(submissionKey) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        if holdCanonicalFIFO {
+            defer { canonicalFIFOCompletion?() }
+            return try await withCheckedThrowingContinuation {
+                pendingCanonicalFIFO = $0
+                canonicalFIFORequests.append((sessionID, submissionKey))
+            }
         }
         canonicalSubmissionKeys.append(submissionKey)
         startCalls += 1
@@ -218,6 +229,137 @@ import Foundation
         } ?? "{}"
         frames.append(SSEFrame(event: "clarify", data: data, id: "clarify-\(id)"))
     }
+}
+
+@MainActor func testCanonicalFIFOInterruptedAdmission() async throws {
+    for scenario in ["user-pause", "disconnect", "retired-callback"] {
+        let suite = "HermesFIFOInterruption-" + scenario + "-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
+            sessionID: "s", rootDirectory: root)
+        let oldStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+            sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
+        service.holdCanonicalFIFO = true
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
+        var successor: NativeChatModel?
+        let key = ConversationRuntimeRegistry.Key(instanceID: "fifo-interruption",
+            accountScope: "account", sessionID: "s")
+        let registry = ConversationRuntimeRegistry()
+        _ = registry.claim(key, presentation: UUID()) { model }
+        await model.load()
+        model.draft = "first"
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
+        try await ModelTests.eventually { service.pendingCanonicalStart != nil }
+        service.holdCanonicalStart = false
+        service.pendingCanonicalStart?.resume()
+        service.pendingCanonicalStart = nil
+        try await ModelTests.eventually { model.streamID == "run-1" && model.running }
+
+        model.draft = "queued during active run"
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted)
+        try await ModelTests.eventually { service.pendingCanonicalFIFO != nil }
+        precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                     model.queuedTurns.first?.delivery == .submitting,
+                     "the one in-flight FIFO request must have durable pre-POST evidence")
+        let queuedID = model.queuedTurns[0].id
+        let submissionKey = model.queuedTurns[0].submissionKey
+        var fifoFinished = false
+        service.canonicalFIFOCompletion = { fifoFinished = true }
+
+        switch scenario {
+        case "user-pause":
+            model.setQueueAutomaticDispatchPaused(true)
+            service.pendingCanonicalFIFO?.resume(returning: "run-2")
+            service.pendingCanonicalFIFO = nil
+            try await ModelTests.eventually { fifoFinished }
+            try await ModelTests.eventually { model.queuedTurns.first?.delivery == .accepted }
+            precondition(model.queuedTurns.first?.acceptedRunID == "run-2" && model.queueUserPaused &&
+                         model.streamID == "run-1" && service.active == "run-1",
+                         "a late FIFO receipt records only its own Run and preserves the user's pause")
+        case "disconnect":
+            model.disconnect()
+            service.pendingCanonicalFIFO?.resume(returning: "run-2")
+            service.pendingCanonicalFIFO = nil
+            try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
+            // A suspended transport may either report refusal before its POST
+            // or return a receipt which the old runtime persists without
+            // adopting. Both are valid; the reopened model is the durable
+            // recovery boundary and must never turn the row into waiting.
+            let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
+            await reopened.load()
+            _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
+            reopened.requestOutboxDispatch()
+            await Task.yield()
+            let recovered = reopened.queuedTurns.first
+            precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                         recovered?.id == queuedID && recovered?.submissionKey == submissionKey &&
+                         (recovered?.delivery == .uncertain || recovered?.delivery == .accepted),
+                         "restart retains either an accepted receipt or uncertain delivery without replay")
+            precondition(recovered?.delivery != .uncertain || reopened.queueRecoveryPaused,
+                         "an uncertain restored row remains locked for recovery")
+            reopened.retireRuntime()
+        default:
+            let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
+            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", fileStore: nextFiles)
+            registry.retire(key)
+            successor = registry.claim(key, presentation: UUID()) {
+                NativeChatModel(sessionID: "s", api: SendSafetyService(), draftStore: nextStore)
+            }
+            successor?.draft = "new session draft"
+            successor?.streamID = "successor-run"
+            successor?.streamActivity = .streaming(connected: true)
+            model.retireRuntime()
+            service.pendingCanonicalFIFO?.resume(returning: "run-2")
+            service.pendingCanonicalFIFO = nil
+            try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
+        }
+
+        // An explicit queue request and a late receipt may race in production.
+        // Neither is permission to submit this row again.
+        model.requestOutboxDispatch()
+        _ = await model.flushQueuedIfNeeded()
+        await Task.yield()
+        precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                     Set(service.canonicalFIFORequests.map(\.submissionKey)).count == 1,
+                     "\(scenario): the interrupted admission must not produce another chat POST")
+        let restored = MessageOutbox.restore(from: oldStore)
+        precondition(restored.result.succeeded && restored.entries?.count == 1 &&
+                     restored.entries?.first?.id == queuedID &&
+                     restored.entries?.first?.submissionKey == submissionKey,
+                     "the original queue row and frozen request identity remain recoverable")
+
+        if successor == nil {
+            let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
+            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", fileStore: nextFiles)
+            registry.retire(key)
+            successor = registry.claim(key, presentation: UUID()) {
+                NativeChatModel(sessionID: "s", api: SendSafetyService(), draftStore: nextStore)
+            }
+            successor?.draft = "new session draft"
+            successor?.streamID = "successor-run"
+            successor?.streamActivity = .streaming(connected: true)
+        }
+        model.requestOutboxDispatch()
+        await Task.yield()
+        precondition(successor?.sessionID == "s" && successor?.draft == "new session draft" &&
+                     successor?.streamID == "successor-run" && successor?.queuedTurns.isEmpty == true,
+                     "old FIFO callbacks cannot mutate a replacement session")
+        successor?.disconnect()
+        model.retireRuntime()
+    }
+    print("CANONICAL_FIFO_INTERRUPTION_PASS pause, disconnect and retired callbacks do not replay POST")
 }
 
 @MainActor func runSendSafetyTests() async throws {
