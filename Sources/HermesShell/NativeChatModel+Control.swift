@@ -466,7 +466,11 @@ extension NativeChatModel {
                     pauseQueueForRecovery()
                     return
                 }
-                observedRun.observe(.settled(runID: active, outcome: outcome))
+                // The observed-only durable archive requires exact terminal evidence.
+                // Leave the compatibility proof path unchanged if no archive owner exists.
+                if api.carriesRunSubmissionIdentity, draftStore != nil, activeTurnRecovery == nil {
+                    observedRun.observe(.settled(runID: active, outcome: outcome))
+                }
                 if finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
                     return
                 }

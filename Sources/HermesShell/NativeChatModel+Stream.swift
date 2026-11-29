@@ -629,6 +629,12 @@ extension NativeChatModel {
                              restoreAutomaticQueue: Bool = false) throws -> Bool {
         guard !runtimeRetired, !suspended,
               activeTurnRecovery?.runID == runID || activeTurnRecovery == nil else { return false }
+        // Production uses the protected archive exclusively. A failed archive
+        // write cannot be bypassed by settling against a history snapshot.
+        if api.carriesRunSubmissionIdentity, draftStore != nil {
+            return finalizeArchivedRun(runID: runID, outcome: outcome, history: snap,
+                restoreAutomaticQueue: restoreAutomaticQueue)
+        }
         let streamedReply = buffer.messages.contains { $0.role == "assistant" && $0.id.hasPrefix("streaming:") }
         let receipt = activeTurnRecovery
         let pages = proofPages ?? [snap]
@@ -647,13 +653,6 @@ extension NativeChatModel {
               RunFinalizer.canSettle(pages, sessionID: sessionID, runID: runID,
                 receipt: receipt, outcome: outcome, requireReply: streamedReply,
                 allowAdditionalUsers: allowAdditionalUsers)
-        // A status output is valuable content, not a reason to replace the
-        // visible reply with an unmatched history window. Archive it instead.
-        if api.carriesRunSubmissionIdentity, draftStore != nil,
-           receipt?.terminalStatus == outcome {
-            return finalizeArchivedRun(runID: runID, outcome: outcome, history: snap,
-                restoreAutomaticQueue: restoreAutomaticQueue)
-        }
         guard historyProven ||
               (!api.carriesRunSubmissionIdentity &&
                RunFinalizer.canSettle(pages, sessionID: sessionID, runID: runID,
@@ -1815,6 +1814,11 @@ extension NativeChatModel {
                                     }
                                     // A：SSE 终态是 Run 的权威结局。
                                     self.observedRun.observe(.settled(runID: active, outcome: outcome))
+                                    if self.api.carriesRunSubmissionIdentity, self.draftStore != nil,
+                                       self.activeTurnRecovery == nil, self.pendingSend == nil,
+                                       !self.archiveObservedTerminalRun(runID: active, outcome: outcome, output: terminalOutput) {
+                                        self.outboxStorageHealth = .degraded(reason: "observed run archive not saved")
+                                    }
                                 }
                                 self.clearApproval()
                             }
