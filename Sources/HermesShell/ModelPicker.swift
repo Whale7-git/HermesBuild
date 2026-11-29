@@ -60,7 +60,7 @@ struct ModelPickerView: View {
                 if catalog.options.isEmpty {
                     HermesEmptyState(symbol: "cpu",
                                      title: "没有可用模型",
-                                     message: "模型目录为空，或读取失败。请检查后端 provider 配置，然后重新读取。",
+                                     message: "模型目录为空，或读取失败。请检查服务配置，然后重新读取。",
                                      primaryTitle: "重新读取",
                                      primaryAction: { Task { await onReload() } })
                         .padding(.horizontal, 28)

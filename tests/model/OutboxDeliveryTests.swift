@@ -303,8 +303,9 @@ extension ModelTests {
         precondition(first.model.queuedTurns.isEmpty && first.model.pendingSend == nil &&
             first.model.activeTurnRecovery?.attachmentPaths == Set(fixture.expectedPayloads.map(\.path)),
             "an obsolete stage cannot roll back the durably submitted queue or accepted receipt")
-        precondition(first.model.outboxStorageHealth != .ok && first.model.queuePersistenceFailed,
-            "a failed stale-stage deletion remains visible until the storage has actually recovered")
+        precondition(first.model.outboxStorageHealth != .ok && first.model.stageCleanupFailed &&
+            !first.model.queuePersistenceFailed,
+            "stage cleanup degrades attachment storage without retracting durable queue admission")
         first.model.disconnect()
 
         let recovered = OutboxAttachmentModel(sessionID: fixture.sessionID,
@@ -314,7 +315,7 @@ extension ModelTests {
             "cold restart retains the complete accepted attachment payload independently of the stale stage")
         precondition(MessageOutbox.restore(from: fixture.store).entries == nil &&
             fixture.store.loadActiveRun().value != nil)
-        precondition(recovered.model.stageCleanupFailed && recovered.model.queuePersistenceFailed,
+        precondition(recovered.model.stageCleanupFailed && !recovered.model.queuePersistenceFailed,
             "cold restart must retain the cleanup failure while the stage is unreadable")
         let blockedRetry = await recovered.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
         precondition(!blockedRetry && fixture.service.posts.count == 1,
@@ -325,7 +326,7 @@ extension ModelTests {
             value: stageBytes).succeeded)
         let restarted = OutboxAttachmentModel(sessionID: fixture.sessionID,
             store: fixture.store, service: fixture.service)
-        precondition(restarted.model.stageCleanupFailed && restarted.model.queuePersistenceFailed,
+        precondition(restarted.model.stageCleanupFailed && !restarted.model.queuePersistenceFailed,
             "a readable stale stage must still wait for verified cleanup after cold restart")
         precondition(restarted.model.retryQueuePersistence().succeeded &&
             !restarted.model.stageCleanupFailed,

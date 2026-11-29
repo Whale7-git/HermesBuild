@@ -89,9 +89,9 @@ expect(!task(submitting: 1).needsActionBar, "submitting uses the same single pro
 expect(task(queued: 2).kind == .queued && task(queued: 2).title == "待发送 2 条", "queue count visible")
 expect(task(queued: 2).needsActionBar, "queued messages keep an actionable task bar")
 let remoteOnly = task(accepted: 2)
-expect(remoteOnly.needsActionBar && remoteOnly.title == "已受理 2 条",
+expect(remoteOnly.needsActionBar && remoteOnly.title == "已提交 2 条，等待回复",
        "server-accepted queue stays discoverable without describing accepted messages as unsent")
-expect(task(queued: 1, accepted: 2).detail == "另有 2 条已受理",
+expect(task(queued: 1, accepted: 2).detail == "另有 2 条已提交，等待回复",
        "mixed queue distinguishes local and server intake")
 expect(task(verify: true).title == "回复状态未确认",
        "unknown execution does not imply a message failed to reach the server")

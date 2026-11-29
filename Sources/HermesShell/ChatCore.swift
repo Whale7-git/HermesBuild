@@ -291,6 +291,28 @@ enum ChatCoreError: Error, LocalizedError {
     }
 }
 
+/// Errors keep their protocol detail for diagnostics, while the presentation
+/// boundary gives every user the same actionable recovery path.
+enum HermesErrorPresentation {
+    static let unreadableServerData = "服务返回的数据无法读取，请刷新后重试。"
+
+    static func userMessage(for error: Error) -> String {
+        if let decode = error as? GatewayDecodeError {
+            if case .server(let detail) = decode { return detail }
+            return unreadableServerData
+        }
+        if let core = error as? ChatCoreError {
+            switch core {
+            case .malformed:
+                return unreadableServerData
+            case .server(let detail):
+                return detail
+            }
+        }
+        return error.localizedDescription
+    }
+}
+
 private func contentText(_ value: Any?) -> String {
     if let text = value as? String { return text }
     guard let parts = value as? [[String: Any]] else { return "" }

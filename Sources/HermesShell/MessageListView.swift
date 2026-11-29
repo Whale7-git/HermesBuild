@@ -27,10 +27,9 @@ struct ChatRowCell: View {
     /// 消息内查找：渲染后文本的检索词，以及本行内第 N 个命中为当前项。
     var findQuery: String = ""
     var activeFindOrdinal: Int? = nil
-    /// 投递未确认时的动作行接线；默认空实现，现有调用点不需要改动。
+    /// 投递未确认时的动作行接线；同步入口由页面顶部提示条唯一承担。
     var canResendPending: Bool = false
     var pendingBusy: Bool = false
-    var onReconcilePending: (String) -> Void = { _ in }
     var onResendPending: (String) -> Void = { _ in }
     var onDiscardPending: (String) -> Void = { _ in }
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -107,21 +106,12 @@ struct ChatRowCell: View {
         .id(item.id)
     }
 
-    /// 旧发送记录在用户气泡下提供明确的同步、重试和隐藏动作。
+    /// 旧发送记录在用户气泡下只提供结果说明后的重试和隐藏动作。
     private func deliveryActions(for message: ChatMessage) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
-            Button("同步状态") { onReconcilePending(message.id) }
-                .font(.caption.weight(.medium))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.action)
-                .accessibilityLabel("同步这条消息的发送状态")
-                .disabled(pendingBusy)
-
             Button("重试发送") { onResendPending(message.id) }
                 .font(.caption.weight(.medium))
                 .frame(minHeight: 44)
@@ -133,7 +123,7 @@ struct ChatRowCell: View {
                 .accessibilityLabel("重试发送这条消息")
                 .accessibilityHint(canResendPending
                     ? "已确认这条消息未送达"
-                    : "先同步发送状态，确认未送达后可重试")
+                    : "可在页面顶部同步发送状态，确认未送达后重试")
 
             // The legacy action hides the local bubble and keeps unresolved evidence.
             Button("隐藏") { onDiscardPending(message.id) }
@@ -190,14 +180,14 @@ private struct ChatDeliveryStatusLine: View {
         case .queued: return "已保存 · 等待发送"
         case .outboxUncertain: return "发送结果未确认 · 在待发送列表中处理"
         case .submitting: return "提交中…"
-        case .accepted: return "已受理"
+        case .accepted: return "已提交，等待回复"
         case .unconfirmed: return canResend ? "未送达 · 可重试" : "尚未确认送达"
         }
     }
 
     private var spokenLabel: String {
         guard delivery == .unconfirmed && !canResend else { return title }
-        return "尚未确认送达。可同步发送状态。"
+        return "尚未确认送达。同步状态操作在页面顶部提示条。"
     }
 }
 

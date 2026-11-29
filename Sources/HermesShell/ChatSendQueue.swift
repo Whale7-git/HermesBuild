@@ -200,7 +200,7 @@ enum ChatQueuedDelivery: String, Equatable {
         case .waiting: nil
         case .submitting: "正在提交"
         case .uncertain: "发送结果未确认"
-        case .accepted: "服务端已受理"
+        case .accepted: "已提交，等待回复"
         }
     }
 }
@@ -242,7 +242,7 @@ struct ChatQueueStatus: Equatable {
         if waiting > 0 { parts.append("\(waiting) 条待发送") }
         if submitting > 0 { parts.append("\(submitting) 条正在提交") }
         if uncertain > 0 { parts.append("\(uncertain) 条发送结果未确认") }
-        if accepted > 0 { parts.append("\(accepted) 条已受理") }
+        if accepted > 0 { parts.append("\(accepted) 条已提交，等待回复") }
         return parts.joined(separator: " · ")
     }
 
@@ -254,7 +254,7 @@ struct ChatQueueStatus: Equatable {
         if submitting > 0 {
             return "\(total) 条 · \(submitting) 条正在提交"
         }
-        if accepted > 0 { return "\(total) 条 · \(accepted) 条已受理" }
+        if accepted > 0 { return "\(total) 条 · \(accepted) 条已提交，等待回复" }
         return "\(total) 条待发送"
     }
 }

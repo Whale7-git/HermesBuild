@@ -63,7 +63,6 @@ extension NativeChatView {
                         activeFindOrdinal: findOrdinal(for: item.id),
                         canResendPending: model.canResendPending,
                         pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting,
-                        onReconcilePending: { _ in reconcilePending() },
                         onResendPending: { _ in
                             Task { _ = await model.resendPending() }
                         },
@@ -368,17 +367,6 @@ extension NativeChatView {
         scrollCommand.findOrdinal = nil
         scrollCommand.sequence &+= 1
         scrollCommand.animated = animated && !reduceMotion
-    }
-    /// 发送结果未确认时：先只读核对后台历史，确认没有这条之后才允许重发，
-    /// 避免服务端已受理时重复执行工具调用。
-    private func reconcilePending() {
-        Task {
-            switch await model.reconcilePending() {
-            case .delivered: showToast("已在历史中找到这条消息")
-            case .absent: showToast("当前历史未发现这条消息，可选择重发")
-            case .failed: showToast("暂不能确认发送结果，请稍后再同步")
-            }
-        }
     }
     func cancelAutomaticTurnFocus() {
         pendingUserTurnFocus = false

@@ -105,8 +105,18 @@ struct MessageOutbox: Equatable {
         let nextStages = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
         let released = previousStages.subtracting(nextStages)
         entries = next
-        guard let store else { return released.isEmpty ? .ok : .failed(.diskWrite) }
-        return reconcileAttachmentStages(sessionID: store.sessionID, to: store, releasedTurnIDs: released)
+        guard let store else {
+            if !released.isEmpty {
+                staleStageTurnIDs.formUnion(released)
+                storageHealth = .degraded(reason: LocalStoreWriteFailure.diskWrite.rawValue)
+            }
+            return .ok
+        }
+        // Queue identity is already durable and published. A stage-file
+        // cleanup failure is a separate degraded fact tracked by
+        // MessageOutbox, so it must not tell the caller that admission failed.
+        _ = reconcileAttachmentStages(sessionID: store.sessionID, to: store, releasedTurnIDs: released)
+        return .ok
     }
 
     /// Queue entries and delivery receipts share one transactional owner.

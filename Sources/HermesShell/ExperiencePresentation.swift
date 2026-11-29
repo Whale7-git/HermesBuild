@@ -52,8 +52,8 @@ struct ChatTaskSummary: Equatable {
             kind = .attention; title = "操作未完成"; detail = "查看详情与恢复操作"
         } else if accepted > 0 {
             kind = .queued
-            title = waiting > 0 ? "待发送 \(waiting) 条" : "已受理 \(accepted) 条"
-            detail = waiting > 0 ? "另有 \(accepted) 条已受理" : "查看消息队列"
+            title = waiting > 0 ? "待发送 \(waiting) 条" : "已提交 \(accepted) 条，等待回复"
+            detail = waiting > 0 ? "另有 \(accepted) 条已提交，等待回复" : "查看消息队列"
         } else if waiting > 0 {
             // A queued message is user-owned work that can still be inspected
             // or edited. Do not hide that action merely because another request

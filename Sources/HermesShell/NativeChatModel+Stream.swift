@@ -248,7 +248,7 @@ extension NativeChatModel {
                     "history", "load fail kind=\(failure) category=\(Self.runtimeErrorCategory(error))")
                 if failure == .transient {
                     // 错误本身仍然要暴露：网络不可用正是用户该看到的信息。
-                    self.error = error.localizedDescription
+                    self.error = HermesErrorPresentation.userMessage(for: error)
                     // 读不到历史本身不是 Run 事实。但「这一轮到底结束了没有」
                     // 取决于本地有没有已结算的证据：
                     //   已结算 → 确定结束，失败只是历史没读到（D，不影响发送）
@@ -269,7 +269,7 @@ extension NativeChatModel {
                     scheduleAutomaticReconciliation()
                 } else {
                     historyLoadFailurePending = false
-                    self.error = error.localizedDescription
+                    self.error = HermesErrorPresentation.userMessage(for: error)
                     // 同 transient 分支：没有已结算证据时这是 A，不是 D。
                     preserveExecutionOnHistoryFailure(independentRunEvidence)
                     // 缓存失败保留 `.cached`（历史还在屏幕上），只是不再声称在核对。
@@ -367,7 +367,7 @@ extension NativeChatModel {
             guard generation == revision, !Task.isCancelled, !suspended else { return }
             if error is CancellationError { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             self.recordRuntimeLog(.error, "paging", "page fail category=\(Self.runtimeErrorCategory(error))")
         }
     }
@@ -1626,7 +1626,7 @@ extension NativeChatModel {
                         return
                     }
                     self.recordRuntimeLog(.warning, "stream", "interrupted category=\(Self.runtimeErrorCategory(error))")
-                    self.error = error.localizedDescription
+                    self.error = HermesErrorPresentation.userMessage(for: error)
                 }
                 guard generation == revision, !Task.isCancelled else { return }
                 if buffer.terminal {
@@ -1781,7 +1781,7 @@ extension NativeChatModel {
                     } catch {
                         guard generation == revision, !Task.isCancelled else { return }
                         if handleAuthenticationFailure(error) { return }
-                        self.error = error.localizedDescription
+                        self.error = HermesErrorPresentation.userMessage(for: error)
                     }
                 }
                 if !recovered {
@@ -1891,7 +1891,7 @@ extension NativeChatModel {
         } catch {
             guard accepts(runContext(for: active, generation: generation)), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             lockDownRunStatus(unconfirmed, because: .run(.unknown(runID: active)))
         }
     }

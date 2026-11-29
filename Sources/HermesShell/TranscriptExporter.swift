@@ -121,7 +121,7 @@ enum TranscriptExporter {
         case .queued: lines.append("> 投递状态：已在本机保存，尚未发送。")
         case .outboxUncertain: lines.append("> 投递状态：发送结果未确认，不会自动重发。")
         case .submitting: lines.append("> 投递状态：提交中，送达尚未确认。")
-        case .accepted: lines.append("> 投递状态：服务端已受理，尚未在历史消息中确认。")
+        case .accepted: lines.append("> 投递状态：已提交，等待回复，尚未在历史消息中确认。")
         case .unconfirmed: lines.append("> 投递状态：尚未确认，可能尚未送达。")
         }
         if generating { lines.append("> 回答状态：生成中，以下内容尚未完成。") }

@@ -37,6 +37,19 @@ func test(_ name: String, _ body: () throws -> Void) {
     print("\(before == failures ? "PASS" : "FAIL"): \(name)")
 }
 
+test("error_presentation") {
+    expect(GatewayDecodeError.missingArray("会话消息 data").localizedDescription.contains("数组字段"),
+           "raw decode diagnostics retain their internal detail")
+    expect(HermesErrorPresentation.userMessage(
+        for: GatewayDecodeError.missingArray("会话消息 data")) == HermesErrorPresentation.unreadableServerData,
+           "wire-format detail never reaches the presentation boundary")
+    expect(HermesErrorPresentation.userMessage(
+        for: ChatCoreError.malformed("session_id mismatch")) == HermesErrorPresentation.unreadableServerData,
+           "protocol failures use one actionable user message")
+    expect(HermesErrorPresentation.userMessage(for: GatewayDecodeError.server("请稍后重试")) == "请稍后重试",
+           "server-provided user messages remain available")
+}
+
 test("sse_basic") {
     var parser = SSEParser()
     expect(parser.feed(line: "event: token") == nil, "event waits for delimiter")

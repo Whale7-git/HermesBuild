@@ -894,7 +894,7 @@ struct ChatToolDetail: View {
                     .frame(minHeight: 44, alignment: .leading)
                 }
                 if let omitted = tool.uncachedResultBytes {
-                    Text("本地没有完整缓存这项工具结果（原始约 \(omitted) 字节）。请联网刷新历史；服务端能否重取尚未核实。")
+                    Text("本地没有完整缓存这项工具结果（原始约 \(omitted) 字节）。请联网刷新历史，重新加载这一项。")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }

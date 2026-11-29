@@ -109,7 +109,7 @@ struct ChatQueueManager: View {
                         .listRowBackground(Color.clear)
                     }
                     if hasSubmittingTurn {
-                        Label("队列中有正在提交或已受理的消息，暂不能清空。",
+                        Label("队列中有正在提交或已提交的消息，暂不能清空。",
                               systemImage: "lock.shield")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -197,7 +197,7 @@ struct ChatQueueManager: View {
                     .padding(.leading, 42)
             }
             if turn.delivery != .waiting {
-                Label(turn.delivery == .accepted ? "服务端已受理，等待执行" : turn.steerRunID != nil
+                Label(turn.delivery == .accepted ? "已提交，等待回复" : turn.steerRunID != nil
                       ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
                       : (turn.delivery == .submitting ? "正在提交，等待服务端受理"
                          : "发送结果未确认；重试前请先同步会话"),
@@ -325,7 +325,7 @@ struct ChatQueueManager: View {
         case .waiting: return "待发送消息"
         case .submitting: return "正在提交的消息"
         case .uncertain: return "发送结果未确认的消息"
-        case .accepted: return "服务端已受理的消息"
+        case .accepted: return "已提交、等待回复的消息"
         }
     }
 

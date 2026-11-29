@@ -149,4 +149,6 @@ func runQueuePresentationTests() {
                  "submitting queue state is visible")
     precondition(ChatQueuedDelivery.uncertain.statusLabel == "发送结果未确认",
                  "uncertain queue state asks for attention")
+    precondition(ChatQueuedDelivery.accepted.statusLabel == "已提交，等待回复",
+                 "accepted queue state does not imply the answer is complete")
 }

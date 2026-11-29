@@ -36,7 +36,13 @@ extension NativeChatModel {
             notice: "消息已保存，等待发送。", freezeRequest: true,
             admissionID: id, steerRunID: steer, stagedAttachments: staged)
         guard accepted else {
-            if localBatch != nil { _ = draftStore?.saveOutboxAttachment(turnID: id, value: nil) }
+            if localBatch != nil, let store = draftStore {
+                let rollback = store.saveOutboxAttachment(turnID: id, value: nil)
+                if !rollback.succeeded {
+                    _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
+                    self.error = "消息未保存；本地附件暂存也未能清理，请检查本地存储。"
+                }
+            }
             return false
         }
         if let localBatch, let store = draftStore {
@@ -1045,7 +1051,8 @@ extension NativeChatModel {
         }
         recordSuccessfulLocalWrite(record: .queuedTurns)
         if localRecordIssues[.activeRun] == nil && localRecordIssues[.pendingSend] == nil &&
-            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable {
+            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable &&
+            !stageCleanupFailed && !messageOutbox.attachmentOwnershipUnverified {
             outboxStorageHealth = .ok
         }
         // Retry the actual current pause intent, never enable dispatch as a
@@ -1300,7 +1307,7 @@ extension NativeChatModel {
             // 用 `isRetryableSubmitFailure` 划界，是因为它判的正是「这个错误无法
             // 证明服务端明确拒绝」：4xx 是明确拒绝（本文件下方刻意不为之分流），
             // 把它记成「结果未知」就是伪造事实。
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "send", "post fail category=\(Self.runtimeErrorCategory(error))")
             // A key alone is not proof of durable server-side idempotency.
             // Keep the original durable transaction for read-only recovery.

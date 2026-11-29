@@ -60,7 +60,7 @@ enum GatewayModelCatalog {
 
         guard !groups.isEmpty else {
             throw GatewayDecodeError.malformed(
-                "模型目录里没有任何可用模型（所有 provider 的 models 都为空，先检查 provider 的 API key 或模型列表是否已拉取）")
+                "模型目录里没有任何可用模型")
         }
 
         var out: [String: Any] = ["groups": groups]

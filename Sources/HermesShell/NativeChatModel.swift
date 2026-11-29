@@ -543,6 +543,14 @@ final class NativeChatModel: ObservableObject {
     static func runtimeErrorCategory(_ error: Error) -> String {
         if let urlError = error as? URLError { return "url:\(urlError.code.rawValue)" }
         if error is CancellationError { return "cancelled" }
+        if let decode = error as? GatewayDecodeError {
+            if case .server = decode { return "gateway-decode:server" }
+            return "gateway-decode:\(String(reflecting: decode))"
+        }
+        if let core = error as? ChatCoreError {
+            if case .server = core { return "chat-core:server" }
+            return "chat-core:\(String(reflecting: core))"
+        }
         return String(describing: type(of: error))
     }
 
@@ -1091,7 +1099,11 @@ final class NativeChatModel: ObservableObject {
                               attachments: [ChatAttachmentPayload],
                               knownIDs: Set<String>) -> Bool {
         guard !runtimeRetired else { return false }
-        let receipt = messageOutbox.acceptedReceipt(runID: runID, historyEnd: activeTurnHistoryBoundary,
+        // PendingSend owns the immutable pre-POST boundary until the accepted
+        // receipt replaces it. Reading only the receipt here made the newly
+        // created recovery record permanently unable to prove completion.
+        let boundary = messageOutbox.pendingSend?.historyEnd ?? activeTurnHistoryBoundary
+        let receipt = messageOutbox.acceptedReceipt(runID: runID, historyEnd: boundary,
             knownIDs: knownIDs, text: text, attachments: attachments, command: pendingSlashCommand)
         let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {

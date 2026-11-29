@@ -623,6 +623,12 @@ extension ModelTests {
             precondition(submitted && service.startCalls == 1)
             precondition(activeStore.loadActiveRun().value != nil,
                          "accepted run must persist separately from PendingSend")
+            guard let acceptedBytes = activeStore.loadActiveRun().value else {
+                preconditionFailure("accepted run receipt is missing")
+            }
+            let acceptedReceipt = try JSONDecoder().decode(ActiveTurnRecovery.self, from: acceptedBytes)
+            precondition(acceptedReceipt.historyEnd != nil,
+                         "accepted receipt must retain the pre-POST history boundary")
             precondition(activeStore.loadPending().value == nil,
                          "a stored accepted run allows clearing pre-POST pending data")
             model.disconnect()

@@ -400,7 +400,7 @@ struct ChatComposer: View {
                         .layoutPriority(-1)
                         .buttonStyle(.plain)
                         .accessibilityLabel("切换模型，当前\(modelLabel)")
-                        .accessibilityHint("打开模型选择；长名称在按钮中可能显示省略号")
+                        .accessibilityHint("打开模型选择")
                         if ChatComposerActionPolicy.showsSend(
                             running: running, sendEnabled: sendEnabled,
                             hasReadyAttachments: hasReadyAttachments || preparingSubmission) {

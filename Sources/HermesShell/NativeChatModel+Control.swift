@@ -274,7 +274,7 @@ extension NativeChatModel {
             guard generation == revision, !suspended,
                   pendingApprovals.contains(pending), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "approval",
                                              "choice=\(choice) failed category=\(Self.runtimeErrorCategory(error))")
         }
@@ -349,7 +349,7 @@ extension NativeChatModel {
             guard generation == revision, !suspended,
                   pendingClarifies.contains(pending), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "clarify",
                                              "answer failed category=\(Self.runtimeErrorCategory(error))")
         }
@@ -388,7 +388,7 @@ extension NativeChatModel {
         } catch {
             guard generation == revision, streamID == active else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             // STOP 只是请求，不是终态证据（见下方注释）；这次调用要确认的是
             // 「这条 Run 停了没有」，所以是 A。
             observedRun.observe(.unknown(runID: active))
@@ -542,7 +542,7 @@ extension NativeChatModel {
         } catch {
             guard accepts(context), stopping else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             stopStatusProbeFailures = min(stopStatusProbeFailures + 1, 64)
             // 触发原因是读失败（GET 抛错），但断言的是「Run 是否已停」仍未知：
             // 按保守口径归 A，绝不因为一次 GET 失败就在 STOP 未确认时放开输入栏。
@@ -639,7 +639,7 @@ extension NativeChatModel {
         clearApproval()
         clearClarify()
         pendingAbsent = false
-        self.error = error.localizedDescription
+        self.error = HermesErrorPresentation.userMessage(for: error)
         notice = "登录状态已失效，请重新登录后读取历史。"
         // 登录失效已经把这段话的流、receipt、pending 与正文全部作废（见上），
         // 旧身份不再对应任何 Turn。对状态机而言这就是一次 reset。

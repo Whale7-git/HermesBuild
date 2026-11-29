@@ -170,7 +170,7 @@ private struct AttachmentPickerFile: Transferable {
             } else if batch.items.contains(where: { if case .ready = $0.state { return true }; return false }) {
                 // No confirmed DELETE contract exists on the deployed gateway.
                 // Never silently imply that an unsubmitted remote file was deleted.
-                errorMessage = "部分附件已上传但未确认发送；当前网关无法验证远端删除，丢弃草稿可能保留服务器副本。"
+                errorMessage = "部分附件已上传但未确认发送；丢弃草稿后，服务器上的副本可能仍保留。"
             }
             // No implicit network request on foreground/cold restore. Upload
             // resumes only from the user's next explicit send action.
@@ -349,9 +349,9 @@ private struct AttachmentPickerFile: Transferable {
         if let draft = batch.items.first(where: { $0.id == id }) {
             switch draft.state {
             case .ready:
-                errorMessage = "已移除本地附件，但服务器删除接口尚未验证，远端文件可能保留。"
+                errorMessage = "已从本机移除。服务器上的副本可能仍保留。"
             case .uploading:
-                errorMessage = "正在取消上传；服务器若已接收文件，当前无法验证远端删除。"
+                errorMessage = "正在取消上传。如果文件已被接收，服务器上可能仍有副本。"
             case .queued, .failed: break
             }
         }
