@@ -2349,6 +2349,11 @@ import Foundation
                      "an incomplete control read must not invent an unresolved delivery")
         model.setQueueAutomaticDispatchPaused(true)
         model.pauseQueueForRecovery()
+        model.draft = "A second durable queue proof while controls stay incomplete"
+        let secondAdmission = await model.acceptMessage()
+        precondition(secondAdmission && model.pendingControlsAreIncomplete &&
+                     model.messageOutbox.recoveryPaused,
+                     "a successful queue write cannot retire recovery pause owned by incomplete current-Run controls")
         try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
             frames: [], hasIncompleteControl: false)))
         precondition(!model.pendingControlsAreIncomplete && model.queueRecoveryPaused && model.queueUserPaused,

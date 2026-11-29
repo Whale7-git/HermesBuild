@@ -853,6 +853,7 @@ extension NativeChatModel {
             error = "消息已保存；本地附件暂存尚未清理，请重新验证队列写入。"
         }
         queueSaveFailed = false
+        clearRecoveryPauseAfterQueueProof()
         return true
     }
 
@@ -915,8 +916,8 @@ extension NativeChatModel {
     /// when every other recovery record is healthy. Explicit migration or a
     /// positive proven-absent result retires that cause only after every
     /// independent recovery fact is clear.
-    private func clearRecoveryPauseAfterQueueProof() {
-        guard queueRecoveryPaused,
+    func clearRecoveryPauseAfterQueueProof() {
+        guard messageOutbox.recoveryPaused,
               !recoveryOnly,
               !recoveryRecordsUnreadable,
               historyFresh,
@@ -1078,7 +1079,10 @@ extension NativeChatModel {
             next[0].submissionKey = RunSubmissionIdentity.make()
         }
         next[0].automaticAfterStreamID = nil
-        guard next != queuedTurns else { return true }
+        guard next != queuedTurns else {
+            clearRecoveryPauseAfterQueueProof()
+            return true
+        }
         guard commitQueueMutation(next) else { return false }
         clearRecoveryPauseAfterQueueProof()
         return true
@@ -1116,6 +1120,7 @@ extension NativeChatModel {
             }
             recordSuccessfulLocalWrite(record: .queuePause)
         }
+        clearRecoveryPauseAfterQueueProof()
         return .ok
     }
 
