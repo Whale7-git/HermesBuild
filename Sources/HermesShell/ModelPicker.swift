@@ -14,7 +14,7 @@ struct ModelPickerView: View {
     /// A failed or unverified server read-back must remain visible in the
     /// model picker. The sheet must not dismiss before confirmation.
     var errorMessage: String? = nil
-    /// Omitted on WebUI and other backends that have no request-scoped wire.
+    /// Omitted when the current service has no request-scoped wire.
     var reasoningEffort: Binding<String>? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""

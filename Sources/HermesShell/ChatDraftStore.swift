@@ -6,7 +6,16 @@ struct ChatDraftStore {
     private let defaults: UserDefaults
     private let fileStore: LocalDataFileStore?
     private let key: String
-    /// v1 key to clear on save when migrating away from the account-less layout.
+    /// Stable identity always determines the original local namespace. Network
+    /// backend addresses never select a draft migration source.
+    static func legacyBaseURL(instanceID: String) -> String? {
+        guard let data = Data(base64Encoded: instanceID),
+              let tuple = try? JSONDecoder().decode([String].self, from: data),
+              tuple.count == 2, UUID(uuidString: tuple[0]) != nil else { return nil }
+        return tuple[1]
+    }
+
+    /// Legacy call-site metadata. The stable instance identity owns key lookup.
     private let legacyKey: String?
 
     /// Legacy two-parameter initializer (v1). Kept for the drafts/model test
@@ -25,7 +34,7 @@ struct ChatDraftStore {
         self.defaults = defaults
         self.fileStore = nil
         self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
-        if let legacy = legacyBaseURL {
+        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
             self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
         } else {
             self.legacyKey = nil
@@ -41,7 +50,7 @@ struct ChatDraftStore {
         self.defaults = defaults
         self.fileStore = fileStore
         self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
-        if let legacy = legacyBaseURL {
+        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
             self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
         } else {
             self.legacyKey = nil
@@ -304,12 +313,7 @@ struct ChatDraftStore {
                           fileRootDirectory: URL = LocalDataFileStore.defaultRoot) -> LocalStoreWriteResult {
         // A v1 key stores the original base URL instead of a scoped identity.
         // Decode the exact stable instance identity, never sweep other hosts.
-        let legacyBaseURL: String? = {
-            guard let data = Data(base64Encoded: instanceID),
-                  let tuple = try? JSONDecoder().decode([String].self, from: data),
-                  tuple.count == 2, UUID(uuidString: tuple[0]) != nil else { return nil }
-            return tuple[1]
-        }()
+        let legacyBaseURL = legacyBaseURL(instanceID: instanceID)
         for name in defaults.dictionaryRepresentation().keys {
             let isLegacy = name.hasPrefix(legacyPrefix)
             guard name.hasPrefix(prefix) || isLegacy else { continue }
@@ -344,6 +348,10 @@ struct ChatDraftStore {
         defaults.removeObject(forKey: key + ".runArchives")
         defaults.removeObject(forKey: key + ".attachments")
         defaults.removeObject(forKey: key + ".queueUserPaused")
+        if let legacyBaseURL = legacyBaseURL(instanceID: instanceID) {
+            let legacyKey = legacyPrefix + encodedTuple([legacyBaseURL, sessionID])
+            defaults.removeObject(forKey: legacyKey)
+        }
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                            sessionID: sessionID, rootDirectory: fileRootDirectory)
         return fileStore.remove()

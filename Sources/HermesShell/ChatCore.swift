@@ -30,7 +30,7 @@ struct GatewayPendingControlSnapshot: Sendable {
 /// clarify 还多一个 `execution_generation` 必须原样带回，否则服务端 400 `invalid_params`。
 ///
 /// agent 在等这个答复时是**真的阻塞**，不回答就一直等到超时——所以这张卡片必须可操作，
-/// 不能像以前那样只显示一句「请在 WebUI 处理」。
+/// 需要在当前聊天页显示可操作的答复卡片。
 ///
 /// 定义在 `ChatCore.swift` 而不是 `NativeChatModel.swift`：它由 SSE 帧解析出来，
 /// 而 `gatewaybackend` 套件只编译本文件、不编译模型；放在模型里会让那个套件
@@ -723,8 +723,8 @@ enum RunTerminalEvidence {
         case "stream_end":
             if status == "work_limit" { return .interrupted }
             if let status { return RunTerminalStatus(rawValue: status) }
-            // Legacy WebUI stream_end has no status. It can end the transport
-            // but cannot prove a successful Run or authorize queued dispatch.
+            // A historical stream_end without status can end the transport but
+            // cannot prove a successful Run or authorize queued dispatch.
             return nil
         case "apperror", "error":
             return status == "failed" ? .failed : nil
@@ -1357,8 +1357,7 @@ final class AttachmentUploadProgressRelay: NSObject, URLSessionTaskDelegate, @un
     }
 }
 
-/// 带进度的一次上传。两个 backend 共用：WebUI 与网关的上传路由不同，
-/// 但「发请求体、报字节进度、等响应」这一段完全一样。
+/// 带进度的一次 Gateway 上传：发请求体、报字节进度、等待响应。
 enum AttachmentUploadTransport {
     /// Cancellation can arrive before the manually created URLSession task exists.
     private final class UploadCancellation: @unchecked Sendable {

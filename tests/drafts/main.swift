@@ -57,6 +57,43 @@ import Foundation
         plainV2.save("不带迁移的保存")
         precondition(plainV2.load() == "不带迁移的保存", "v2 without legacyBaseURL saves normally")
         precondition(legacyV1.load() == "又写了 v1", "v2 save without legacyBaseURL must not touch v1 keys")
+        // The retired connection may supply an inert Gateway address. Stable
+        // instance metadata, rather than that address, locates the old draft.
+        let retiredID = UUID()
+        let retiredBaseURL = "https://retired-webui.example/root/"
+        let retiredMetadata = try JSONSerialization.data(withJSONObject: [
+            "id": retiredID.uuidString, "name": "Retired WebUI",
+            "baseURL": retiredBaseURL
+        ])
+        let retiredInstance = try JSONDecoder().decode(HermesInstance.self, from: retiredMetadata)
+        precondition(retiredInstance.backend == .webui && retiredInstance.baseURL == retiredBaseURL,
+                     "an original record without backend decodes as a retired WebUI instance")
+        let retiredScope = ChatHistoryIdentity.instanceID(id: retiredInstance.id,
+                                                           baseURL: retiredInstance.baseURL)
+        let retiredV1 = ChatDraftStore(instanceID: retiredBaseURL, sessionID: "retired-session",
+                                       defaults: defaults)
+        let unrelatedV1 = ChatDraftStore(instanceID: "https://other-webui.example/", sessionID: "retired-session",
+                                         defaults: defaults)
+        retiredV1.save("retired legacy draft")
+        unrelatedV1.save("unrelated legacy draft")
+        let retiredV2 = ChatDraftStore(instanceID: retiredScope, accountScope: "retired-account",
+                                       sessionID: "retired-session",
+                                       legacyBaseURL: HermesInstance.invalidPlaceholderBaseURL,
+                                       defaults: defaults)
+        precondition(retiredV2.load().isEmpty, "retired migration never reads an account-less draft into an account")
+        retiredV2.save("new account-scoped draft")
+        precondition(retiredV1.load().isEmpty, "saving one retired session clears its exact original v1 key")
+        precondition(unrelatedV1.load() == "unrelated legacy draft",
+                     "retired single-session migration preserves other instances")
+        retiredV1.save("retired legacy draft for deletion")
+        ChatDraftStore.removeSession(instanceID: retiredScope, accountScope: "retired-account",
+                                     sessionID: "retired-session", defaults: defaults)
+        precondition(retiredV1.load().isEmpty && retiredV2.load().isEmpty,
+                     "single-session deletion clears both the v1 source and current account-scoped value")
+        precondition(unrelatedV1.load() == "unrelated legacy draft",
+                     "single-session deletion preserves another instance")
+        precondition(retiredV2.loadAttachmentDraft().value == nil,
+                     "legacy draft lookup cannot alter the attachment namespace")
         // ---- v1 两参数 init 行为完全不变 ----
         let v1 = ChatDraftStore(instanceID:"https://v1/",sessionID:"s",defaults:defaults)
         precondition(v1.load().isEmpty, "v1 starts empty")
