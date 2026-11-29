@@ -286,7 +286,7 @@ import Foundation
             model.disconnect()
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
-            try await ModelTests.eventually { fifoFinished }
+            try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
             // A suspended transport may either report refusal before its POST
             // or return a receipt which the old runtime persists without
             // adopting. Both are valid; the reopened model is the durable
@@ -333,7 +333,7 @@ import Foundation
             model.retireRuntime()
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
-            try await ModelTests.eventually { fifoFinished }
+            try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
         }
 
         // A resumed foreground, an explicit queue request and a late receipt
