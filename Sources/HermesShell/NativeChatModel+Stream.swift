@@ -697,7 +697,6 @@ extension NativeChatModel {
             // Recovery cannot change the separately persisted user pause.
             queueUserPaused = previousUserPause
             queueRecoveryPaused = previousRecoveryPause
-            updateQueuePause()
         } else {
             pauseQueueForRecovery()
         }

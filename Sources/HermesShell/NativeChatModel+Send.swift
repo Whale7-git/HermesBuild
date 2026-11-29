@@ -1063,7 +1063,6 @@ extension NativeChatModel {
         if !paused && !uncertain && activeTurnRecovery == nil {
             queueRecoveryPaused = false
         }
-        updateQueuePause()
         if !queueAutomaticDispatchPaused {
             if running, let active = streamID, !queuedTurns.isEmpty {
                 // A restored queue has no stream gate. Once the user enables

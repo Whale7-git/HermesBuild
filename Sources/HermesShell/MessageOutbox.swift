@@ -45,7 +45,16 @@ struct MessageOutbox: Equatable {
     private(set) var entries: [ChatQueuedTurn] = []
     var disposition: OutboxDeliveryDisposition = .none
     var submissionInFlight = false
+    var editingTurnID: String?
+    var userPaused = false
+    var recoveryPaused = false
+    var saveFailed = false
+    var clearRefusal: String?
     var storageHealth: OutboxStorageHealth = .ok
+
+    func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
+        userPaused || recoveryPaused || pausePersistenceFailed
+    }
     var hasUnresolvedDelivery: Bool {
         disposition.unresolved || storageHealth != .ok
     }

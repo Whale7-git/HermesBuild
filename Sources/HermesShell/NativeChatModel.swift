@@ -700,39 +700,48 @@ final class NativeChatModel: ObservableObject {
     }
     /// Runtime-only editor lease. No dispatch, reorder or delete while the
     /// user is editing a queued turn. It is not an implicit user-pause toggle.
-    @Published var queueEditingTurnID: String?
-    /// Restored or explicitly paused queues never auto-dispatch until the user
-    /// resumes them. This protects an unsent turn across relaunch/cancellation.
-    @Published var queueAutomaticDispatchPaused = false
-    /// User intent and failure safety are separate; the effective UI flag is derived.
-    @Published var queueUserPaused = false
-    @Published var queueRecoveryPaused = false
-
-    func updateQueuePause() {
-        queueAutomaticDispatchPaused = queueUserPaused || queueRecoveryPaused ||
-            localRecordIssues[.queuePause] != nil
+    var queueEditingTurnID: String? {
+        get { messageOutbox.editingTurnID }
+        set { messageOutbox.editingTurnID = newValue }
+    }
+    /// Exactly one derived pause decision: user intent, recovery safety and
+    /// verified persistence failure remain independent facts.
+    var queueAutomaticDispatchPaused: Bool {
+        messageOutbox.automaticDispatchPaused(pausePersistenceFailed: localRecordIssues[.queuePause] != nil)
+    }
+    var queueUserPaused: Bool {
+        get { messageOutbox.userPaused }
+        set { messageOutbox.userPaused = newValue }
+    }
+    var queueRecoveryPaused: Bool {
+        get { messageOutbox.recoveryPaused }
+        set { messageOutbox.recoveryPaused = newValue }
     }
 
     func pauseQueueForRecovery() {
         queueRecoveryPaused = true
-        updateQueuePause()
     }
 
     func resumeQueueAfterRecovery() {
         guard !recoveryOnly else { return }
         queueRecoveryPaused = false
-        updateQueuePause()
     }
     /// First queued turn, retained for compatibility with the single-slot UI.
     var queuedText: String? { queuedTurns.first?.summary }
     /// A-11：排队内容序列化失败时置位。此时最新排队项只在内存里，
     /// 重启 App 会丢，界面需要明确告知而不是假装已经持久化。
-    @Published var queueSaveFailed = false
+    var queueSaveFailed: Bool {
+        get { messageOutbox.saveFailed }
+        set { messageOutbox.saveFailed = newValue }
+    }
     /// P0：批量清空被拒绝时的原因（例如有消息正在提交）。
     ///
     /// 不静默丢弃在途记录，就必须让用户知道「为什么没清掉」，否则按钮点了
     /// 没反应会被当成卡死。成功清空时置回 nil。
-    @Published var queueClearRefusal: String?
+    var queueClearRefusal: String? {
+        get { messageOutbox.clearRefusal }
+        set { messageOutbox.clearRefusal = newValue }
+    }
     /// Sticky for this chat page: a verified local write failed at least once.
     /// The value contains only a category and timestamp, never content or IDs.
     @Published private(set) var localRecordIssues: [LocalDataRecord: LocalDataIssue] = [:]
@@ -1629,7 +1638,6 @@ final class NativeChatModel: ObservableObject {
         }
         restoreArchivedRunReplies()
         queueUserPaused = draftStore?.loadQueueUserPaused() ?? false
-        updateQueuePause()
         let loadedQueue = MessageOutbox.restore(from: draftStore)
         if let restored = loadedQueue.entries {
             restoreQueueSnapshot(restored)
@@ -1654,7 +1662,6 @@ final class NativeChatModel: ObservableObject {
         guard let failure = result?.failure else { return }
         localRecordIssues[record] = LocalDataIssue(kind: record.kind, failure: failure, observedAt: observedAt)
         if record == .queuedTurns { queueSaveFailed = true }
-        if record == .queuePause { updateQueuePause() }
         recordRuntimeLog(.warning, "local-store",
             "persistence degraded record=\(record.rawValue) reason=\(failure.rawValue)")
     }
@@ -1685,7 +1692,6 @@ final class NativeChatModel: ObservableObject {
         if record == .activeRun && activeRecoveryUnreadable { return }
         if localRecordIssues[record] != nil { localRecordIssues.removeValue(forKey: record) }
         if record == .queuedTurns { queueSaveFailed = false }
-        if record == .queuePause { updateQueuePause() }
     }
 
     /// A failed cold read is not an empty draft. No automatic write is
