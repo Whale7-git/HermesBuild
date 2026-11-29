@@ -890,14 +890,14 @@ extension NativeChatModel {
     }
 
     /// Restored legacy and uncertain rows can create a recovery pause even
-    /// when every other recovery record is healthy. Explicit migration or a
-    /// positive proven-absent result retires that cause only after every
-    /// independent recovery fact is clear.
+    /// when every other recovery record is healthy. Explicit removal of the
+    /// matching queue and PendingSend evidence retires that cause without
+    /// requiring a fresh remote history read. Unknown Run evidence, storage
+    /// faults and user pause remain independent and continue to fail closed.
     func clearRecoveryPauseAfterQueueProof() {
         guard messageOutbox.recoveryPaused,
               !recoveryOnly,
               !recoveryRecordsUnreadable,
-              historyFresh,
               !uncertain,
               pendingSend == nil,
               activeTurnRecovery == nil,
