@@ -6,21 +6,93 @@ extension NativeChatModel {
     @discardableResult
     func acceptMessage(attachments: [ChatAttachmentPayload] = []) async -> Bool {
         guard canAcceptMessage else { return false }
-        // Explicit in-run controls retain their old safety contract until
-        // they have a separate durable control receipt.
-        if running, canSendWhileRunning, sendMode != .queue {
-            return await send(attachments: attachments)
-        }
         let original = draft
         let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty || !attachments.isEmpty else { return false }
         let origin: ChatSendOrigin = typed.isEmpty ? .systemPlaceholder : .userInput
         let text = typed.isEmpty ? Self.attachmentOnlyText : typed
+        let active: String?
+        if canSendWhileRunning, case .active(let run) = gate.run, streamID == run {
+            active = run
+        } else { active = nil }
+        let id = "queued-" + UUID().uuidString
+        let steer = sendMode == .steer && attachments.isEmpty ? active : nil
+        let interrupt = sendMode == .interrupt ? active : nil
         let accepted = enqueue(text: text, attachments: attachments,
             composerText: original, origin: origin,
-            notice: "消息已保存，等待发送。", freezeRequest: true)
-        if accepted { requestOutboxDispatch() }
-        return accepted
+            notice: "消息已保存，等待发送。", freezeRequest: true,
+            admissionID: id, steerRunID: steer)
+        guard accepted else { return false }
+        if let steer {
+            sendingWhileRunning = true
+            Task { [weak self] in await self?.dispatchAdmittedSteer(id: id, runID: steer) }
+        } else if let interrupt {
+            Task { [weak self] in
+                guard let self, self.streamID == interrupt, !self.runtimeRetired,
+                      !self.suspended, !Task.isCancelled else { return }
+                await self.stop()
+                // Do not bypass earlier messages or a user pause. A delayed
+                // STOP keeps the durable row available for explicit dispatch.
+                guard self.canSend, !self.queueUserPaused,
+                      self.queuedTurns.first?.id == id,
+                      case .settled(let run, _) = self.gate.run, run == interrupt else { return }
+                await self.flushQueuedIfNeeded(expectedTurnID: id)
+            }
+        } else { requestOutboxDispatch() }
+        return true
+    }
+
+    private func dispatchAdmittedSteer(id: String, runID: String) async {
+        defer { sendingWhileRunning = false }
+        guard !runtimeRetired,
+              let turn = queuedTurns.first(where: { $0.id == id && $0.steerRunID == runID }),
+              turn.delivery == .submitting else { return }
+        do {
+            let result: AdmittedSteerResult
+            if suspended || streamID != runID || stopping || Task.isCancelled {
+                result = .refused // no network write attempted
+            } else {
+                result = try await api.steerAdmittedNativeTurn(
+                    sessionID: sessionID, runID: runID, text: turn.text)
+            }
+            guard !runtimeRetired, let index = queuedTurns.firstIndex(where: {
+                $0.id == id && $0.steerRunID == runID && $0.delivery == .submitting
+            }) else { return }
+            var next = queuedTurns
+            if result == .accepted {
+                next.remove(at: index)
+                if commitQueueMutation(next) { notice = "补充指令已送达。" }
+            } else {
+                next[index].steerRunID = nil
+                next[index].delivery = .waiting
+                next[index].submissionKey = api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil
+                next[index].automaticAfterStreamID = streamID
+                if commitQueueMutation(next) { notice = "本轮未接收补充指令，消息已保存待发送。" }
+            }
+            if queuedTurns.contains(where: { $0.id == id && $0.steerRunID == runID }) {
+                retainUnconfirmedSteer(id: id, runID: runID)
+            }
+        } catch {
+            guard !runtimeRetired else { return }
+            retainUnconfirmedSteer(id: id, runID: runID)
+            notice = "补充指令是否送达尚未确认，已保留原记录，不会重发。"
+        }
+        sendingWhileRunning = false
+        requestOutboxDispatch()
+    }
+
+    private func retainUnconfirmedSteer(id: String, runID: String) {
+        guard let index = queuedTurns.firstIndex(where: {
+            $0.id == id && $0.steerRunID == runID
+        }) else { return }
+        var next = queuedTurns
+        next[index].delivery = .uncertain
+        next[index].automaticAfterStreamID = nil
+        if !commitQueueMutation(next) {
+            // Disk still records submitting: restore maps it to uncertain.
+            queuedTurns[index].delivery = .uncertain
+        }
+        pauseQueueForRecovery()
     }
 
     /// An automatic callback may dispatch only the exact waiting head.
@@ -112,21 +184,25 @@ extension NativeChatModel {
 
     private func enqueue(text: String, attachments: [ChatAttachmentPayload], composerText: String,
                          origin: ChatSendOrigin, notice: String,
-                         freezeRequest: Bool = false) -> Bool {
+                         freezeRequest: Bool = false,
+                         admissionID: String = "queued-" + UUID().uuidString,
+                         steerRunID: String? = nil) -> Bool {
         guard queuedTurns.count < ChatQueuedTurn.maximumCount else {
             error = "队列已满（最多 \(ChatQueuedTurn.maximumCount) 条），本次草稿和附件已保留。"
             return false
         }
-        let turn = ChatQueuedTurn(text: text, attachments: attachments,
+        let turn = ChatQueuedTurn(id: admissionID, text: text, attachments: attachments,
                                   composerText: composerText, origin: origin,
                                   automaticAfterStreamID: streamID,
+                                  delivery: steerRunID == nil ? .waiting : .submitting,
                                   historyEnd: confirmedHistoryEnd,
                                   knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                                  submissionKey: freezeRequest && api.carriesRunSubmissionIdentity
+                                  submissionKey: freezeRequest && steerRunID == nil && api.carriesRunSubmissionIdentity
                                       ? RunSubmissionIdentity.make() : nil,
                                   admittedAt: freezeRequest ? Date().timeIntervalSince1970 : nil,
                                   admittedReasoningEffort: freezeRequest && api.supportsReasoningEffort
-                                      ? requestedReasoningEffort : nil)
+                                      ? requestedReasoningEffort : nil,
+                                  steerRunID: steerRunID)
         // Publish and consume the draft only after the complete queue write
         // succeeds. Failed persistence is a rejected local acceptance, not
         // an accepted message that might disappear on restart.
@@ -234,7 +310,7 @@ extension NativeChatModel {
         case .dispatch:
             guard canSend else { return false }
         }
-        guard let queued = queuedTurns.first else { return false }
+        guard let queued = queuedTurns.first, queued.steerRunID == nil else { return false }
         // If the same queued turn was already accepted, the completion path
         // removes it and advances the queue. Nothing else to do here.
         if queued.delivery == .submitting && completedStreamID == nil {
@@ -331,6 +407,10 @@ extension NativeChatModel {
               !running, !submitting, !loading, !syncing, !reconciling,
               queuedTurns.first?.id == id,
               queuedTurns.first?.delivery == .uncertain else { return false }
+        guard queuedTurns.first?.steerRunID == nil else {
+            error = "补充指令结果未确认，不能作为普通消息重发。可保留或移除本地记录。"
+            return false
+        }
 
         restoreKeyedQueuedPendingIfNeeded()
         if let pending = pendingSend, pending.queuedTurnID == id {

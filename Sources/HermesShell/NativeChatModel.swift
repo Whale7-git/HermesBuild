@@ -832,7 +832,7 @@ final class NativeChatModel: ObservableObject {
         // 坏掉的 active-run 记录可能藏着一个仍在服务端执行的 Run（A）；
         // 恢复出来的队列项若自己就是 `.uncertain`，那是「这条可能已经发出去」，
         // 同样属于 B。只有「队列里全是普通待发项」时才是纯读取降级（D）。
-        let restoredUncertainTurn = queuedTurns.contains { $0.delivery == .uncertain }
+        let restoredUncertainTurn = queuedTurns.contains { $0.delivery == .uncertain && $0.steerRunID == nil }
         if pendingRecoveryUnreadable || pendingSend != nil || restoredUncertainTurn {
             gate.pending = .awaitingDecision
         } else if activeRecoveryUnreadable || activeTurnRecovery != nil {
@@ -865,7 +865,7 @@ final class NativeChatModel: ObservableObject {
     func restoreKeyedQueuedPendingIfNeeded() {
         guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable,
               pendingSend == nil, activeTurnRecovery == nil,
-              let turn = queuedTurns.first, turn.delivery == .uncertain,
+              let turn = queuedTurns.first, turn.delivery == .uncertain, turn.steerRunID == nil,
               let key = turn.submissionKey, turn.hasRecoveryEvidence,
               RunSubmissionIdentity.valid(key), let submittedAt = turn.submittedAt else { return }
         let pending = PendingSend(id: "local-recovered-" + turn.id, text: turn.text,

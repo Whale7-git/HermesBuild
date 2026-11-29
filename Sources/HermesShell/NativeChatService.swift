@@ -1,5 +1,10 @@
 import Foundation
 
+enum AdmittedSteerResult: Equatable, Sendable {
+    case accepted
+    case refused
+}
+
 enum ActiveRunProbe: Equatable, Sendable {
     case alive
     case terminal(RunTerminalStatus)
@@ -93,6 +98,8 @@ protocol NativeChatService:AnyObject {
     /// 运行中追加引导。nil 表示已受理；非 nil 是服务端的降级原因。
     /// 必须在协议里声明：否则调用按静态类型派发，只会命中 extension 的默认实现。
     func steerNativeTurn(sessionID:String,text:String) async throws -> String?
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult
     func streamNativeTurn(streamID:String,lastEventID:String?,onFrame:(SSEFrame) async throws -> Bool) async throws
     /// 回答服务端的审批请求。nil 表示已受理；非 nil 是降级原因（例如该后端没有
     /// 审批通道）。`choice` 用网关的取值：once / session / always / deny。
@@ -141,6 +148,8 @@ extension NativeChatService {
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe { .unknown }
     /// 未实现 steer 的服务按「不支持」处理，调用方会退回排队语义，不会静默丢弃。
     func steerNativeTurn(sessionID:String,text:String) async throws -> String? { "unsupported" }
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult { .refused }
     /// 没有审批通道的服务：明确回报「不支持」，让界面提示去对应终端处理，
     /// 而不是把一个永远不会被受理的确认按钮留在屏幕上。
     func approveNativeTurn(runID:String,choice:String,requestID:String,

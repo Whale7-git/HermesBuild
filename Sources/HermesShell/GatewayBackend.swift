@@ -865,6 +865,28 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         }
     }
 
+    /// Bind a steer receipt to the exact Run. Ownership errors can also
+    /// return 409, so only explicit non-admission permits an ordinary turn.
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult {
+        guard runStore.runID(for: sessionID) == runID else { return .refused }
+        let request = try requests.steerRun(runID: runID, text: text)
+        let (data, response) = try await transport.data(for: request)
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if response.statusCode == 409,
+           let detail = root?["error"] as? [String: Any],
+           let code = detail["code"] as? String,
+           ["run_not_accepting_steer", "steer_not_accepted"].contains(code) {
+            return .refused
+        }
+        guard (200...299).contains(response.statusCode) else {
+            throw APIError.http(response.statusCode, "补充指令提交失败")
+        }
+        guard root?["run_id"] as? String == runID,
+              root?["accepted"] as? Bool == true else { throw APIError.badResponse }
+        return .accepted
+    }
+
     /// Canonical approval answers must carry prompt identity and generation.
     func approveNativeTurn(runID: String, choice: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {

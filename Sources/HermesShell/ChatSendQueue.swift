@@ -46,6 +46,8 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     /// nil identifies a pre-migration record whose options were not captured.
     var admittedAt: Double?
     var admittedReasoningEffort: String?
+    /// Non-nil denotes a steer receipt, not an ordinary Run submission.
+    var steerRunID: String?
 
     init(id: String = "queued-" + UUID().uuidString, text: String,
          attachments: [ChatAttachmentPayload], composerText: String,
@@ -53,7 +55,8 @@ struct ChatQueuedTurn: Identifiable, Equatable {
          delivery: ChatQueuedDelivery = .waiting,
          historyEnd: Int? = nil, knownIDs: Set<String> = [],
          submittedAt: Double? = nil, submissionKey: String? = nil,
-         admittedAt: Double? = nil, admittedReasoningEffort: String? = nil) {
+         admittedAt: Double? = nil, admittedReasoningEffort: String? = nil,
+         steerRunID: String? = nil) {
         self.id = id
         self.text = text
         self.attachments = attachments
@@ -67,6 +70,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.submissionKey = submissionKey
         self.admittedAt = admittedAt
         self.admittedReasoningEffort = admittedReasoningEffort
+        self.steerRunID = steerRunID
     }
 
     var isWaiting: Bool { delivery == .waiting }
@@ -288,6 +292,7 @@ enum ChatSendQueueCodec {
          "known_ids": turn.knownIDs.sorted(),
          "submitted_at": turn.submittedAt ?? NSNull()]
         if let key = turn.submissionKey { value["submission_key"] = key }
+        if let run = turn.steerRunID { value["steer_run_id"] = run }
         if let admitted = turn.admittedAt {
             value["admitted_at"] = admitted
             value["admitted_reasoning_effort"] = turn.admittedReasoningEffort as Any? ?? NSNull()
@@ -315,8 +320,14 @@ enum ChatSendQueueCodec {
             .flatMap { $0.isEmpty ? nil : $0 }
         // Version 2 had no delivery field. A process cannot have restored an
         // actually in-flight turn there, so `.waiting` is the only safe default.
-        let delivery = (object["delivery"] as? String)
-            .flatMap(ChatQueuedDelivery.init(rawValue:)) ?? .waiting
+        let delivery: ChatQueuedDelivery
+        if let raw = object["delivery"] {
+            guard let name = raw as? String, let parsed = ChatQueuedDelivery(rawValue: name) else { return nil }
+            delivery = parsed
+        } else {
+            guard version < 3 else { return nil }
+            delivery = .waiting
+        }
         let historyEnd: Int?
         let knownIDs: Set<String>
         let submittedAt: Double?
@@ -367,6 +378,12 @@ enum ChatSendQueueCodec {
             admittedAt = nil
             admittedReasoningEffort = nil
         }
+        let steerRunID: String?
+        if let raw = object["steer_run_id"] {
+            guard let run = raw as? String, !run.isEmpty, delivery != .waiting,
+                  attachments.isEmpty, submissionKey == nil, admittedAt != nil else { return nil }
+            steerRunID = run
+        } else { steerRunID = nil }
         return ChatQueuedTurn(id: id, text: text, attachments: attachments,
                               composerText: composerText,
                               origin: object["system_placeholder"] as? Bool == true
@@ -375,7 +392,7 @@ enum ChatSendQueueCodec {
                               delivery: delivery, historyEnd: historyEnd,
                               knownIDs: knownIDs, submittedAt: submittedAt,
                               submissionKey: submissionKey, admittedAt: admittedAt,
-                              admittedReasoningEffort: admittedReasoningEffort)
+                              admittedReasoningEffort: admittedReasoningEffort, steerRunID: steerRunID)
     }
 }
 

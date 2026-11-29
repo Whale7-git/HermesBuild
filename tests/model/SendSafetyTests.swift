@@ -18,6 +18,9 @@ import Foundation
     var historyPageSize: Int?
     var holdSteer = false
     var pendingSteer: CheckedContinuation<String?, Error>?
+    var admittedSteerResult: AdmittedSteerResult = .accepted
+    var failAdmittedSteer = false
+    var admittedSteers: [(String, String, String)] = []
     var pendingApproval: CheckedContinuation<String?, Error>?
     var holdApproval = true
     var approvalOutcome: String?
@@ -78,6 +81,12 @@ import Foundation
         steerCalls += 1
         if holdSteer { return try await withCheckedThrowingContinuation { pendingSteer = $0 } }
         return nil
+    }
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult {
+        admittedSteers.append((sessionID, runID, text))
+        if failAdmittedSteer { throw URLError(.networkConnectionLost) }
+        return admittedSteerResult
     }
     func approveNativeTurn(runID: String, choice: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {
@@ -420,6 +429,52 @@ import Foundation
         model.disconnect()
         print("PRODUCTION_OUTBOX_PASS durable admission before real POST")
     }
+
+    // Exercise the production steer receipt and restart, not legacy steer.
+    for outcome in ["accepted", "refused", "unknown"] {
+        let suite = "HermesSteerReceipt-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ChatDraftStore(instanceID: "steer", accountScope: "account",
+            sessionID: "s", defaults: defaults, fileStore: LocalDataFileStore(
+                instanceID: "steer", accountScope: "account", sessionID: "s", rootDirectory: root))
+        let service = SendSafetyService()
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.draft = "first"
+        let first = await model.acceptMessage()
+        precondition(first)
+        try await ModelTests.eventually { model.running && service.startCalls == 1 && model.queuedTurns.isEmpty }
+        model.sendMode = .steer
+        service.admittedSteerResult = outcome == "refused" ? .refused : .accepted
+        service.failAdmittedSteer = outcome == "unknown"
+        model.draft = "guidance"
+        let accepted = await model.acceptMessage()
+        precondition(accepted && model.draft.isEmpty &&
+                     service.admittedSteers.isEmpty &&
+                     MessageOutbox.restore(from: store).entries?.first?.steerRunID == "run-1")
+        try await ModelTests.eventually { !model.sendingWhileRunning && service.admittedSteers.count == 1 }
+        precondition(service.admittedSteers[0].0 == "s" &&
+                     service.admittedSteers[0].1 == "run-1" && service.startCalls == 1)
+        if outcome == "accepted" { precondition(model.queuedTurns.isEmpty) }
+        else if outcome == "refused" {
+            precondition(model.queuedTurns.first?.steerRunID == nil && model.queuedTurns.first?.isWaiting == true)
+        } else {
+            precondition(model.queuedTurns.first?.steerRunID == "run-1" &&
+                         model.queuedTurns.first?.delivery == .uncertain)
+        }
+        model.disconnect()
+        let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        if outcome == "unknown", let turn = reopened.queuedTurns.first {
+            precondition(turn.steerRunID == "run-1" && turn.delivery == .uncertain)
+            let retry = await reopened.prepareQueuedTurnForRetry(id: turn.id)
+            precondition(!retry && service.admittedSteers.count == 1 && service.startCalls == 1)
+        }
+        reopened.disconnect()
+    }
+    print("PRODUCTION_STEER_PASS exact Run receipt, explicit refusal, lost response and restart")
 
     // Recovery and enqueue must never silently override a user's pause.
     do {

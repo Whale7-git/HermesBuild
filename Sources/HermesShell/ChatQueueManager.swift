@@ -190,8 +190,10 @@ struct ChatQueueManager: View {
                     .padding(.leading, 42)
             }
             if turn.delivery != .waiting {
-                Label(turn.delivery == .submitting ? "正在提交，等待服务端受理"
-                      : "发送结果未确认；重试前请先同步会话",
+                Label(turn.steerRunID != nil
+                      ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
+                      : (turn.delivery == .submitting ? "正在提交，等待服务端受理"
+                         : "发送结果未确认；重试前请先同步会话"),
                       systemImage: turn.delivery == .submitting
                           ? "clock" : "exclamationmark.triangle")
                     .font(.caption2)
@@ -227,7 +229,7 @@ struct ChatQueueManager: View {
                           systemImage: turn.delivery == .uncertain
                               ? "arrow.clockwise" : "paperplane")
                 }
-                .disabled(turn.delivery == .submitting || recoveringID != nil || editingID != nil
+                .disabled(turn.steerRunID != nil || turn.delivery == .submitting || recoveringID != nil || editingID != nil
                           || (turn.delivery != .uncertain && !canDispatch))
             }
             .font(.caption)
