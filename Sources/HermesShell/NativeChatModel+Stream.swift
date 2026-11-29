@@ -126,6 +126,7 @@ extension NativeChatModel {
                 // its own exact recovery; another run cannot replace it.
                 switch run.evidence {
                 case .active(let id):
+                    awaitingObservedSuccessorOf = nil
                     if activeTurnRecovery == nil || activeTurnRecovery?.runID == id {
                         observedRun.observe(.active(runID: id))
                     }
@@ -141,9 +142,11 @@ extension NativeChatModel {
                     // checking for a successor, not inferring its completion.
                     if observedRun == .unknown(runID: nil), activeTurnRecovery == nil,
                        pendingSend == nil, streamID == nil,
-                       let archived = archivedRunReplies.last,
+                       let predecessor = awaitingObservedSuccessorOf,
+                       let archived = archivedRunReplies.first(where: { $0.runID == predecessor }),
                        archived.receipt == nil, let outcome = archived.outcome {
-                        observedRun = .settled(runID: archived.runID, outcome: outcome)
+                        awaitingObservedSuccessorOf = nil
+                        observedRun = .settled(runID: predecessor, outcome: outcome)
                     }
                     // Otherwise absence of a local index is not proof of completion.
                     break
@@ -607,6 +610,7 @@ extension NativeChatModel {
             // The old observed Run is terminal, but another device may have
             // started a successor. Do not derive new POST authority from the
             // archived content; obtain a fresh independent Run observation.
+            awaitingObservedSuccessorOf = runID
             observedRun = .unknown(runID: nil)
             pauseQueueForRecovery()
             scheduleAutomaticReconciliation(immediate: true)
@@ -615,7 +619,7 @@ extension NativeChatModel {
             requestOutboxDispatch()
         }
         recordRuntimeLog(.info, "run-settlement", "outcome=\(outcome?.rawValue ?? "user-confirmed") run=\(observedRun.label) pending=\(submissionDisposition.label) store=\(outboxStorageHealth.label) historyFresh=\(historyFresh)")
-        return !uncertain
+        return receipt == nil || !uncertain
     }
 
     func finalizeVerifiedRun(_ snap: ChatSnapshot, runID: String,

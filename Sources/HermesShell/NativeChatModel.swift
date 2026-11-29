@@ -134,6 +134,8 @@ final class NativeChatModel: ObservableObject {
     @Published var readOnly = true
     /// Cached authoritative Gateway evidence, not an admission state machine.
     @Published var observedRun: GatewayRunObservation = .none
+    /// Exact terminal observed Run awaiting an independent successor check.
+    var awaitingObservedSuccessorOf: String?
     /// Delivery, disk health and Run evidence have independent owners.
     var submissionDisposition: OutboxDeliveryDisposition {
         get { messageOutbox.disposition }

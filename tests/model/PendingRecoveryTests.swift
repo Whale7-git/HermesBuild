@@ -1090,6 +1090,42 @@ extension ModelTests {
             precondition(service.startCalls == 0)
         }
 
+        // An observed terminal Run has no local acceptance receipt. Preserve
+        // exact content before any history GET, never synthesize a local user.
+        do {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "observed-terminal", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "observed-terminal", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            model.readOnly = false
+            model.streamID = "remote"
+            model.observedRun = .settled(runID: "remote", outcome: .completed)
+            model.buffer.messages = [
+                ChatMessage(id: "streaming:remote-answer", role: "assistant", content: "observed answer")
+            ]
+            precondition(!model.finalizeArchivedRun(runID: "wrong", outcome: .completed))
+            precondition(model.finalizeArchivedRun(runID: "remote", outcome: .completed))
+            precondition(model.activeTurnRecovery == nil && model.pendingSend == nil &&
+                model.archivedRunReplies.count == 1 && model.archivedRunReplies.first?.receipt == nil &&
+                model.archivedRunReplies.first?.messages.count == 1 &&
+                model.archivedRunReplies.first?.messages.first?.content == "observed answer")
+            precondition(model.awaitingObservedSuccessorOf == "remote" && !model.canSend &&
+                model.canAcceptMessage && service.historyCalls == 0 && service.startCalls == 0)
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            precondition(restored.archivedRunReplies.first?.runID == "remote")
+            precondition(restored.archivedRunReplies.first?.messages.first?.role == "assistant")
+            restored.disconnect()
+        }
+
         // Boundary-free archives from consecutive Runs are associated only
         // by a unique exact tool-call identity, never by repeated prompt text.
         do {
