@@ -149,7 +149,7 @@ def violations(contents: dict[str, str]) -> list[str]:
         "NativeChatView+Panels.swift": (
             "dismissPanel(then: .locateMessage(id))",
             "dismissPanel(then: .latestMessage)",
-            "ChatQueueManager(model: model, onRecovery:",
+            "ChatQueueManager(model: model, onNewConversation:",
         ),
         "NativeChatModel+Send.swift": (
             "editing: queueEditingTurnID != nil",
@@ -433,10 +433,12 @@ def violations(contents: dict[str, str]) -> list[str]:
     if ".overlay {\n                if filtered.isEmpty" in contents.get("ChatNavigation.swift", ""):
         failures.append("Navigation: full-screen empty overlay intercepts actions")
     queue = contents.get("ChatQueueManager.swift", "")
+    if "case .recovery:" in contents.get("NativeChatView+Panels.swift", ""):
+        failures.append("Queue: duplicate recovery sheet returned")
     notice = contents.get("ChatMessageViews.swift", "")
     disclosure = notice.split("private var internalNoticeBubble: some View {")[-1].split("private var userBubble: some View {")[0]
     for token in ("model.queueClearRefusal", "hasSubmittingTurn",
-                  "model.queueRecoveryPaused", "onRecovery()",
+                  "model.queueRecoveryPaused", "OutboxDeliveryDetails(model: model",
                   "interactiveDismissDisabled(editingID != nil)",
                   "QueueEditorExitPolicy.needsDiscardConfirmation(",
                   ".alert(\"未保存队列修改\""):
@@ -538,6 +540,8 @@ def main() -> int:
          "AttachmentMediaGrid("),
         ("queue editing lease", "NativeChatModel+Send.swift",
          "editing: queueEditingTurnID != nil"),
+        ("single outbox recovery details", "ChatQueueManager.swift",
+         "OutboxDeliveryDetails(model: model"),
         ("in-place queue editor", "ChatQueueManager.swift",
          "model.commitQueuedTurnEdit("),
     )
