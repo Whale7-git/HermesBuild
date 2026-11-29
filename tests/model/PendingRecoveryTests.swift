@@ -418,14 +418,22 @@ extension ModelTests {
         print("PENDING_PASS queue retirement fault and restart settlement without replay")
         // Corrupt pending data must not become sendable after a successful history GET.
         _ = durable.savePending(Data("invalid pending".utf8))
-        let corrupt = NativeChatModel(sessionID: "test", api: PendingRecoveryService(), draftStore: durable)
+        let corruptService = PendingRecoveryService()
+        let corrupt = NativeChatModel(sessionID: "test", api: corruptService, draftStore: durable)
         await corrupt.load()
         precondition(corrupt.pendingRecoveryUnreadable && !corrupt.canSend)
         precondition(!corrupt.validateLocalData().succeeded)
         precondition(!corrupt.retryQueuePersistence().succeeded)
         corrupt.abandonUnreadablePending()
         await corrupt.load()
-        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.canSend)
+        // Destroying undecodable proof cannot prove that its original POST was
+        // absent. Keep network delivery locked while allowing local admission.
+        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.pendingSend == nil &&
+                     corrupt.submissionDisposition == .awaitingDecision &&
+                     !corrupt.canSend && corrupt.canAcceptMessage &&
+                     corruptService.startCalls == 0,
+                     "abandoning corrupt proof never authorizes replay or unlocks network delivery")
+        precondition(durable.loadPending().value == nil)
         corrupt.disconnect()
         // An identical OLD user message is never proof that THIS POST arrived.
         let oldService = PendingRecoveryService()

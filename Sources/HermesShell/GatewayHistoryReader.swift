@@ -16,7 +16,7 @@ final class GatewayRequestBudget {
 
     func spend() throws {
         guard remaining > 0 else {
-            throw APIError.http(429, "本次历史读取已发出 \(limit) 次请求仍未收敛，请稍后刷新重试")
+            throw APIError.http(429, "历史内容加载超时，请稍后重试")
         }
         remaining -= 1
     }
