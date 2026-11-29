@@ -1503,8 +1503,18 @@ extension ModelTests {
             // 三十行之后（历史补齐）断言的是 `canSend`，此处若继续要求
             // `uncertain`，就是同一份终态证据给出两个相反结论。
             // 未同步的凭证必须留着（`loadActiveRun` 非空），这一条不变。
+            let state = "uncertain=\(model.uncertain) " +
+                "disposition=\(model.submissionDisposition.label) " +
+                "observedRun=\(model.observedRun.label) " +
+                "pendingSend=\(String(describing: model.pendingSend)) " +
+                "terminal=\(String(describing: model.activeTurnRecovery?.terminalStatus)) " +
+                "storage=\(model.outboxStorageHealth.label) " +
+                "stageCleanupFailed=\(model.stageCleanupFailed) " +
+                "attachmentOwnershipUnverified=\(model.messageOutbox.attachmentOwnershipUnverified) " +
+                "historyFresh=\(model.historyFresh) readOnly=\(model.readOnly) " +
+                "probeCalls=\(service.probeCalls)"
             precondition(!model.uncertain && store.loadActiveRun().value != nil,
-                         "a confirmed terminal must not stay uncertain while the reply is unsynced")
+                         "a confirmed terminal must not stay uncertain while the reply is unsynced: \(state)")
             service.rows = [
                 ["id": "sent", "role": "user", "content": "original"],
                 ["id": "reply", "role": "assistant", "content": "final"]

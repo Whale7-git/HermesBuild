@@ -7,6 +7,10 @@ struct ChatDraftStore {
     private let fileStore: LocalDataFileStore?
     private let key: String
     let sessionID: String
+    /// Test and legacy UserDefaults stores have no file-backed outbox-stage
+    /// owner. Treating that absence as a cleanup failure would turn an
+    /// unsupported test capability into unresolved delivery state.
+    var supportsProtectedOutboxAttachments: Bool { fileStore != nil }
     /// Stable identity always determines the original local namespace. Network
     /// backend addresses never select a draft migration source.
     static func legacyBaseURL(instanceID: String) -> String? {

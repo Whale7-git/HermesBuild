@@ -727,6 +727,7 @@ final class NativeChatModel: ObservableObject {
     @discardableResult
     func reconcileOutboxAttachmentStages(sessionID: String,
                                          to store: ChatDraftStore) -> LocalStoreWriteResult {
+        guard store.supportsProtectedOutboxAttachments else { return .ok }
         let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
         guard !result.succeeded else { return result }
         recordLocalWrite(result, record: .queuedTurns)
@@ -1678,7 +1679,7 @@ final class NativeChatModel: ObservableObject {
             pauseQueueForRecovery()
             recordLocalWrite(.failed(loadedQueue.result.failure ?? .corruptFile), kind: .queue)
         }
-        if let store = draftStore {
+        if let store = draftStore, store.supportsProtectedOutboxAttachments {
             if recoveryRecordsUnreadable {
                 messageOutbox.markAttachmentOwnershipUnverified()
                 pauseQueueForRecovery()
