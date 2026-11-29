@@ -65,6 +65,41 @@ struct MessageOutbox: Equatable {
         entries = snapshot
     }
 
+    /// Publish the snapshot only after the verified write. The durable queue
+    /// drops its stage reference before the bytes become eligible for removal.
+    mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
+        let result = Self.persist(next, to: store)
+        guard result.succeeded else { return result }
+        let retained = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
+        let released = entries.filter { !$0.stagedAttachments.isEmpty && !retained.contains($0.id) }
+        entries = next
+        for row in released {
+            _ = store?.saveOutboxAttachment(turnID: row.id, value: nil)
+        }
+        return .ok
+    }
+
+    struct Submission {
+        let entries: [ChatQueuedTurn]
+        let turn: ChatQueuedTurn
+    }
+
+    /// Both the foreground sender and the server FIFO use the same immutable,
+    /// durably recorded pre-POST boundary and submission identity.
+    func preparingSubmission(id: String, historyEnd: Int?, knownIDs: Set<String>,
+                             carriesSubmissionKey: Bool, at date: Date = Date()) -> Submission? {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.isWaiting }),
+              entries[index].stagedAttachments.isEmpty, entries[index].steerRunID == nil else { return nil }
+        var next = entries
+        next[index].historyEnd = historyEnd
+        next[index].knownIDs = knownIDs
+        next[index].submittedAt = date.timeIntervalSince1970
+        next[index].submissionKey = carriesSubmissionKey
+            ? (next[index].submissionKey ?? RunSubmissionIdentity.make()) : nil
+        next[index].delivery = .submitting
+        return Submission(entries: next, turn: next[index])
+    }
+
     /// Display-only overlay, never included in the confirmed history cache
     /// or in Run reconciliation. A canonical in-flight row owns the same ID.
     func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
@@ -107,5 +142,141 @@ struct MessageOutbox: Equatable {
             return (nil, .failed(.corruptFile))
         }
         return (snapshot, .ok)
+    }
+}
+
+
+extension MessageOutbox {
+    enum AttachmentAdmission {
+        case staged([OutboxAttachmentReference])
+        case invalid
+        case writeFailed
+    }
+
+    /// Stage bytes before the queue commits its matching references. Staging
+    /// never consumes the composer draft or exposes an admitted queue row.
+    func stageAttachments(_ batch: PersistedAttachmentBatch, turnID: String,
+                          sessionID: String, to store: ChatDraftStore) -> AttachmentAdmission {
+        let stage = OutboxAttachmentStage(turnID: turnID, batch: batch)
+        let references = batch.items.map { OutboxAttachmentReference(id: $0.id, name: $0.name) }
+        let owned = Set(entries.flatMap { $0.stagedAttachments.map(\.id) })
+        guard references.allSatisfy({ !owned.contains($0.id) }),
+              (try? stage.validated(sessionID: sessionID)) != nil,
+              let encoded = try? JSONEncoder().encode(stage) else { return .invalid }
+        guard store.saveOutboxAttachment(turnID: turnID, value: encoded).succeeded else {
+            return .writeFailed
+        }
+        return .staged(references)
+    }
+
+    @MainActor
+    final class AttachmentDelivery {
+        enum Result: Equatable {
+            case prepared([ChatAttachmentPayload])
+            case unavailable
+            case draftTransferFailed
+            case receiptWriteFailed
+            case uploadFailed
+            case cancelled
+        }
+
+        private struct Receipt {
+            let itemID: UUID
+            let uploaded: UploadedAttachment
+        }
+
+        private var activeUpload: Task<ChatAttachmentPayload, Error>?
+        private var cancelled = false
+        // A failed local write must not make the next attempt upload a file
+        // whose successful response is still available in this runtime.
+        private var unpersistedReceipts: [String: Receipt] = [:]
+
+        func cancel() {
+            cancelled = true
+            activeUpload?.cancel()
+        }
+
+        func retainReceipts(for entries: [ChatQueuedTurn]) {
+            let staged = Set(entries.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
+            unpersistedReceipts = unpersistedReceipts.filter { staged.contains($0.key) }
+        }
+
+        func prepare(_ turn: ChatQueuedTurn, in sessionID: String,
+                     store: ChatDraftStore, service: NativeChatService,
+                     isCurrent: @MainActor () -> Bool,
+                     onDraftTransferred: @MainActor ([UUID]) -> Void) async -> Result {
+            cancelled = false
+            guard let stage = loadStage(for: turn, sessionID: sessionID, from: store) else {
+                return .unavailable
+            }
+            guard store.consumeOutboxAttachmentDraft(stage.batch).succeeded else {
+                return .draftTransferFailed
+            }
+            onDraftTransferred(stage.batch.items.map(\.id))
+            var prepared = stage
+            defer { activeUpload = nil }
+
+            for index in stage.batch.items.indices {
+                let item = stage.batch.items[index]
+                if case .ready = item.state { continue }
+                guard !cancelled, !Task.isCancelled, isCurrent() else { return .cancelled }
+                let uploaded: UploadedAttachment
+                if let receipt = unpersistedReceipts[turn.id], receipt.itemID == item.id {
+                    uploaded = receipt.uploaded
+                } else {
+                    do {
+                        let task = Task {
+                            try await service.uploadOutboxAttachment(sessionID: sessionID,
+                                name: item.name, mime: item.mime, bytes: item.data)
+                        }
+                        activeUpload = task
+                        let receipt = try await withTaskCancellationHandler {
+                            try await task.value
+                        } onCancel: { task.cancel() }
+                        guard !cancelled, !Task.isCancelled, isCurrent() else { return .cancelled }
+                        guard !receipt.path.isEmpty, !receipt.name.isEmpty, !receipt.mime.isEmpty,
+                              receipt.size >= 0, receipt.size <= AttachmentMultipart.defaultMaxBytes
+                        else { return .uploadFailed }
+                        uploaded = UploadedAttachment(name: receipt.name, path: receipt.path,
+                            size: receipt.size, mime: receipt.mime, isImage: receipt.isImage)
+                    } catch {
+                        return cancelled || Task.isCancelled || !isCurrent() || error is CancellationError
+                            ? .cancelled : .uploadFailed
+                    }
+                }
+                var items = prepared.batch.items
+                items[index] = PersistedAttachmentDraft(id: item.id, name: uploaded.name, mime: uploaded.mime,
+                    byteCount: max(item.byteCount, uploaded.size),
+                    data: uploaded.size == item.byteCount ? Data() : item.data, state: .ready(uploaded),
+                    reuploading: item.reuploading)
+                let next = OutboxAttachmentStage(turnID: turn.id, batch: PersistedAttachmentBatch(
+                    version: prepared.batch.version, sessionID: sessionID, items: items))
+                unpersistedReceipts[turn.id] = Receipt(itemID: item.id, uploaded: uploaded)
+                guard (try? next.validated(sessionID: sessionID)) != nil,
+                      let encoded = try? JSONEncoder().encode(next),
+                      store.saveOutboxAttachment(turnID: turn.id, value: encoded).succeeded else {
+                    return .receiptWriteFailed
+                }
+                unpersistedReceipts.removeValue(forKey: turn.id)
+                prepared = next
+            }
+            guard !cancelled, !Task.isCancelled, isCurrent() else { return .cancelled }
+            let payloads = prepared.batch.items.compactMap { item -> ChatAttachmentPayload? in
+                guard case .ready(let uploaded) = item.state else { return nil }
+                return ChatAttachmentPayload(uploaded: uploaded)
+            }
+            return payloads.count == prepared.batch.items.count ? .prepared(payloads) : .unavailable
+        }
+
+        private func loadStage(for turn: ChatQueuedTurn, sessionID: String,
+                               from store: ChatDraftStore) -> OutboxAttachmentStage? {
+            let loaded = store.loadOutboxAttachment(turnID: turn.id)
+            guard loaded.result.succeeded, let bytes = loaded.value,
+                  let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
+                  stage.turnID == turn.id,
+                  stage.batch.items.map(\.id) == turn.stagedAttachments.map(\.id),
+                  (try? stage.validated(sessionID: sessionID)) != nil else { return nil }
+            return stage
+        }
     }
 }

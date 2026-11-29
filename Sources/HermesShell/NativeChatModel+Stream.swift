@@ -2292,7 +2292,7 @@ extension NativeChatModel {
     }
 
     func disconnect() {
-        outboxAttachmentUploadTask?.cancel()
+        outboxAttachmentDelivery.cancel()
         cancelArchiveBackfill()
         persistRecoveryCheckpoint(force: true)
         automaticReconciliationTask?.cancel()
