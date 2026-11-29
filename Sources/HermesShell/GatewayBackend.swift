@@ -41,7 +41,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
     private var nextRunProbeAt: [String: TimeInterval] = [:]
     private static let maxFailedRunProbes = 5
 
-    init(gatewayBaseURL: URL, apiKey: String, webuiBaseURL: URL?, gatewayDataPath: String = "",
+    init(gatewayBaseURL: URL, apiKey: String, gatewayDataPath: String = "",
          recoveryScope: String? = nil, transport: GatewayTransport? = nil,
          runStore: GatewayRunStore? = nil) {
         self.gatewayBaseURL = gatewayBaseURL
@@ -920,25 +920,5 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
 
     func archivedSessions(offset: Int, limit: Int) async throws -> ArchivedSessionPage {
         throw APIError.http(501, "当前网关没有归档列表接口，不能将空结果当作没有归档；请在支持归档管理的终端查看。")
-    }
-}
-
-/// `HermesAPI`（WebUI）补齐到聚合协议。它本来就有这些方法，这里只是显式声明归属。
-extension HermesAPI: HermesBackend {
-    /// WebUI 是本地 Hermes 的完整能力：归档、定点分支、全文搜索、密码登录都有。
-    var capabilities: BackendCapabilities { .webUI }
-    var attachmentBaseURL: URL { chatRequests.baseURL }
-    /// WebUI 的上传端点一直是 `api/upload`。
-    var attachmentUploadRoute: String { "api/upload" }
-    /// WebUI 用登录 cookie，不额外加认证头。
-    var attachmentAuthorization: AttachmentAuthorization { .cookieOnly }
-    var webConsoleBaseURL: URL { chatRequests.baseURL }
-
-    func createSession(title: String?, model: String?) async throws -> String {
-        try await createNativeSession()
-    }
-
-    func forkSession(sessionID: String, keepCount: Int?) async throws -> String {
-        try await branchSession(sessionID: sessionID, keepCount: keepCount, title: nil)
     }
 }

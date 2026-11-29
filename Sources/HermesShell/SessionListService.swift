@@ -28,24 +28,6 @@ import FoundationNetworking
     }
 }
 
-#if canImport(WebKit)
-extension HermesAPI: DiscoveryProviding {
-    /// 协议要求可选：WebUI 实例永远有；网关实例回落到配套 WebUI 时才给。
-    var discovery: SessionDiscoveryService? { discoveryService }
-}
-
-extension HermesAPI {
-    /// Reuse the API's authenticated URLSession via its internal transport, not a second session.
-    var discoveryService: SessionListService {
-        SessionListService(requests: chatRequests) { request in
-            // performNative already synchronizes cookies and retries one 401.
-            // Wrapping it in another retry doubles requests after auth expires.
-            try await self.performNative(request)
-        }
-    }
-}
-#endif
-
 extension ChatRequests {
     /// depth=0 is explicitly supported by the deployed route: scan the full transcript.
     func searchSessions(query: String) throws -> URLRequest {

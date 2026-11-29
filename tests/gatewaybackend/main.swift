@@ -145,7 +145,7 @@ actor ConcurrencyProbe {
         defer { defaults.removePersistentDomain(forName: suite) }
         func backend(scope: String = "instance|account") -> GatewayBackend {
             GatewayBackend(gatewayBaseURL: URL(string: "https://fixture.invalid")!, apiKey: "fixture-only",
-                           webuiBaseURL: URL(string: "https://fallback.invalid")!, transport: transport,
+                           transport: transport,
                            runStore: GatewayRunStore(scope: scope, defaults: defaults))
         }
         let first = backend()
@@ -237,7 +237,7 @@ actor ConcurrencyProbe {
                   "non-POST upload rejected before transport")
         }
         let emptyKeyBackend = GatewayBackend(gatewayBaseURL: URL(string: "https://fixture.invalid")!,
-                                             apiKey: "", webuiBaseURL: nil, transport: transport,
+                                             apiKey: "", transport: transport,
                                              runStore: GatewayRunStore(scope: "empty-key", defaults: defaults))
         let beforeEmptyKey = transport.requests.count
         do {
@@ -662,8 +662,11 @@ actor ConcurrencyProbe {
         catch { check(transport.requests.count == beforeUnsupported, "archive without listing cannot hide session") }
         do { _ = try await restarted.archivedSessions(offset: 0, limit: 40); preconditionFailure("false empty archive") }
         catch { check(true, "missing archive contract explicit") }
+        let catalogRequestCount = transport.requests.count
         do { _ = try await restarted.availableModels(); preconditionFailure("catalog auth swallowed") }
-        catch { check(restarted.requiresAuthentication(after: error) && HermesAPI.modelReads == 0, "401 never falls back to another identity") }
+        catch { check(restarted.requiresAuthentication(after: error) &&
+                      transport.requests.count == catalogRequestCount + 1,
+                      "401 does not retry a different catalog or authentication path") }
         // A-17：网关模式没有密码登录。空实现会让调用方以为登录态已建立，
         // 所以这里必须抛明确错误（501），并且一条请求都不该发出去。
         let beforeLogin = transport.requests.count
@@ -1256,7 +1259,7 @@ actor ConcurrencyProbe {
         let streamingStore = GatewayRunStore(scope: streamingScope, defaults: defaults)
         let streamingBackend = GatewayBackend(
             gatewayBaseURL: URL(string: "https://fixture.invalid")!, apiKey: "fixture-only",
-            webuiBaseURL: URL(string: "https://fallback.invalid")!, transport: transport,
+            transport: transport,
             runStore: streamingStore)
         transport.manySessions = true
         let beforeRun = try await streamingBackend.sessions()

@@ -1789,7 +1789,6 @@ final class AppState: ObservableObject {
         #if canImport(WebKit)
         return GatewayBackend(gatewayBaseURL: URL(string: endpoint)!,
                               apiKey: primary == nil ? "" : instance.apiKey,
-                              webuiBaseURL: nil,
                               gatewayDataPath: instance.gatewayDataPath,
                               recoveryScope: {
                                   let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
@@ -2407,15 +2406,6 @@ final class AppState: ObservableObject {
         let newScope = actionScope
         await refresh()
         if isCurrent(newScope), !Task.isCancelled, errorText == nil { errorText = warning }
-    }
-
-    /// The paired WebUI cookie can select a different attachment account even
-    /// when the gateway API key stays the same. Retire all old local references
-    /// before rebuilding the backend that will perform future uploads.
-    func didAuthenticateAttachmentWebUI() async {
-        guard active.backend == .gateway, !Task.isCancelled else { return }
-        retireHistoryAccount()
-        await refresh()
     }
 
     /// First home message: create a server Session once, write its exact
