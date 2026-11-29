@@ -356,9 +356,10 @@ extension ModelTests {
                 "recovered=\(recovered.createdAt) reserved=\(String(describing: reserved.submittedAt))")
         let replay = await reopened.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
-            store.loadOutboxAttachment(turnID: original.id).value != nil &&
+            reopened.queuedTurns.first?.attachments == reserved.attachments &&
+            store.loadOutboxAttachment(turnID: original.id).value == nil &&
             !replay && service.posts.isEmpty,
-            "reconstruction never auto-replays the original POST")
+            "reconstruction preserves the exact uploaded request and never auto-replays the original POST")
         reopened.disconnect()
         print("OUTBOX_SUBMISSION_BOUNDARY_PASS reservation retains durable bytes and exact key across cold recovery")
 
