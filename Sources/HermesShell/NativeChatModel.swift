@@ -654,7 +654,11 @@ final class NativeChatModel: ObservableObject {
     @Published var sendMode: ChatSendMode = .queue
     /// Complete turns waiting behind the active response. A bounded list keeps
     /// follow-up work visible without allowing unbounded local memory growth.
-    @Published var queuedTurns: [ChatQueuedTurn] = []
+    @Published private var messageOutbox = MessageOutbox()
+    var queuedTurns: [ChatQueuedTurn] {
+        get { messageOutbox.entries }
+        set { messageOutbox.adopt(newValue) }
+    }
     /// Runtime-only editor lease. No dispatch, reorder or delete while the
     /// user is editing a queued turn. It is not an implicit user-pause toggle.
     @Published var queueEditingTurnID: String?
@@ -817,14 +821,10 @@ final class NativeChatModel: ObservableObject {
             }
         }
         if queueRecoveryUnreadable, queuedTurns.isEmpty {
-            let result = store.loadQueuedResult()
+            let result = MessageOutbox.restore(from: store)
             if result.result.succeeded {
-                if let data = result.value {
-                    if let restored = ChatSendQueueCodec.decode(data) {
-                        restoreQueueSnapshot(restored)
-                        queueRecoveryUnreadable = false
-                    }
-                } else { queueRecoveryUnreadable = false }
+                if let restored = result.entries { restoreQueueSnapshot(restored) }
+                queueRecoveryUnreadable = false
             }
         }
         // An accessible file is not proof of remote absence or completion.
@@ -1579,15 +1579,15 @@ final class NativeChatModel: ObservableObject {
         restoreArchivedRunReplies()
         queueUserPaused = draftStore?.loadQueueUserPaused() ?? false
         updateQueuePause()
-        let loadedQueue = draftStore?.loadQueuedResult()
-        if let data = loadedQueue?.value, let restored = ChatSendQueueCodec.decode(data) {
+        let loadedQueue = MessageOutbox.restore(from: draftStore)
+        if let restored = loadedQueue.entries {
             restoreQueueSnapshot(restored)
-        } else if loadedQueue?.value != nil || loadedQueue?.result.failure != nil {
+        } else if !loadedQueue.result.succeeded {
             queueRecoveryUnreadable = true
             // 队列文件坏 ≠ 有未结算的 POST：只记历史新鲜度，队列闸门由 queuePersistenceFailed 单独管。
             gate.historyFresh = false
             pauseQueueForRecovery()
-            recordLocalWrite(.failed(loadedQueue?.result.failure ?? .corruptFile), kind: .queue)
+            recordLocalWrite(.failed(loadedQueue.result.failure ?? .corruptFile), kind: .queue)
         }
     }
 

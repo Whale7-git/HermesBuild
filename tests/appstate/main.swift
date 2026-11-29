@@ -1200,7 +1200,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         let createdID = model.currentSessionID
         model.openSession(SessionSummary.placeholder(id:"opened"))
         precondition(model.currentSessionID == "opened","opening a session must be remembered")
-        model.addInstance(name:"C",url:"https://c.example")
+        model.addInstance(name:"C",url:"https://c.example",apiKey:"test-fixture")
         precondition(model.instances.count == 2,"valid instance must be added")
         model.switchTo(model.instances.count - 1)
         precondition(model.currentSessionID == nil,"switching instance must leave the chat")
@@ -1305,7 +1305,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
                      "public cleartext HTTP cannot be saved as an instance")
         precondition(AppState.validatedInstanceURL("http://192.168.1.10:8642") != nil,
                      "LAN HTTP is accepted by both input and transport policy")
-        model.addInstance(name:"正规",url:"https://host.example/base")
+        model.addInstance(name:"正规",url:"https://host.example/base",apiKey:"test-fixture")
         precondition(model.instances.count == urlBaseline + 1 && model.instances.last?.baseURL == "https://host.example/base","plain base URLs are accepted verbatim")
         // ---- A02: normalizedBaseURL ----
         precondition(AppState.normalizedBaseURL("https://host.example/base/") == "https://host.example/base","trailing slash is trimmed")

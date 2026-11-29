@@ -453,15 +453,11 @@ extension NativeChatModel {
     }
 
     /// Publish a queue mutation only after the new complete snapshot is durable.
-    /// Enqueue keeps its explicit in-memory fallback; destructive edits do not.
+    /// All local acceptance and edits use the same verified snapshot write.
     @discardableResult
     private func commitQueueMutation(_ next: [ChatQueuedTurn]) -> Bool {
         guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
-        guard let data = ChatSendQueueCodec.encode(next) else {
-            recordLocalWrite(.failed(.encoding), kind: .queue)
-            return false
-        }
-        let result = draftStore?.saveQueued(next.isEmpty ? nil : data) ?? .ok
+        let result = MessageOutbox.persist(next, to: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, kind: .queue)
             pauseQueueForRecovery()
@@ -494,18 +490,8 @@ extension NativeChatModel {
         else { return false }
         var next = queuedTurns
         next[index] = edited
-        // Do not replace the old row until the edited queue has persisted.
-        guard let data = ChatSendQueueCodec.encode(next) else {
-            recordLocalWrite(.failed(.encoding), kind: .queue)
-            return false
-        }
-        let result = draftStore?.saveQueued(data) ?? .ok
-        guard result.succeeded else {
-            recordLocalWrite(result, kind: .queue)
-            return false
-        }
-        queuedTurns = next
-        queueSaveFailed = false
+        // Edit and enqueue share the same durable snapshot transaction.
+        guard commitQueueMutation(next) else { return false }
         queueEditingTurnID = nil
         return true
     }
@@ -654,13 +640,7 @@ extension NativeChatModel {
     @discardableResult
     private func persistQueue() -> Bool {
         guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
-        guard let data = ChatSendQueueCodec.encode(queuedTurns) else {
-            queueSaveFailed = true
-            recordLocalWrite(.failed(.encoding), kind: .queue)
-            recordRuntimeLog(.warning, "send", "queue update persistence failed")
-            return false
-        }
-        let result = draftStore?.saveQueued(queuedTurns.isEmpty ? nil : data) ?? .ok
+        let result = MessageOutbox.persist(queuedTurns, to: draftStore)
         queueSaveFailed = !result.succeeded
         // Routine queue mutations do not prove that an earlier failed write was
         // explicitly retried. Only the recovery center clears that sticky issue
@@ -678,12 +658,7 @@ extension NativeChatModel {
         }
         let pendingResult = persistPendingSend()
         guard pendingResult.succeeded else { return pendingResult }
-        guard let data = ChatSendQueueCodec.encode(queuedTurns) else {
-            queueSaveFailed = true
-            recordLocalWrite(.failed(.encoding), kind: .queue)
-            return .failed(.encoding)
-        }
-        let result = draftStore?.saveQueued(queuedTurns.isEmpty ? nil : data) ?? .ok
+        let result = MessageOutbox.persist(queuedTurns, to: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .queuedTurns)
             return result
