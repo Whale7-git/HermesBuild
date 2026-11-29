@@ -1412,6 +1412,11 @@ final class NativeChatModel: ObservableObject {
     /// 能发起新的一轮。运行中为 false —— 那时走 `canSendWhileRunning` 的三条追加路径。
     /// 派生逻辑集中在 `ChatPhase`，这里只负责把正交事实打包传进去。
     var canSend: Bool { !recoveryOnly && !gate.blocksNewTurn && phase.allowsNewTurn(facts) }
+    /// The composer only needs a writable local destination. Run/transport
+    /// state controls network dispatch, never acceptance of another message.
+    var canAcceptMessage: Bool {
+        !runtimeRetired && !recoveryOnly && !draftRecoveryUnreadable && !queueRecoveryUnreadable
+    }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
     /// `running` 不再直接锁死输入栏：Hermes 支持运行中引导，客户端不该比服务端更保守。
     /// 但 `.reconnecting` 一律不放行——重连期间服务端没有活跃 agent 可注入。

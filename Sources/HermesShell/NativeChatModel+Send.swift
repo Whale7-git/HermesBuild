@@ -3,7 +3,7 @@ import Foundation
 extension NativeChatModel {
     @discardableResult
     func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
-        guard !draftRecoveryUnreadable else { return false }
+        guard canAcceptMessage else { return false }
         let originalDraft = draft
         let typed = originalDraft.trimmingCharacters(in:.whitespacesAndNewlines)
         // 服务端要求 message 非空；只有附件时用明确占位，并在用户气泡里显示真实内容。
@@ -21,7 +21,23 @@ extension NativeChatModel {
                                           composerText: originalDraft, origin: origin,
                                           slashCommand: slashCommand)
         }
-        guard canSend else { return false }
+        // Local acceptance is not execution permission. While the existing
+        // dispatcher is being migrated, preserve a new message even if an
+        // older Run or delivery receipt prevents another network POST.
+        if !canSend || !queuedTurns.isEmpty || queueUserPaused {
+            let accepted = enqueue(text: text, attachments: attachments,
+                                   composerText: originalDraft, origin: origin,
+                                   notice: "消息已保存，等待发送。")
+            if accepted && canSend && !queueAutomaticDispatchPaused {
+                // Respect FIFO: a new tap cannot bypass older local messages.
+                // No suspension until the durable acceptance above has completed.
+                Task { [weak self] in
+                    guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused else { return }
+                    await self.flushQueuedIfNeeded()
+                }
+            }
+            return accepted
+        }
         return await submit(text: text, attachments: attachments, composerText: originalDraft,
                             consumeDraft: true, origin: origin, slashCommand: slashCommand)
     }
@@ -62,26 +78,17 @@ extension NativeChatModel {
                                   automaticAfterStreamID: streamID,
                                   historyEnd: confirmedHistoryEnd,
                                   knownIDs: Self.recoveryKnownIDs(in: buffer.messages))
-        // Enqueue never overrides an explicit user pause.
+        // Publish and consume the draft only after the complete queue write
+        // succeeds. Failed persistence is a rejected local acceptance, not
+        // an accepted message that might disappear on restart.
         let next = queuedTurns + [turn]
-        // Serialization failure must never delete the previously persisted
-        // queue. The new turn remains usable in memory and the UI says so.
-        if let data = ChatSendQueueCodec.encode(next) {
-            queuedTurns = next
-            let result = draftStore?.saveQueued(data) ?? .ok
-            if !result.succeeded { recordLocalWrite(result, kind: .queue) }
-            queueSaveFailed = !result.succeeded
-        } else {
-            queuedTurns = next
+        guard commitQueueMutation(next) else {
             queueSaveFailed = true
-            recordLocalWrite(.failed(.encoding), kind: .queue)
-            recordRuntimeLog(.warning, "send",
-                "queued persistence skipped: payload not serializable")
+            error = "消息未保存，草稿和附件已保留。"
+            return false
         }
         clearOriginalDraft(composerText)
-        self.notice = queueSaveFailed
-            ? "已排队，但这台设备暂时无法保存队列；重启 App 会丢失最新一条。"
-            : notice
+        self.notice = notice
         error = nil
         settledAttachmentPaths = attachments.map(\.path)
         recordRuntimeLog(.info, "send",

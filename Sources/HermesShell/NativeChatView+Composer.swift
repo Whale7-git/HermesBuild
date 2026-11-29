@@ -7,8 +7,8 @@ extension NativeChatView {
             return "正在上传附件，尚未发送消息…"
         }
         if model.draftRecoveryUnreadable { return "本地草稿暂不可读，请在恢复中心重试读取。" }
-        if model.authenticationRequired { return "登录后即可继续发送。" }
-        if model.stopping { return "正在确认是否停止，暂不能发送。" }
+        if model.authenticationRequired { return "消息可保存，重新连接后发送。" }
+        if model.stopping { return "正在停止回复，新消息可排队。" }
         if model.activeTurnRecovery?.terminalStatus != nil && model.uncertain {
             return "回复已结束，正在补齐历史消息。"
         }
@@ -20,12 +20,12 @@ extension NativeChatView {
         }
         if model.uncertain || model.recoveryRecordsUnreadable {
             if model.syncing || model.loading || model.reconciling {
-                return "正在同步消息，暂不能发送。"
+                return "正在同步消息，新消息可排队。"
             }
             return "上一条消息尚未确认送达，正在自动同步。"
         }
         if model.cachedHistoryDate != nil {
-            return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，联网后可发送。"
+            return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，新消息将在联网后发送。"
         }
         return nil
     }
@@ -49,12 +49,12 @@ extension NativeChatView {
                 composerFocused = false
                 showModelPicker = true
             },
-            readOnly: model.readOnly || model.draftRecoveryUnreadable,
+            readOnly: !model.canAcceptMessage,
             loading: model.loading,
             running: model.running,
             stopping: model.stopping,
             canStop: model.streamID != nil && !model.submitting,
-            canSend: !model.draftRecoveryUnreadable && (model.canSend || model.canSendWhileRunning) && attachments.canSend && !preparingAttachmentSend,
+            canSend: model.canAcceptMessage && attachments.canSend && !preparingAttachmentSend,
             preparingSubmission: preparingAttachmentSend && !attachments.batch.items.isEmpty,
             hasReadyAttachments: attachments.canSend && !attachments.batch.items.isEmpty,
             hasAttachmentItems: !attachments.batch.items.isEmpty || attachments.isImporting ||
@@ -64,8 +64,7 @@ extension NativeChatView {
                 // upload is confirmed, do not issue ANY Run/Session/chat POST.
                 // Lock the composer across this preflight to avoid a second
                 // tap or overwriting newly typed text during an await.
-                guard !preparingAttachmentSend, !model.draftRecoveryUnreadable, visible, attachments.canSend,
-                      (model.canSend || model.canSendWhileRunning),
+                guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend,
                       objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
                 let ticket = UUID()
                 let needsUpload = !attachments.batch.items.isEmpty
@@ -132,13 +131,13 @@ extension NativeChatView {
             onAttach: { showAttachInfo = true },
             attachments: AnyView(
                 AttachmentComposerBar(model: attachments,
-                    isLocked: model.submitting || model.reconciling || !model.canSend || preparingAttachmentSend,
+                    isLocked: !model.canAcceptMessage || preparingAttachmentSend,
                     showsPicker: false)
                     .padding(.top, 8)
             ),
             attachmentMenu: AnyView(
                 AttachmentComposerBar(model: attachments,
-                    isLocked: model.submitting || model.reconciling || !model.canSend || preparingAttachmentSend,
+                    isLocked: !model.canAcceptMessage || preparingAttachmentSend,
                     showsItems: false, launchPicker: attachmentPickerTrigger)
             ),
             readOnlyMessage: composerStatusMessage,

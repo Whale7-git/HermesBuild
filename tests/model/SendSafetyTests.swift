@@ -249,12 +249,12 @@ import Foundation
         try FileManager.default.removeItem(at: root)
         try Data("not-a-directory".utf8).write(to: root)
         model.transition(to: .streaming(connected: true))
-        model.sendMode = .queue; model.draft = "wait"; _ = await model.send()
+        model.sendMode = .queue; model.draft = "wait"; let locallyAccepted = await model.send()
         precondition(model.localPersistenceIssue?.kind == .queue)
         precondition(model.localPersistenceIssue?.failure == .diskWrite)
         precondition(model.queueSaveFailed)
-        precondition(model.queuedTurns.count == 1,
-                     "the complete queued turn remains usable in memory after the verified write fails")
+        precondition(!locallyAccepted && model.queuedTurns.isEmpty && model.draft == "wait",
+                     "failed queue persistence must retain the draft and must not report acceptance")
         // Fail closed if storage is still broken when the turn becomes eligible.
         // A pending POST without durable evidence cannot be safely retried.
         model.transition(to: .idle)
@@ -264,8 +264,8 @@ import Foundation
         let blockedDispatch = await model.flushQueuedIfNeeded()
         precondition(!blockedDispatch && service.startCalls == callsBeforeFailure,
                      "queue persistence failure must prevent the network POST")
-        precondition(model.queuedTurns.first?.delivery == .waiting,
-                     "failed pre-POST storage cannot leave a submitting state in memory")
+        precondition(model.queuedTurns.isEmpty && model.draft == "wait",
+                     "failed local acceptance must not leave a submitting record or consume the draft")
         precondition(!model.retryQueuePersistence().succeeded,
                      "an explicit retry reports the same verified failure")
         try FileManager.default.removeItem(at: root)

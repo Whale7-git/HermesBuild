@@ -159,7 +159,7 @@ struct ChatComposer: View {
         canSendQueued && !preparingSubmission && !running && !loading && !readOnly && !stopping
     }
     private var showsAttachments: Bool { hasAttachmentItems }
-    private var editingEnabled: Bool { !loading && !readOnly && !preparingSubmission }
+    private var editingEnabled: Bool { !readOnly && !preparingSubmission }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
