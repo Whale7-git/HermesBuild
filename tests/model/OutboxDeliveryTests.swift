@@ -937,10 +937,12 @@ extension ModelTests {
         defer { try? FileManager.default.removeItem(at: blockedDelete) }
         try Data("not an attachment envelope".utf8).write(
             to: blockedDelete.appendingPathComponent("stage.json"))
-        try FileManager.default.removeItem(at: stageURL)
         try FileManager.default.createDirectory(
             at: stageURL,
             withIntermediateDirectories: true)
+        precondition((try? FileManager.default.attributesOfItem(atPath: stageURL.path))?[.type]
+            as? FileAttributeType == .typeDirectory,
+            "the stage fixture must be a directory before moving the blocked file into it")
         try FileManager.default.moveItem(
             at: blockedDelete.appendingPathComponent("stage.json"),
             to: stageURL)
