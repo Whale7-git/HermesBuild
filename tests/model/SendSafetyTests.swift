@@ -294,8 +294,8 @@ import Foundation
             precondition(durable.result.succeeded && durable.entries?.count == 1 &&
                          durable.entries?.first?.id == queuedID &&
                          durable.entries?.first?.submissionKey == submissionKey &&
-                         durable.entries?.first?.delivery == .uncertain,
-                         "disconnect retains uncertain durable proof instead of replaying the admission")
+                         durable.entries?.first?.needsReconcile == true,
+                         "disconnect retains the exact durable row without granting another admission")
             let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
             await reopened.load()
             _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
