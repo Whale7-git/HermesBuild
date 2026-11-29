@@ -741,16 +741,13 @@ final class NativeChatModel: ObservableObject {
     }
 
     /// The Outbox storage setter stays private to this type. Extensions use
-    /// this owner-level transaction to reconcile stage files and report any
-    /// degraded cleanup without gaining broad write access to the Outbox.
+    /// this owner-level transaction to reconcile stage files without
+    /// conflating cleanup debt with unrelated durable-record health.
     @discardableResult
     func reconcileOutboxAttachmentStages(sessionID: String,
                                          to store: ChatDraftStore) -> LocalStoreWriteResult {
         guard store.supportsProtectedOutboxAttachments else { return .ok }
-        let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
-        guard !result.succeeded else { return result }
-        outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-        return result
+        return messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
     }
 
     /// A normal history refresh can prove a failed queued POST was accepted.
@@ -1662,8 +1659,7 @@ final class NativeChatModel: ObservableObject {
                 pauseQueueForRecovery()
             } else {
                 let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
-                if !result.succeeded {
-                    outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+                if !result.succeeded && messageOutbox.stageCleanupBlocksNetworkMutation {
                     pauseQueueForRecovery()
                 }
             }

@@ -748,6 +748,81 @@ extension ModelTests {
         }
         print("PENDING_PASS receipt-only run probe attaches alive and fails closed otherwise")
 
+        // A checkpoint is a display/resume hint, never the terminal authority.
+        // Preserve the exact accepted reply through the production settlement
+        // transaction even when that optional hint cannot be used.
+        enum CheckpointFixture {
+            case unreadableEnvelope
+            case invalidPayload
+            case wrongScope
+            case wrongSession
+        }
+        for fixture in [CheckpointFixture.unreadableEnvelope, .invalidPayload,
+                        .wrongScope, .wrongSession] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let instanceID = "terminal-checkpoint-\(String(describing: fixture))"
+            let files = LocalDataFileStore(instanceID: instanceID, accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: instanceID, accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let receipt = ActiveTurnRecovery(runID: "terminal-with-checkpoint", historyEnd: 1,
+                knownIDs: ["old"], text: "accepted terminal prompt", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "terminal-checkpoint-pending")
+            precondition(store.saveActiveRun(try JSONEncoder().encode(receipt)).succeeded)
+            var projection = ChatTranscript()
+            projection.messages = [ChatMessage(id: receipt.pendingSendID!, role: "user",
+                content: receipt.text, delivery: .accepted)]
+            let checkpoint = RunRecoveryCheckpoint(version: 1, scope: instanceID + "|account",
+                sessionID: "test", receipt: receipt, historyEnd: 1, olderOffset: 0,
+                cursor: nil, projection: projection, approvals: [], clarifies: [])
+            switch fixture {
+            case .unreadableEnvelope:
+                try Data("invalid protected checkpoint envelope".utf8).write(to: files.checkpointURL)
+            case .invalidPayload:
+                precondition(store.saveCheckpoint(Data("invalid checkpoint payload".utf8)).succeeded)
+            case .wrongScope:
+                var other = checkpoint
+                other.scope = "another-instance|account"
+                precondition(store.saveCheckpoint(try JSONEncoder().encode(other)).succeeded)
+            case .wrongSession:
+                var other = checkpoint
+                other.sessionID = "another-session"
+                precondition(store.saveCheckpoint(try JSONEncoder().encode(other)).succeeded)
+            }
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.terminalReplyOutput = "protected terminal answer"
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: instanceID + "|account")
+            model.restoreAcceptedReceiptForTesting(receipt)
+            model.streamID = receipt.runID
+            model.observedRun.observe(.settled(runID: receipt.runID, outcome: .completed))
+            precondition(model.finalizeArchivedRun(runID: receipt.runID, outcome: .completed),
+                "a damaged or unrelated checkpoint cannot block exact terminal archiving")
+            precondition(store.loadActiveRun().value == nil && store.loadCheckpoint().value == nil)
+            let archives = store.loadRunArchives()
+            precondition(archives.result.succeeded && archives.value.count == 1)
+            let archive = try JSONDecoder().decode(RunReplyArchive.self, from: archives.value[0].payload)
+            precondition(archive.receipt == receipt && archive.outcome == .completed &&
+                archive.valid(scope: instanceID + "|account", sessionID: "test", runID: receipt.runID))
+            precondition(archive.messages.contains { $0.content == service.terminalReplyOutput })
+            precondition(archive.messages.filter { $0.role == "user" }.map(\.content) == [receipt.text])
+            precondition(model.queueRecoveryPaused && model.retryQueuePersistence().succeeded &&
+                !model.queueRecoveryPaused,
+                "queue proof can release a normal terminal pause after the receipt retires")
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: instanceID + "|account")
+            await restored.load()
+            precondition(restored.activeTurnRecovery == nil &&
+                restored.archivedRunReplies.map(\.runID) == [receipt.runID] &&
+                service.probeCalls == 0 && service.startCalls == 0)
+            restored.disconnect()
+        }
+        print("PENDING_PASS damaged or unrelated checkpoints cannot block protected terminal settlement")
+
         // A verified Gateway terminal must unlock the next actual POST even
         // while history is missing. Preserve the protected archive on restart.
         do {

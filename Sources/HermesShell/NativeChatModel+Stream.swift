@@ -1578,20 +1578,10 @@ extension NativeChatModel {
                                     if let body = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any] {
                                         terminalOutput = body["output"] as? String
                                     }
-                                    // Persist the terminal-only reply before the stream
-                                    // is detached. GET may already have expired.
-                                    if self.api.carriesRunSubmissionIdentity,
-                                       self.draftStore != nil, let receipt = self.activeTurnRecovery,
-                                       !self.archiveTerminalRun(receipt, output: terminalOutput) {
-                                        self.outboxStorageHealth = .degraded(reason: "run archive not saved")
-                                    }
-                                    // A：SSE 终态是 Run 的权威结局。
+                                    // A：SSE 终态是 Run 的权威结局。 Persisting
+                                    // its archive and retiring the receipt stay in
+                                    // the single EOF settlement below.
                                     self.observedRun.observe(.settled(runID: active, outcome: outcome))
-                                    if self.api.carriesRunSubmissionIdentity, self.draftStore != nil,
-                                       self.activeTurnRecovery == nil, self.pendingSend == nil,
-                                       !self.archiveObservedTerminalRun(runID: active, outcome: outcome, output: terminalOutput) {
-                                        self.outboxStorageHealth = .degraded(reason: "observed run archive not saved")
-                                    }
                                 }
                                 self.clearApproval()
                             }
@@ -1646,8 +1636,9 @@ extension NativeChatModel {
                         return
                     }
                     let terminalFailure = buffer.failure
-                    // Native Gateway: the protected archive is the handoff,
-                    // not a final history GET. Preserve normal queue intent.
+                    // Native Gateway: this is the sole protected archive and
+                    // receipt-retirement transaction. A final history GET is
+                    // not required to preserve terminal output.
                     if usesProtectedRunArchive {
                         if finalizeArchivedRun(runID: active, outcome: outcome,
                             output: terminalOutput, restoreAutomaticQueue: true) {

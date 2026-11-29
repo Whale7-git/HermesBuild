@@ -170,6 +170,12 @@ struct MessageOutbox: Equatable {
     var stageCleanupFailed: Bool {
         stageInspectionFailed || !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty
     }
+    /// Once an exact uploaded payload is owned by the queue, PendingSend or
+    /// accepted receipt, a failed deletion is cleanup debt. Only missing
+    /// ownership or an uninspectable stage directory blocks network mutation.
+    var stageCleanupBlocksNetworkMutation: Bool {
+        stageInspectionFailed || !unresolvedStageFiles.isEmpty
+    }
 
     func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
         userPaused || recoveryPaused || pausePersistenceFailed
@@ -182,7 +188,7 @@ struct MessageOutbox: Equatable {
     /// outcome. Keep the two user-facing meanings separate.
     var blocksNetworkMutation: Bool {
         hasUnresolvedDelivery || storageHealth != .ok ||
-            attachmentOwnershipUnverified || stageCleanupFailed
+            attachmentOwnershipUnverified || stageCleanupBlocksNetworkMutation
     }
     var storageNeedsAttention: Bool {
         storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed
@@ -353,7 +359,6 @@ struct MessageOutbox: Equatable {
         guard let store else {
             if !released.isEmpty {
                 staleStageTurnIDs.formUnion(released)
-                storageHealth = .degraded(reason: LocalStoreWriteFailure.diskWrite.rawValue)
             }
             return .ok
         }
@@ -559,7 +564,6 @@ struct MessageOutbox: Equatable {
         let loaded = store.loadOutboxAttachments()
         guard loaded.result.succeeded else {
             stageInspectionFailed = true
-            storageHealth = .degraded(reason: loaded.result.failure?.rawValue ?? "diskWrite")
             return loaded.result
         }
         stageInspectionFailed = false
@@ -599,12 +603,10 @@ struct MessageOutbox: Equatable {
             if deleted.succeeded {
                 staleStageTurnIDs.remove(turnID)
             } else {
-                storageHealth = .degraded(reason: deleted.failure?.rawValue ?? "diskWrite")
                 result = deleted
             }
         }
         if !unresolvedStageFiles.isEmpty {
-            storageHealth = .degraded(reason: LocalStoreWriteFailure.corruptFile.rawValue)
             return .failed(.corruptFile)
         }
         attachmentOwnershipUnverified = false

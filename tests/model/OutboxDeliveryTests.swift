@@ -946,9 +946,10 @@ extension ModelTests {
         precondition(first.model.queuedTurns.isEmpty && first.model.pendingSend == nil &&
             first.model.activeTurnRecovery?.attachmentPaths == Set(fixture.expectedPayloads.map(\.path)),
             "an obsolete stage cannot roll back the durably submitted queue or accepted receipt")
-        precondition(first.model.outboxStorageHealth != .ok && first.model.stageCleanupFailed &&
+        precondition(first.model.outboxStorageHealth == .ok &&
+            first.model.outboxStorageNeedsAttention && first.model.stageCleanupFailed &&
             !first.model.queuePersistenceFailed,
-            "stage cleanup degrades attachment storage without retracting durable queue admission")
+            "owned stage cleanup debt stays visible without retracting durable queue admission")
         first.model.disconnect()
 
         let recovered = OutboxAttachmentModel(sessionID: fixture.sessionID,

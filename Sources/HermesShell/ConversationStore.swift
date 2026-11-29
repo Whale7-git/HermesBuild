@@ -40,14 +40,14 @@ struct ConversationStore {
             return exact ? .ok : .failed(.corruptFile)
         }
         var projections: [ChatTranscript] = []
-        // Checkpoints precede terminal proof. Accept only the same immutable
-        // submission, allowing its terminal fields to have changed.
+        // Checkpoints are display/resume hints, never terminal authority. Use
+        // one only when it is readable and belongs to this exact submission;
+        // otherwise archive the protected terminal output without it.
         let saved = store.loadCheckpoint()
-        guard saved.result.succeeded else { return saved.result }
-        if let bytes = saved.value {
-            guard let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
-                  checkpoint.version == 1, checkpoint.scope == scope,
-                  checkpoint.sessionID == sessionID else { return .failed(.corruptFile) }
+        if saved.result.succeeded, let bytes = saved.value,
+           let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
+           checkpoint.version == 1, checkpoint.scope == scope,
+           checkpoint.sessionID == sessionID {
             var preTerminal = receipt
             preTerminal.terminalStatus = checkpoint.receipt.terminalStatus
             preTerminal.terminalAllowsEmptyReply = checkpoint.receipt.terminalAllowsEmptyReply

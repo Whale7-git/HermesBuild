@@ -902,7 +902,7 @@ extension NativeChatModel {
               pendingSend == nil,
               activeTurnRecovery == nil,
               outboxStorageHealth == .ok,
-              !messageOutbox.stageCleanupFailed,
+              !messageOutbox.stageCleanupBlocksNetworkMutation,
               !messageOutbox.attachmentOwnershipUnverified,
               localRecordIssues[.pendingSend] == nil,
               localRecordIssues[.activeRun] == nil,
@@ -1098,7 +1098,8 @@ extension NativeChatModel {
         recordSuccessfulLocalWrite(record: .queuedTurns)
         if localRecordIssues[.activeRun] == nil && localRecordIssues[.pendingSend] == nil &&
             localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable &&
-            !stageCleanupFailed && !messageOutbox.attachmentOwnershipUnverified {
+            !messageOutbox.stageCleanupBlocksNetworkMutation &&
+            !messageOutbox.attachmentOwnershipUnverified {
             outboxStorageHealth = .ok
         }
         guard !outboxStorageNeedsAttention else { return .failed(.diskWrite) }
