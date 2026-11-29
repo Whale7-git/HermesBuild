@@ -82,9 +82,6 @@ extension NativeChatView {
                     pendingUserTurnFocus = !model.running
                     let accepted = await model.acceptMessage(localAttachments: localBatch)
                     if !accepted { pendingUserTurnFocus = false }
-                    if accepted, objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) {
-                        attachments.consumeAdmittedIDs(Set(localBatch.items.map(\.id)))
-                    }
                 }
             },
             onStop: { Task { await model.stop() } },

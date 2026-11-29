@@ -24,15 +24,12 @@ extension NativeChatModel {
         if let localBatch {
             guard attachments.isEmpty, let store = draftStore,
                   queuedTurns.count < ChatQueuedTurn.maximumCount else { return false }
-            let stage = OutboxAttachmentStage(turnID: id, batch: localBatch)
-            do { try stage.validated(sessionID: sessionID) }
-            catch { self.error = "附件数据无法读取，原草稿已保留。"; return false }
-            staged = localBatch.items.map { OutboxAttachmentReference(id: $0.id, name: $0.name) }
-            let owned = Set(queuedTurns.flatMap { $0.stagedAttachments.map(\.id) })
-            guard staged.allSatisfy({ !owned.contains($0.id) }),
-                  let encoded = try? JSONEncoder().encode(stage) else { return false }
-            let saved = store.saveOutboxAttachment(turnID: id, value: encoded)
-            guard saved.succeeded else {
+            switch messageOutbox.stageAttachments(localBatch, turnID: id, sessionID: sessionID, to: store) {
+            case .staged(let references): staged = references
+            case .invalid:
+                self.error = "附件数据无法读取，原草稿已保留。"
+                return false
+            case .writeFailed:
                 self.error = "附件未能保存，原草稿已保留。"
                 return false
             }
@@ -213,17 +210,13 @@ extension NativeChatModel {
                   let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }),
                   self.queuedTurns[index].stagedAttachments.isEmpty else { return }
-            var next = self.queuedTurns
-            let key = next[index].submissionKey ?? RunSubmissionIdentity.make()
-            next[index].submissionKey = key
-            next[index].submittedAt = Date().timeIntervalSince1970
-            next[index].delivery = .submitting
-            // The earlier Run can still be writing history; no history
-            // boundary is asserted for a server-queued admission.
-            next[index].historyEnd = nil
-            next[index].knownIDs = Self.recoveryKnownIDs(in: self.buffer.messages)
-            guard self.commitQueueMutation(next) else { return }
-            let exact = next[index]
+            // The earlier Run can still be writing history, so a FIFO
+            // admission records exact identity but no history boundary.
+            guard let submission = self.messageOutbox.preparingSubmission(id: id, historyEnd: nil,
+                      knownIDs: Self.recoveryKnownIDs(in: self.buffer.messages), carriesSubmissionKey: true),
+                  let key = submission.turn.submissionKey,
+                  self.commitQueueMutation(submission.entries) else { return }
+            let exact = submission.turn
             do {
                 let received = try await self.api.enqueueAdmittedNativeTurn(
                     sessionID: self.sessionID, text: exact.text, attachments: exact.attachments,
@@ -522,93 +515,45 @@ extension NativeChatModel {
 
     #endif
 
-    /// Upload only after local admission. Every successful file receipt is
-    /// durably written before releasing its bytes or starting the next file.
-    /// File failure is not an uncertain chat POST.
+    /// Publish preparation state in the model; the Outbox owns ordering,
+    /// validation, upload cancellation and the durable file receipts.
     private func prepareOutboxAttachments(id: String) async -> Bool {
         guard attachmentPreparationID == nil, !runtimeRetired, !suspended,
               queueEditingTurnID == nil, let store = draftStore,
               let row = queuedTurns.first(where: { $0.id == id && $0.isUnsubmittedAdmission }),
               !row.stagedAttachments.isEmpty else { return false }
-        let loaded = store.loadOutboxAttachment(turnID: id)
-        guard loaded.result.succeeded, let bytes = loaded.value,
-              var stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
-              stage.turnID == id,
-              stage.batch.items.map({ $0.id }) == row.stagedAttachments.map(\.id),
-              (try? stage.validated(sessionID: sessionID)) != nil else {
-            error = "待发附件无法读取，消息已保留，未提交。"
-            return false
-        }
-        let consumed = store.consumeOutboxAttachmentDraft(stage.batch)
-        guard consumed.succeeded else {
-            error = "附件草稿尚未安全转移，消息已保留，未提交。"
-            return false
-        }
-        settledLocalAttachmentIDs = stage.batch.items.map(\.id)
         attachmentPreparationID = id
-        defer {
-            if attachmentPreparationID == id {
-                outboxAttachmentUploadTask = nil
-                attachmentPreparationID = nil
-            }
-        }
-        do {
-            for index in stage.batch.items.indices {
-                let item = stage.batch.items[index]
-                if case .ready = item.state { continue }
-                guard !runtimeRetired, !suspended, !Task.isCancelled else { return false }
-                let session = sessionID
-                let service = api
-                let upload = Task {
-                    try await service.uploadOutboxAttachment(sessionID: session, name: item.name,
-                        mime: item.mime, bytes: item.data)
-                }
-                outboxAttachmentUploadTask = upload
-                let receipt = try await upload.value
-                guard !runtimeRetired, attachmentPreparationID == id,
-                      queuedTurns.contains(where: { $0.id == id && $0.stagedAttachments == row.stagedAttachments }) else { return false }
-                guard !receipt.path.isEmpty, !receipt.name.isEmpty, !receipt.mime.isEmpty,
-                      receipt.size >= 0, receipt.size <= AttachmentMultipart.defaultMaxBytes else {
-                    throw AttachmentError.invalidMetadata
-                }
-                let ready = UploadedAttachment(name: receipt.name, path: receipt.path,
-                    size: receipt.size, mime: receipt.mime, isImage: receipt.isImage)
-                var items = stage.batch.items
-                items[index] = PersistedAttachmentDraft(id: item.id, name: ready.name, mime: ready.mime,
-                    byteCount: max(item.byteCount, ready.size),
-                    data: ready.size == item.byteCount ? Data() : item.data, state: .ready(ready),
-                    reuploading: item.reuploading)
-                var next = stage
-                next.batch = PersistedAttachmentBatch(version: stage.batch.version,
-                    sessionID: stage.batch.sessionID, items: items)
-                try next.validated(sessionID: sessionID)
-                guard let encoded = try? JSONEncoder().encode(next),
-                      store.saveOutboxAttachment(turnID: id, value: encoded).succeeded else {
-                    error = "附件上传结果未能保存，原始数据已保留，消息未提交。"
-                    return false
-                }
-                stage = next
-            }
-            guard !runtimeRetired, !suspended, !Task.isCancelled,
-                  let index = queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+        defer { attachmentPreparationID = nil }
+
+        let result = await outboxAttachmentDelivery.prepare(row, in: sessionID, store: store, service: api,
+            isCurrent: { [self] in
+                !runtimeRetired && !suspended && attachmentPreparationID == id &&
+                    queuedTurns.contains(where: { $0.id == id && $0.isUnsubmittedAdmission &&
+                        $0.stagedAttachments == row.stagedAttachments })
+            }, onDraftTransferred: { [self] ids in
+                settledLocalAttachmentIDs = ids
+            })
+        guard !runtimeRetired, !suspended, !Task.isCancelled else { return false }
+        switch result {
+        case .prepared(let attachments):
+            guard let index = queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   queuedTurns[index].stagedAttachments == row.stagedAttachments else { return false }
-            let ready = stage.batch.items.compactMap { item -> ChatAttachmentPayload? in
-                guard case .ready(let uploaded) = item.state else { return nil }
-                return ChatAttachmentPayload(uploaded: uploaded)
-            }
-            guard ready.count == stage.batch.items.count else { return false }
             var next = queuedTurns
-            next[index].attachments = ready
+            next[index].attachments = attachments
             next[index].stagedAttachments = []
-            guard commitQueueMutation(next) else { return false }
-            _ = store.saveOutboxAttachment(turnID: id, value: nil)
-            return true
-        } catch {
-            if !runtimeRetired && !suspended && !(error is CancellationError) {
-                self.error = "附件暂未上传，消息与原始数据已保留，可稍后重试。"
-            }
-            return false
+            return commitQueueMutation(next)
+        case .unavailable:
+            error = "待发附件无法读取，消息已保留，未提交。"
+        case .draftTransferFailed:
+            error = "附件草稿尚未安全转移，消息已保留，未提交。"
+        case .receiptWriteFailed:
+            error = "附件上传结果未能保存，原始数据已保留，消息未提交。"
+        case .uploadFailed:
+            error = "附件暂未上传，消息与原始数据已保留，可稍后重试。"
+        case .cancelled:
+            break
         }
+        return false
     }
 
     /// Dispatch the oldest eligible turn. The rest remain queued; each later
@@ -639,31 +584,12 @@ extension NativeChatModel {
                   wasPaused || !queueAutomaticDispatchPaused else { return false }
             return await flushQueuedIfNeeded(completedStreamID: completedStreamID, expectedTurnID: queued.id)
         }
-        // If the same queued turn was already accepted, the completion path
-        // removes it and advances the queue. Nothing else to do here.
-        if queued.delivery == .submitting && completedStreamID == nil {
-            return false
-        }
-        // Persist the in-flight state before the network request. Removing the
-        // turn first loses it if the process dies between this line and POST
-        // acceptance. A failure leaves the turn visible as uncertain rather
-        // than silently dispatching it a second time after relaunch.
-        // Capture the exact pre-POST boundary in the same durable write as the
-        // in-flight state. If the process dies at any point after this line,
-        // relaunch can prove delivery/absence instead of trusting the tap that
-        // asked to retry.
-        var submittingQueue = queuedTurns
-        submittingQueue[0].historyEnd = confirmedHistoryEnd
-        submittingQueue[0].knownIDs = Self.recoveryKnownIDs(in: buffer.messages)
-        submittingQueue[0].submittedAt = Date().timeIntervalSince1970
-        if api.carriesRunSubmissionIdentity {
-            // Reuse the identity allocated at admission, not a new one for
-            // each attempt or a later composer/model selection.
-            submittingQueue[0].submissionKey = queued.submissionKey ?? RunSubmissionIdentity.make()
-        } else { submittingQueue[0].submissionKey = nil }
-        submittingQueue[0].delivery = .submitting
-        // Do not send without a durable pre-POST boundary and delivery state.
-        guard commitQueueMutation(submittingQueue) else {
+        // Persist the exact pre-POST boundary before dispatch. A crash
+        // after this point restores an uncertain turn instead of resending it.
+        guard let submission = messageOutbox.preparingSubmission(id: queued.id,
+                  historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
+                  carriesSubmissionKey: api.carriesRunSubmissionIdentity),
+              commitQueueMutation(submission.entries) else {
             error = "无法安全保存待发送状态，未向服务器提交。请修复本地存储后重试。"
             return false
         }
@@ -926,21 +852,14 @@ extension NativeChatModel {
     @discardableResult
     private func commitQueueMutation(_ next: [ChatQueuedTurn]) -> Bool {
         guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
-        let result = MessageOutbox.persist(next, to: draftStore)
+        let result = commitOutboxSnapshot(next)
         guard result.succeeded else {
             recordLocalWrite(result, kind: .queue)
             pauseQueueForRecovery()
             error = "无法保存队列变更，原记录已保留；请检查本地存储。"
             return false
         }
-        let removedStages = queuedTurns.filter { old in
-            !old.stagedAttachments.isEmpty && !next.contains(where: { $0.id == old.id })
-        }
-        queuedTurns = next
         queueSaveFailed = false
-        for row in removedStages {
-            _ = draftStore?.saveOutboxAttachment(turnID: row.id, value: nil)
-        }
         return true
     }
 
@@ -1088,12 +1007,17 @@ extension NativeChatModel {
     /// Both composer and queue manager must dispatch the exact selected ID.
     /// Stale taps, refused reorder and asynchronous reconciliation never
     /// fall back to a different first item.
-    @discardableResult
-    func dispatchSelectedQueuedTurn(id: String) async -> Bool {
+    func canDispatchSelectedQueuedTurn(id: String) -> Bool {
         guard attachmentPreparationID == nil, !runtimeRetired, !reconciling, queueEditingTurnID == nil,
               !running, !submitting, !loading, !syncing, !stopping,
-              let selected = queuedTurns.first(where: { $0.id == id }),
-              selected.delivery != .submitting, selected.delivery != .accepted else { return false }
+              let selected = queuedTurns.first(where: { $0.id == id }) else { return false }
+        return selected.delivery != .submitting && selected.delivery != .accepted
+    }
+
+    @discardableResult
+    func dispatchSelectedQueuedTurn(id: String) async -> Bool {
+        guard canDispatchSelectedQueuedTurn(id: id),
+              let selected = queuedTurns.first(where: { $0.id == id }) else { return false }
         if let first = queuedTurns.first, first.id != id {
             moveQueuedTurn(id: id, before: first.id)
         }

@@ -325,7 +325,7 @@ final class NativeChatModel: ObservableObject {
     /// row, not this transient ticket, records what happened across restart.
     var serverQueueDeliveryID: String?
     @Published var attachmentPreparationID: String?
-    var outboxAttachmentUploadTask: Task<ChatAttachmentPayload, Error>?
+    let outboxAttachmentDelivery = MessageOutbox.AttachmentDelivery()
     @Published var settledLocalAttachmentIDs: [UUID] = []
     /// Presentation priority affects read-only polling, not send authority.
     var recoveryPresentationVisible = true
@@ -698,6 +698,12 @@ final class NativeChatModel: ObservableObject {
         get { messageOutbox.entries }
         set { messageOutbox.adopt(newValue) }
     }
+    func commitOutboxSnapshot(_ next: [ChatQueuedTurn]) -> LocalStoreWriteResult {
+        let result = messageOutbox.commit(next, to: draftStore)
+        if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
+        return result
+    }
+
     /// Runtime-only editor lease. No dispatch, reorder or delete while the
     /// user is editing a queued turn. It is not an implicit user-pause toggle.
     var queueEditingTurnID: String? {
