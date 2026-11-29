@@ -718,6 +718,26 @@ final class NativeChatModel: ObservableObject {
         return result
     }
 
+    /// A normal history refresh can prove a failed queued POST was accepted.
+    /// Remove its durable queue record at the same moment the local pending
+    /// bubble is settled, so a later "retry" cannot replay the same turn.
+    @discardableResult
+    func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
+        guard !queueRecoveryUnreadable else { return false }
+        let result = messageOutbox.acknowledgeDelivered(pending, in: draftStore)
+        guard result.succeeded else {
+            recordLocalWrite(result, record: .queuedTurns)
+            outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            pauseQueueForRecovery()
+            return false
+        }
+        recordSuccessfulLocalWrite(record: .queuedTurns)
+        if stageCleanupFailed {
+            error = "已确认消息送达；本地附件暂存尚未清理，请重新验证队列写入。"
+        }
+        return true
+    }
+
     /// Runtime-only editor lease. No dispatch, reorder or delete while the
     /// user is editing a queued turn. It is not an implicit user-pause toggle.
     var queueEditingTurnID: String? {

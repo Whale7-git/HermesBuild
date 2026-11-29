@@ -424,7 +424,8 @@ struct AttachmentComposerBar: View {
     var isLocked = false
     var showsPicker = true
     var showsItems = true
-    @Binding var launchPicker: Int
+    var launchPicker = 0
+    var onLaunchPickerReset: () -> Void = {}
     var launchPickerIntent: HomeAttachmentIntent?
     var onLaunchPickerPresented: (HomeAttachmentIntent) -> Void = { _ in }
     var onLaunchPickerFinished: (HomeAttachmentIntent) -> Void = { _ in }
@@ -539,7 +540,7 @@ struct AttachmentComposerBar: View {
             if presenting { onLaunchPickerPresented(intent) }
             else {
                 onLaunchPickerFinished(intent)
-                launchPicker = 0
+                onLaunchPickerReset()
             }
         }
         .confirmationDialog("添加附件", isPresented: $askAttachmentSource,

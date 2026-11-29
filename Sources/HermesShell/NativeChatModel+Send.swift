@@ -830,20 +830,6 @@ extension NativeChatModel {
         return true
     }
 
-    /// A normal history refresh can prove a failed queued POST was accepted.
-    /// Remove its durable queue record at the same moment the local pending
-    /// bubble is settled, so a later "retry" cannot replay the same turn.
-    @discardableResult
-    func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
-        guard !queueRecoveryUnreadable else { return false }
-        let result = messageOutbox.acknowledgeDelivered(pending, in: draftStore)
-        if result.succeeded {
-            outboxAttachmentDelivery.retainReceipts(for: queuedTurns)
-            recordSuccessfulLocalWrite(record: .queuedTurns)
-        }
-        return !stageCleanupFailed
-    }
-
     /// Publish a queue mutation only after the new complete snapshot is durable.
     /// All local acceptance and edits use the same verified snapshot write.
     @discardableResult
@@ -852,12 +838,17 @@ extension NativeChatModel {
         let result = commitOutboxSnapshot(next)
         guard result.succeeded else {
             recordLocalWrite(result, kind: .queue)
+            outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             pauseQueueForRecovery()
             error = "无法保存队列变更，原记录已保留；请检查本地存储。"
             return false
         }
+        recordSuccessfulLocalWrite(record: .queuedTurns)
+        if stageCleanupFailed {
+            error = "消息已保存；本地附件暂存尚未清理，请重新验证队列写入。"
+        }
         queueSaveFailed = false
-        return !stageCleanupFailed
+        return true
     }
 
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
@@ -1049,6 +1040,7 @@ extension NativeChatModel {
         let result = commitOutboxSnapshot(queuedTurns)
         guard result.succeeded else {
             recordLocalWrite(result, record: .queuedTurns)
+            outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             return result
         }
         recordSuccessfulLocalWrite(record: .queuedTurns)
