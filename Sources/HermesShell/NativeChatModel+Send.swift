@@ -142,7 +142,7 @@ extension NativeChatModel {
         next[index].automaticAfterStreamID = nil
         if !commitQueueMutation(next) {
             // Disk still records submitting: restore maps it to uncertain.
-            failClosedOutboxAfterPersistenceFailure()
+            failClosedOutboxEntryAfterPersistenceFailure(id: id)
         }
         pauseQueueForRecovery()
     }

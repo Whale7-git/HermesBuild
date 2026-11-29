@@ -737,6 +737,10 @@ final class NativeChatModel: ObservableObject {
         messageOutbox.failClosedAfterPersistenceFailure()
     }
 
+    func failClosedOutboxEntryAfterPersistenceFailure(id: String) {
+        messageOutbox.failClosedAfterPersistenceFailure(id: id)
+    }
+
     /// The Outbox storage setter stays private to this type. Extensions use
     /// this owner-level transaction to reconcile stage files and report any
     /// degraded cleanup without gaining broad write access to the Outbox.
