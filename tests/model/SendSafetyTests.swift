@@ -28,6 +28,7 @@ import Foundation
     var admittedSteerResult: AdmittedSteerResult = .accepted
     var failAdmittedSteer = false
     var admittedSteers: [(String, String, String)] = []
+    var onAdmittedSteer: (() -> Void)?
     var pendingApproval: CheckedContinuation<String?, Error>?
     var holdApproval = true
     var approvalOutcome: String?
@@ -161,6 +162,7 @@ import Foundation
     }
     func steerAdmittedNativeTurn(sessionID: String, runID: String,
                                  text: String) async throws -> AdmittedSteerResult {
+        onAdmittedSteer?()
         admittedSteers.append((sessionID, runID, text))
         if failAdmittedSteer { throw URLError(.networkConnectionLost) }
         return admittedSteerResult
@@ -628,7 +630,9 @@ import Foundation
     }
 
     // Exercise the production steer receipt and restart, not legacy steer.
-    for outcome in ["accepted", "refused", "unknown"] {
+    for (outcome, fromQueue) in ["accepted", "refused", "unknown"].flatMap({ outcome in
+        [(outcome, false), (outcome, true)]
+    }) {
         let suite = "HermesSteerReceipt-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -644,14 +648,28 @@ import Foundation
         let first = await model.acceptMessage()
         precondition(first)
         try await ModelTests.eventually { model.running && service.startCalls == 1 && model.queuedTurns.isEmpty }
-        model.sendMode = .steer
+        model.sendMode = fromQueue ? .queue : .steer
+        if fromQueue { model.setQueueAutomaticDispatchPaused(true) }
         service.admittedSteerResult = outcome == "refused" ? .refused : .accepted
         service.failAdmittedSteer = outcome == "unknown"
         model.draft = "guidance"
         let accepted = await model.acceptMessage()
-        precondition(accepted && model.draft.isEmpty &&
-                     service.admittedSteers.isEmpty &&
-                     MessageOutbox.restore(from: store).entries?.first?.steerRunID == "run-1")
+        precondition(accepted && model.draft.isEmpty && service.admittedSteers.isEmpty)
+        if fromQueue {
+            let turn = model.queuedTurns[0]
+            precondition(turn.isWaiting && model.canSteerQueuedTurn(id: turn.id))
+            let stale = await model.steerQueuedTurn(id: "a row no longer in the queue")
+            precondition(!stale && service.admittedSteers.isEmpty)
+            service.onAdmittedSteer = {
+                let saved = MessageOutbox.restore(from: store).entries?.first
+                precondition(saved?.id == turn.id && saved?.steerRunID == "run-1",
+                             "queue conversion must preserve durable message and Run identity before Steer")
+            }
+            let converted = await model.steerQueuedTurn(id: turn.id)
+            precondition(converted && model.queueUserPaused)
+        } else {
+            precondition(MessageOutbox.restore(from: store).entries?.first?.steerRunID == "run-1")
+        }
         try await ModelTests.eventually { !model.sendingWhileRunning && service.admittedSteers.count == 1 }
         precondition(service.admittedSteers[0].0 == "s" &&
                      service.admittedSteers[0].1 == "run-1" && service.startCalls == 1)

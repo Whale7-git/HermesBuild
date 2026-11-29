@@ -84,6 +84,13 @@ struct MessageOutbox: Equatable {
         entries = snapshot
     }
 
+    func indexOfSteerableTurn(_ id: String) -> Int? {
+        entries.firstIndex {
+            $0.id == id && $0.isUnsubmittedAdmission && $0.origin == .userInput &&
+            $0.attachments.isEmpty && $0.stagedAttachments.isEmpty && !$0.text.isEmpty
+        }
+    }
+
     /// Publish the snapshot only after the verified write. The durable queue
     /// drops its stage reference before the bytes become eligible for removal.
     mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {

@@ -228,6 +228,13 @@ struct ChatQueueManager: View {
                     .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
                               || !model.canDispatchSelectedQueuedTurn(id: turn.id)
                               || (turn.delivery == .waiting && !model.canSend))
+                    if model.canSteerQueuedTurn(id: turn.id) {
+                        Button {
+                            Task { await model.steerQueuedTurn(id: turn.id) }
+                        } label: {
+                            Label("补充给当前回复", systemImage: "arrow.turn.down.right")
+                        }
+                    }
                 }
                 .font(.caption)
                 .buttonStyle(.borderless)

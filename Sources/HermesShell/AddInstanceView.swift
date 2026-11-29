@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// 添加实例。两种后端形态字段不同，所以用同一个表单按选择切换，
-/// 而不是给网关单独做一个入口——用户心智里「加一个服务器」只有一件事。
+/// Adds or edits a Gateway connection. Retired instances remain readable.
 struct AddInstanceView: View {
     @ObservedObject var app: AppState
     let onClose: () -> Void
@@ -12,7 +11,6 @@ struct AddInstanceView: View {
     @State private var baseURL: String
     private let legacyConnection: Bool
     @State private var apiKey = ""
-    @State private var gatewayDataPath: String
     @State private var errorText: String?
     @State private var saving = false
     @State private var saveTask: Task<Void, Never>?
@@ -24,7 +22,6 @@ struct AddInstanceView: View {
         _name = State(initialValue: editing?.name ?? "")
         _baseURL = State(initialValue: editing?.baseURL ?? "")
         legacyConnection = editing?.backend == .webui
-        _gatewayDataPath = State(initialValue: editing?.gatewayDataPath ?? "")
     }
 
     var body: some View {
@@ -58,7 +55,7 @@ struct AddInstanceView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                      // No WebUI fallback field for newly created Gateway instances.
-                    } header: { Text("访问凭证与附件") }
+                    } header: { Text("访问凭证") }
                       footer: {
                         if editingID != nil {
                             Text("不填写则保留钥匙串中的原密钥；更改网关地址必须重新输入密钥。新地址或新密钥会在保存前验证。更换账号密钥会轮换旧账号缓存。")
@@ -67,14 +64,6 @@ struct AddInstanceView: View {
                         }
                     }
 
-                    Section {
-                        TextField("/opt/data", text: $gatewayDataPath)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    } header: { Text("网关侧数据目录（可选）") }
-                      footer: {
-                        Text("仅用于旧附件路径兼容。使用 Gateway Files API 上传的新附件不需要转换路径。")
-                    }
                 }
 
                 if let errorText {
@@ -107,7 +96,7 @@ struct AddInstanceView: View {
             saveTask = Task {
                 let result = await app.editInstance(
                     id: editingID, name: name, url: baseURL,
-                    replacementAPIKey: apiKey, gatewayDataPath: gatewayDataPath)
+                    replacementAPIKey: apiKey)
                 guard !Task.isCancelled else { return }
                 saving = false
                 saveTask = nil
@@ -119,8 +108,7 @@ struct AddInstanceView: View {
             return
         }
         let result = app.addInstance(name: name, url: baseURL, backend: .gateway,
-                                     apiKey: apiKey, webuiBaseURL: "",
-                                     gatewayDataPath: gatewayDataPath)
+                                     apiKey: apiKey, webuiBaseURL: "")
         switch result {
         case .success: onClose()
         case .failure(let message): errorText = message

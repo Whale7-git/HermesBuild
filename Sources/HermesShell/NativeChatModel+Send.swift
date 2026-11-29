@@ -13,10 +13,7 @@ extension NativeChatModel {
         guard !typed.isEmpty || !attachments.isEmpty || localBatch != nil else { return false }
         let origin: ChatSendOrigin = typed.isEmpty ? .systemPlaceholder : .userInput
         let text = typed.isEmpty ? Self.attachmentOnlyText : typed
-        let active: String?
-        if canSendWhileRunning, case .active(let run) = observedRun, streamID == run {
-            active = run
-        } else { active = nil }
+        let active = currentSteerRunID
         let id = "queued-" + UUID().uuidString
         let steer = sendMode == .steer && attachments.isEmpty && localBatch == nil ? active : nil
         let interrupt = sendMode == .interrupt ? active : nil
@@ -64,6 +61,33 @@ extension NativeChatModel {
         return true
     }
 
+    private var currentSteerRunID: String? {
+        guard canSendWhileRunning, case .active(let run) = observedRun, streamID == run else {
+            return nil
+        }
+        return run
+    }
+
+    func canSteerQueuedTurn(id: String) -> Bool {
+        currentSteerRunID != nil && messageOutbox.indexOfSteerableTurn(id) != nil &&
+            !queueRecoveryPaused && queueEditingTurnID == nil &&
+            attachmentPreparationID == nil && serverQueueDeliveryID == nil
+    }
+
+    @discardableResult
+    func steerQueuedTurn(id: String) async -> Bool {
+        guard canSteerQueuedTurn(id: id), let runID = currentSteerRunID,
+              let index = messageOutbox.indexOfSteerableTurn(id) else { return false }
+        var next = queuedTurns
+        next[index].delivery = .submitting
+        next[index].steerRunID = runID
+        next[index].submissionKey = nil
+        guard commitQueueMutation(next) else { return false }
+        sendingWhileRunning = true
+        await dispatchAdmittedSteer(id: id, runID: runID)
+        return true
+    }
+
     private func dispatchAdmittedSteer(id: String, runID: String) async {
         defer { sendingWhileRunning = false }
         guard !runtimeRetired,
@@ -83,7 +107,7 @@ extension NativeChatModel {
             var next = queuedTurns
             if result == .accepted {
                 next.remove(at: index)
-                if commitQueueMutation(next) { notice = "补充指令已送达。" }
+                if commitQueueMutation(next) { notice = "补充指令已加入当前回复。" }
             } else {
                 next[index].steerRunID = nil
                 next[index].delivery = .waiting
