@@ -70,12 +70,13 @@ struct MessageOutbox: Equatable {
     var saveFailed = false
     var clearRefusal: String?
     var storageHealth: OutboxStorageHealth = .ok
+    private(set) var stageCleanupFailed = false
 
     func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
         userPaused || recoveryPaused || pausePersistenceFailed
     }
     var hasUnresolvedDelivery: Bool {
-        disposition.unresolved || storageHealth != .ok
+        disposition.unresolved || storageHealth != .ok || stageCleanupFailed
     }
 
     /// Called only for a restored snapshot or a published model mutation.
@@ -99,126 +100,136 @@ struct MessageOutbox: Equatable {
         let retained = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
         let released = entries.filter { !$0.stagedAttachments.isEmpty && !retained.contains($0.id) }
         entries = next
+        var cleanupResult = LocalStoreWriteResult.ok
+        stageCleanupFailed = false
         for row in released {
-            _ = store?.saveOutboxAttachment(turnID: row.id, value: nil)
+            let result = store?.saveOutboxAttachment(turnID: row.id, value: nil) ?? .failed(.diskWrite)
+            if !result.succeeded {
+                // Accepted payloads live in the committed queue snapshot. A
+                // stale stage can be retired later, but its failed deletion
+                // must remain visible to the model's storage diagnostics.
+                storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+                stageCleanupFailed = true
+                cleanupResult = result
+                recordLocalWrite(result, record: .queuedTurns)
+            }
         }
-        return .ok
+        return cleanupResult
     }
 
-    /// All durable delivery credentials belong to this owner. The view model
-    /// publishes successful mutations and translates their storage results.
-    struct DeliveryLedger: Equatable {
-        var pendingSend: NativeChatModel.PendingSend?
-        var acceptedReceipt: ActiveTurnRecovery?
+    /// Queue entries and delivery receipts share one transactional owner.
+    /// Persistence results are reported by the owning model, never duplicated
+    /// into a second ledger object.
+    var pendingSend: NativeChatModel.PendingSend?
+    var acceptedReceipt: ActiveTurnRecovery?
 
-        mutating func commitPending(_ pending: NativeChatModel.PendingSend,
-                                    in store: ChatDraftStore?) -> LocalStoreWriteResult {
-            guard let data = try? JSONEncoder().encode(pending) else { return .failed(.encoding) }
-            let result = store?.savePending(data) ?? .ok
-            if result.succeeded { pendingSend = pending }
-            return result
-        }
+    mutating func commitPending(_ pending: NativeChatModel.PendingSend,
+                                in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        guard let data = try? JSONEncoder().encode(pending) else { return .failed(.encoding) }
+        let result = store?.savePending(data) ?? .ok
+        if result.succeeded { pendingSend = pending }
+        return result
+    }
 
-        mutating func persistPending(in store: ChatDraftStore?) -> LocalStoreWriteResult {
-            guard let pendingSend else { return .ok }
-            return commitPending(pendingSend, in: store)
-        }
+    mutating func persistPending(in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        guard let pendingSend else { return .ok }
+        return commitPending(pendingSend, in: store)
+    }
 
-        mutating func restorePending(_ pending: NativeChatModel.PendingSend?) {
-            pendingSend = pending
-        }
+    mutating func restorePending(_ pending: NativeChatModel.PendingSend?) {
+        pendingSend = pending
+    }
 
-        mutating func restoreAccepted(_ receipt: ActiveTurnRecovery?) {
-            acceptedReceipt = receipt
-        }
+    mutating func restoreAccepted(_ receipt: ActiveTurnRecovery?) {
+        acceptedReceipt = receipt
+    }
 
-        mutating func clearPending(expectedID: String, in store: ChatDraftStore?) -> LocalStoreWriteResult {
-            guard pendingSend?.id == expectedID else { return .failed(.corruptFile) }
-            let result = store?.savePending(nil) ?? .ok
-            if result.succeeded { pendingSend = nil }
-            return result
-        }
+    mutating func clearPending(expectedID: String, in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        guard pendingSend?.id == expectedID else { return .failed(.corruptFile) }
+        let result = store?.savePending(nil) ?? .ok
+        if result.succeeded { pendingSend = nil }
+        return result
+    }
 
-        mutating func replaceAccepted(_ receipt: ActiveTurnRecovery,
-                                      in store: ChatDraftStore?) -> LocalStoreWriteResult {
-            guard let data = try? JSONEncoder().encode(receipt) else { return .failed(.encoding) }
-            let result = store?.saveActiveRun(data) ?? .ok
-            if result.succeeded { acceptedReceipt = receipt }
-            return result
-        }
+    mutating func replaceAccepted(_ receipt: ActiveTurnRecovery,
+                                  in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        guard let data = try? JSONEncoder().encode(receipt) else { return .failed(.encoding) }
+        let result = store?.saveActiveRun(data) ?? .ok
+        if result.succeeded { acceptedReceipt = receipt }
+        return result
+    }
 
-        mutating func clearAccepted(expected receipt: ActiveTurnRecovery,
-                                    in store: ChatDraftStore?) -> LocalStoreWriteResult {
-            guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
-            let result = store?.saveActiveRun(nil) ?? .ok
-            if result.succeeded { acceptedReceipt = nil }
-            return result
-        }
+    mutating func clearAccepted(expected receipt: ActiveTurnRecovery,
+                                in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
+        let result = store?.saveActiveRun(nil) ?? .ok
+        if result.succeeded { acceptedReceipt = nil }
+        return result
+    }
 
-        func acceptedReceipt(runID: String, historyEnd: Int?, knownIDs: Set<String>,
-                             text: String, attachments: [ChatAttachmentPayload],
-                             command: ChatSlashCommand.Match?) -> ActiveTurnRecovery {
-            var receipt = ActiveTurnRecovery(
-                runID: runID, historyEnd: historyEnd, knownIDs: knownIDs, text: text,
-                attachmentPaths: Set(attachments.map(\.path)),
-                pendingSendID: pendingSend?.id, queuedTurnID: pendingSend?.queuedTurnID,
-                submissionKey: pendingSend?.submissionKey, submittedAt: pendingSend?.createdAt)
-            if let command, attachments.isEmpty {
-                switch command.kind {
-                case .compress, .reset: receipt.commandAllowsEmptyReply = true
-                case .other: break
-                }
+    func acceptedReceipt(runID: String, historyEnd: Int?, knownIDs: Set<String>,
+                         text: String, attachments: [ChatAttachmentPayload],
+                         command: ChatSlashCommand.Match?) -> ActiveTurnRecovery {
+        var receipt = ActiveTurnRecovery(
+            runID: runID, historyEnd: historyEnd, knownIDs: knownIDs, text: text,
+            attachmentPaths: Set(attachments.map(\.path)),
+            pendingSendID: pendingSend?.id, queuedTurnID: pendingSend?.queuedTurnID,
+            submissionKey: pendingSend?.submissionKey, submittedAt: pendingSend?.createdAt)
+        if let command, attachments.isEmpty {
+            switch command.kind {
+            case .compress, .reset: receipt.commandAllowsEmptyReply = true
+            case .other: break
             }
-            return receipt
         }
+        return receipt
+    }
 
-        mutating func acknowledgeDelivered(_ pending: NativeChatModel.PendingSend,
-                                           in store: ChatDraftStore?) -> LocalStoreWriteResult {
-            guard let id = pending.queuedTurnID else { return .ok }
-            guard let index = entries.firstIndex(where: { $0.id == id }) else { return .ok }
-            guard entries[index].needsReconcile,
-                  entries[index].submissionKey == pending.submissionKey else { return .failed(.corruptFile) }
+    mutating func acknowledgeDelivered(_ pending: NativeChatModel.PendingSend,
+                                       in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        guard let id = pending.queuedTurnID else { return .ok }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return .ok }
+        guard entries[index].needsReconcile,
+              entries[index].submissionKey == pending.submissionKey else { return .failed(.corruptFile) }
+        var next = entries
+        next.remove(at: index)
+        return commit(next, to: store)
+    }
+
+    /// Commit the queue removal first so a failed write cannot erase the
+    /// pre-POST evidence. A surviving accepted receipt makes restart safe.
+    mutating func settleAccepted(_ receipt: ActiveTurnRecovery,
+                                 in store: ChatDraftStore?) -> (result: LocalStoreWriteResult,
+                                                                failedRecord: LocalDataRecord?) {
+        guard acceptedReceipt == receipt else { return (.failed(.corruptFile), .activeRun) }
+        if let pending = pendingSend, pending.id == receipt.pendingSendID,
+           pending.submissionKey != receipt.submissionKey { return (.failed(.corruptFile), .pendingSend) }
+        if let id = receipt.queuedTurnID,
+           let index = entries.firstIndex(where: { $0.id == id }) {
+            let row = entries[index]
+            guard row.submissionKey == receipt.submissionKey,
+                  row.needsReconcile ||
+                    (row.delivery == .accepted && row.acceptedRunID == receipt.runID)
+            else { return (.failed(.corruptFile), .queuedTurns) }
             var next = entries
             next.remove(at: index)
-            return commit(next, to: store)
-        }
-
-        /// Commit the queue removal first so a failed write cannot erase the
-        /// pre-POST evidence. A surviving accepted receipt makes restart safe.
-        mutating func settleAccepted(_ receipt: ActiveTurnRecovery,
-                                     in store: ChatDraftStore?) -> (result: LocalStoreWriteResult,
-                                                                    failedRecord: LocalDataRecord?) {
-            guard acceptedReceipt == receipt else { return (.failed(.corruptFile), .activeRun) }
-            if let pending = pendingSend, pending.id == receipt.pendingSendID,
-               pending.submissionKey != receipt.submissionKey { return (.failed(.corruptFile), .pendingSend) }
-            if let id = receipt.queuedTurnID,
-               let index = entries.firstIndex(where: { $0.id == id }) {
-                let row = entries[index]
-                guard row.submissionKey == receipt.submissionKey,
-                      row.needsReconcile ||
-                        (row.delivery == .accepted && row.acceptedRunID == receipt.runID)
-                else { return (.failed(.corruptFile), .queuedTurns) }
-                var next = entries
-                next.remove(at: index)
-                if index == 0, !next.isEmpty, next[0].delivery == .waiting {
-                    next[0].automaticAfterStreamID = receipt.runID
-                }
-                let result = commit(next, to: store)
-                guard result.succeeded else { return (result, .queuedTurns) }
+            if index == 0, !next.isEmpty, next[0].delivery == .waiting {
+                next[0].automaticAfterStreamID = receipt.runID
             }
-            if let pending = pendingSend, pending.id == receipt.pendingSendID {
-                return (clearPending(expectedID: pending.id, in: store), .pendingSend)
-            }
-            return (.ok, nil)
+            let result = commit(next, to: store)
+            guard result.succeeded else { return (result, .queuedTurns) }
         }
+        if let pending = pendingSend, pending.id == receipt.pendingSendID {
+            return (clearPending(expectedID: pending.id, in: store), .pendingSend)
+        }
+        return (.ok, nil)
+    }
 
-        func markingUncertain(id: String) -> [ChatQueuedTurn]? {
-            guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
-            var next = entries
-            next[index].delivery = .uncertain
-            next[index].automaticAfterStreamID = nil
-            return next
-        }
+    func markingUncertain(id: String) -> [ChatQueuedTurn]? {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
+        var next = entries
+        next[index].delivery = .uncertain
+        next[index].automaticAfterStreamID = nil
+        return next
     }
 
     struct Submission {

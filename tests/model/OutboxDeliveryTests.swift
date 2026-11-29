@@ -278,6 +278,8 @@ extension ModelTests {
         precondition(first.model.queuedTurns.isEmpty && first.model.pendingSend == nil &&
             first.model.activeTurnRecovery?.attachmentPaths == Set(fixture.expectedPayloads.map(\.path)),
             "an obsolete stage cannot roll back the durably submitted queue or accepted receipt")
+        precondition(first.model.outboxStorageHealth != .ok && first.model.queuePersistenceFailed,
+            "a failed stale-stage deletion remains visible until the storage has actually recovered")
         first.model.disconnect()
 
         let recovered = OutboxAttachmentModel(sessionID: fixture.sessionID,

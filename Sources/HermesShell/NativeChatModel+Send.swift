@@ -836,10 +836,12 @@ extension NativeChatModel {
     @discardableResult
     func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
         guard !queueRecoveryUnreadable else { return false }
-        let result = outboxDeliveryLedger.acknowledgeDelivered(pending, in: draftStore)
-        if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: queuedTurns) }
-        else { recordLocalWrite(result, record: .queuedTurns) }
-        return result.succeeded
+        let result = messageOutbox.acknowledgeDelivered(pending, in: draftStore)
+        if result.succeeded {
+            outboxAttachmentDelivery.retainReceipts(for: queuedTurns)
+            recordSuccessfulLocalWrite(record: .queuedTurns)
+        }
+        return !messageOutbox.stageCleanupFailed
     }
 
     /// Publish a queue mutation only after the new complete snapshot is durable.
@@ -855,7 +857,7 @@ extension NativeChatModel {
             return false
         }
         queueSaveFailed = false
-        return true
+        return !messageOutbox.stageCleanupFailed
     }
 
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
@@ -1314,7 +1316,7 @@ extension NativeChatModel {
             // 这里只写 `pending`，不写 `historyFresh`：错误的类型看起来像「读失败」，
             // 但它断言的是「服务端可能已经执行了这轮工具调用」。按错误类型归到历史
             // 新鲜度会立刻放开 canSend，用户重发即重复执行。
-            // 明确被拒（400/401）暂不单独分流：`SendGate` 里没有「被拒」这一值，
+            // 明确被拒（400/401）仍保留原提交证据，不推断远端已受理或缺席。
             // 而 401 不能证明这次 POST 没被受理（见 handleAuthenticationFailure），
             // 409 更是服务端已换会话、POST 其实已生效。宁可多锁一次会话，
             // 也不在这里引入任何可重发路径。
