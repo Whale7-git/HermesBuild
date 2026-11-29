@@ -363,11 +363,18 @@ extension ModelTests {
         do {
             let queueRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: queueRoot) }
-            let writes = AtomicReadBackCounter()
             let queueFiles = LocalDataFileStore(instanceID: "queue-fault", accountScope: "account",
                 sessionID: "test", rootDirectory: queueRoot,
                 destinationReadBackVerifier: { url, data in
-                    if url.lastPathComponent.hasPrefix("queue-"), writes.next() >= 3 { return false }
+                    // Reserve-only and PendingSend persistence precede this
+                    // boundary. Reject exactly the durable `.submitting`
+                    // transition, so the POST and accepted receipt occur
+                    // before queue retirement fails.
+                    if url.lastPathComponent.hasPrefix("queue-"),
+                       let queued = ChatSendQueueCodec.decode(data),
+                       queued.first?.id == "first", queued.first?.delivery == .submitting {
+                        return false
+                    }
                     return (try? Data(contentsOf: url)) == data
                 })
             let queueStore = ChatDraftStore(instanceID: "queue-fault", accountScope: "account",
