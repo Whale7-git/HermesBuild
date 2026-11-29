@@ -296,6 +296,7 @@ import Foundation
             _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
             reopened.requestOutboxDispatch()
             await Task.yield()
+            print("FIFO_RESTART_DIAGNOSTIC posts=\(service.startCalls) fifo=\(service.canonicalFIFORequests.count) run=\(reopened.streamID ?? "-") queue=\(reopened.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-"):\($0.submissionKey ?? "-")" }) active=\(service.active ?? "-") paused=\(reopened.queueRecoveryPaused) receipt=\(reopened.activeTurnRecovery?.runID ?? "-")")
             precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
                          reopened.queuedTurns.first?.id == queuedID &&
                          reopened.queuedTurns.first?.delivery == .uncertain,
