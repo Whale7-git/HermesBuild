@@ -1466,11 +1466,11 @@ extension ModelTests {
             // （任务书 4.4）。同一段里 783 行对同一份 receipt 的断言是 `canSend`
             // ——更不确定的 probe 反而放行，说明 772 钉的是错的那条。
             //
-            // 这里只断言 `!uncertain`：GET 失败时 `readOnly` 还停在初始值 true
-            // （从未被服务端确认过就当成只读），`canSend` 因此仍为 false。那是
-            // 「未知冒充只读」，属于 ChatFacts 拆分（S2）的范围，不在 S1 动。
-            precondition(!first.uncertain && service.startCalls == 0,
-                         "a confirmed terminal must not stay uncertain when the final GET fails")
+            // Content availability is not execution authority. Once the exact
+            // terminal is confirmed and local delivery evidence is retired, a
+            // failed final content GET cannot relock the writable session.
+            precondition(!first.uncertain && first.canSend && service.startCalls == 0,
+                         "a confirmed terminal stays sendable when the final GET fails")
             first.disconnect()
             let durable = try JSONDecoder().decode(ActiveTurnRecovery.self,
                 from: store.loadActiveRun().value!)

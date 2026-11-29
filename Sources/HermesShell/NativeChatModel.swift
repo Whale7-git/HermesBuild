@@ -133,8 +133,11 @@ final class NativeChatModel: ObservableObject {
     /// back after a later successful write; that does not make the failed run
     /// recoverable after relaunch.
     @Published var runRecoveryNoticeShown = false
-    /// 后端声明这段历史只读（联网核对完成前也一律只读）。与相位正交。
-    @Published var readOnly = true
+    /// The latest authoritative snapshot may mark this session read-only.
+    /// A failed content read is not authority to make a writable session
+    /// read-only; execution and local delivery evidence remain the mutation
+    /// owners until a successful snapshot says otherwise.
+    @Published var readOnly = false
     /// Cached authoritative Gateway evidence, not an admission state machine.
     @Published var observedRun: GatewayRunObservation = .none
     /// Exact terminal observed Run awaiting an independent successor check.

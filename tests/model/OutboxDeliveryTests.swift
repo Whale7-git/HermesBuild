@@ -812,18 +812,20 @@ extension ModelTests {
         let restarted = NativeChatModel(
             sessionID: sessionID, api: restartedService, draftStore: store)
         await restarted.load()
-        precondition(restarted.queuedTurns.isEmpty &&
-            restarted.pendingSend == nil &&
-            restarted.activeTurnRecovery == nil &&
-            !restarted.queueRecoveryPaused &&
-            !restarted.historyFresh &&
-            restarted.readOnly &&
-            !restarted.canSend &&
-            restarted.canAcceptMessage,
-            "retiring deleted evidence must not invent fresh history or remote write permission")
-        restarted.readOnly = false
+        precondition(restarted.queuedTurns.isEmpty,
+                     "restart keeps the explicitly removed queue retired")
+        precondition(restarted.pendingSend == nil,
+                     "restart keeps the explicitly removed pending evidence retired")
+        precondition(restarted.activeTurnRecovery == nil,
+                     "restart keeps the explicitly removed accepted receipt retired")
+        precondition(!restarted.queueRecoveryPaused,
+                     "restart retires the local recovery pause after exact evidence removal")
+        precondition(!restarted.historyFresh,
+                     "restart does not invent fresh remote history")
         precondition(restarted.canSend,
-                     "explicit writable evidence permits the next message without replaying deleted evidence")
+                     "a failed content read cannot lock a locally proven writable session")
+        precondition(restarted.canAcceptMessage,
+                     "message acceptance remains independent of history availability")
         restarted.draft = "next safe \(suffix)"
         let admitted = await restarted.acceptMessage()
         precondition(admitted)

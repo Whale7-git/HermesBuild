@@ -284,31 +284,30 @@ extension NativeChatModel {
         }
     }
 
-    /// A content error cannot erase a separately observed active or
-    /// unavailable Run. Without independent evidence, retain the conservative
-    /// legacy recovery behavior. Never manufacture an idle state on error.
+    /// A content error cannot erase a separately observed execution fact. When
+    /// execution evidence was unavailable, leave the existing execution state
+    /// untouched. Message content is not authority to invent an unknown Run,
+    /// and durable local delivery evidence independently keeps mutation closed.
     private func preserveExecutionOnHistoryFailure(_ evidence: SessionRunEvidence?) {
         historyFresh = false
-        if let evidence {
-            switch evidence.evidence {
-            case .active(let id):
-                if activeTurnRecovery == nil || activeTurnRecovery?.runID == id {
-                    observedRun.observe(.active(runID: id))
-                } else {
-                    observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
-                }
-                return
-            case .unknown:
-                observedRun.observe(.unknown(runID: evidence.unavailableRunID ?? activeTurnRecovery?.runID))
-                return
-            case .absent:
-                break
+        guard let evidence else { return }
+        switch evidence.evidence {
+        case .active(let id):
+            if activeTurnRecovery == nil || activeTurnRecovery?.runID == id {
+                observedRun.observe(.active(runID: id))
+            } else {
+                observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
             }
+            return
+        case .unknown:
+            observedRun.observe(.unknown(runID: evidence.unavailableRunID ?? activeTurnRecovery?.runID))
+            return
+        case .absent:
+            break
         }
-        if case .settled = observedRun { return }
-        if activeTurnRecovery == nil, pendingSend == nil, !readOnly,
-           !recoveryRecordsUnreadable, api.settledTerminalRunID(sessionID: sessionID) != nil { return }
-        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
+        // Positive absence is not a completion proof for a durable receipt.
+        // Durable delivery evidence independently blocks a new mutation while
+        // leaving the previously observed execution fact intact.
     }
 
     func loadOlder() async {
