@@ -2026,7 +2026,8 @@ import Foundation
     _ = try batch.append(name: "first.txt", mime: "text/plain", data: Data("one".utf8))
     _ = try batch.append(name: "second.txt", mime: "text/plain", data: Data("two".utf8))
     let draft = batch.persistedValue
-    precondition(store.saveAttachmentDraft(try JSONEncoder().encode(draft)).succeeded)
+    let encodedDraft = try JSONEncoder().encode(draft)
+    precondition(store.saveAttachmentDraft(encodedDraft).succeeded)
     let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
     model.readOnly = true
     let accepted = await model.acceptMessage(localAttachments: draft)
