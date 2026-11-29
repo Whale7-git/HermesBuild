@@ -1084,6 +1084,22 @@ import Foundation
         precondition(!model.commitQueuedTurnEdit(id: second.id, composerText: "  "))
         model.cancelQueuedTurnEdit(id: second.id)
         precondition(model.queuedTurns[1] == second)
+        precondition(model.queueEditingTurnID == nil && !model.queueUserPaused,
+                     "cancelling an editor releases only its own lease, not a user pause")
+        model.setQueueAutomaticDispatchPaused(true)
+        precondition(model.beginQueuedTurnEdit(id: second.id) != nil)
+        model.cancelQueuedTurnEdit(id: second.id)
+        precondition(model.queueEditingTurnID == nil && model.queueUserPaused,
+                     "closing the queue editor preserves the independent user pause")
+        model.setQueueAutomaticDispatchPaused(false)
+        precondition(model.beginQueuedTurnEdit(id: second.id) != nil)
+        // ChatQueueManager disappearance only detaches its view. It must not
+        // call cancelQueuedTurnEdit or otherwise clear this runtime lease.
+        precondition(model.queueEditingTurnID == second.id)
+        precondition(model.queuedTurns[1] == second)
+        precondition(ChatQueueDispatchPlan.make(turns: model.queuedTurns,
+            completedStreamID: "exact-run", paused: false, editing: true) == .blocked)
+        model.cancelQueuedTurnEdit(id: second.id)
         var unknown = second
         unknown.delivery = .uncertain
         model.setQueuedTurns([unknown])
