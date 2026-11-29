@@ -135,22 +135,20 @@ extension ModelTests {
 
         // MARK: - T04 结算后必须真的能发下一条
 
-        // 结算成功 = uncertain 清空；这里固定住「终态 + 无未决事务」时
-        // 新消息必须被允许，而不是只看某个布尔值。
-        let settledFacts = ChatFacts(readOnly: false, uncertain: false, suspended: false,
-                                     reconciling: false, hasPendingSend: false,
-                                     pendingAbsent: false,
-                                     sendingWhileRunning: false)
-        expect(ChatPhase.idle.allowsNewTurn(settledFacts),
-               "T04 a settled idle session must allow the next message")
-
-        // 仍然不确定时保持锁定（这是刻意保留的安全边界，不是遗漏）
-        let uncertainFacts = ChatFacts(readOnly: false, uncertain: true, suspended: false,
-                                       reconciling: false, hasPendingSend: false,
-                                       pendingAbsent: false,
-                                       sendingWhileRunning: false)
-        expect(!ChatPhase.idle.allowsNewTurn(uncertainFacts),
-               "T04 a genuinely unresolved session must still be locked")
+        // Test the actual production policy, not the retired duplicate
+        // ChatFacts/ChatPhase admission predicates. The separate asynchronous
+        // recovery tests verify an actual subsequent POST after settlement.
+        let model = NativeChatModel(sessionID: "s1", api: FakeChatService())
+        model.readOnly = false
+        model.transition(to: .idle)
+        model.gate.observeRun(.settled(runID: "run-1", outcome: .completed))
+        expect(model.canSend && model.canAcceptMessage,
+               "T04 a settled idle session allows network dispatch and local admission")
+        model.gate.resetRunForNewTransaction()
+        model.gate.observeRun(.unknown(runID: "run-2"))
+        expect(!model.canSend && model.canAcceptMessage,
+               "T04 unknown execution prevents unsafe POST, not local acceptance")
+        model.disconnect()
 
         if failures.isEmpty {
             print("PASS runsettlement (\(checks) checks)")
