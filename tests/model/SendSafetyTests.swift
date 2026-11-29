@@ -244,7 +244,7 @@ import Foundation
         service.canonicalFIFO = true
         service.holdCanonicalStart = true
         service.holdCanonicalFIFO = true
-        var model: NativeChatModel! = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
         var successor: NativeChatModel?
         let key = ConversationRuntimeRegistry.Key(instanceID: "fifo-interruption",
             accountScope: "account", sessionID: "s")
