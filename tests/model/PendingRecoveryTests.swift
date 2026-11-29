@@ -1462,7 +1462,12 @@ extension ModelTests {
             service.failHistoryAfterProbe = true
             let first = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await first.load()
-            try await eventually { first.activeTurnRecovery?.terminalStatus == .failed }
+            try await eventually {
+                first.activeTurnRecovery == nil &&
+                    first.archivedRunReplies.contains {
+                        $0.runID == "verified-run" && $0.outcome == .failed
+                    }
+            }
             // 终态由 exact-Run 接口确认并已落盘，这一轮就结束了。后面那次
             // 「取回复正文」的 GET 失败只影响显示，不该再让会话处于「不确定」
             // （任务书 4.4）。同一段里 783 行对同一份 receipt 的断言是 `canSend`
@@ -1474,15 +1479,18 @@ extension ModelTests {
             precondition(!first.uncertain && first.canSend && service.startCalls == 0,
                          "a confirmed terminal stays sendable when the final GET fails")
             first.disconnect()
-            let durable = try JSONDecoder().decode(ActiveTurnRecovery.self,
-                from: store.loadActiveRun().value!)
-            precondition(durable.terminalStatus == .failed)
+            precondition(store.loadActiveRun().value == nil,
+                         "the terminal receipt retires only after its protected archive is durable")
             let resumedService = PendingRecoveryService()
-            resumedService.probeResults = [.unknown]
+            resumedService.carriesRunSubmissionIdentity = true
+            resumedService.separatesRunAndHistory = true
+            resumedService.failHistory = true
             let resumed = NativeChatModel(sessionID: "test", api: resumedService, draftStore: store)
             await resumed.load()
-            try await eventually { resumed.activeTurnRecovery == nil }
-            precondition(resumed.notice == RunTerminalStatus.failed.notice)
+            precondition(resumed.activeTurnRecovery == nil &&
+                         resumed.archivedRunReplies.contains {
+                             $0.runID == "verified-run" && $0.outcome == .failed
+                         })
             precondition(resumed.canSend && resumedService.probeCalls == 0
                 && resumedService.startCalls == 0)
             resumed.disconnect()
