@@ -258,17 +258,21 @@ extension ModelTests {
         await reopened.load()
         guard let recovered = reopened.pendingSend else { preconditionFailure("missing restored PendingSend") }
         let recoveredReservation = reopened.queuedTurns.first
-        precondition(recovered.queuedTurnID == original.id &&
-            recovered.id == original.localMessageID &&
-            recovered.submissionKey == recoveredReservation?.submissionKey &&
-            recovered.submissionKey == reserved.submissionKey &&
-            recovered.text == reserved.text &&
+        precondition(recovered.queuedTurnID == original.id,
+            "cold recovery preserves the exact queued turn identity")
+        precondition(recovered.id == original.localMessageID,
+            "cold recovery preserves the exact local message identity")
+        precondition(recovered.submissionKey == recoveredReservation?.submissionKey &&
+            recovered.submissionKey == reserved.submissionKey,
+            "cold recovery preserves the exact submission key")
+        precondition(recovered.text == reserved.text &&
             recovered.attachments == reserved.attachments &&
-            recovered.composerText == reserved.composerText &&
-            recovered.historyEnd == reserved.historyEnd &&
+            recovered.composerText == reserved.composerText,
+            "cold recovery preserves the exact request content and attachments")
+        precondition(recovered.historyEnd == reserved.historyEnd &&
             recovered.knownIDs == reserved.knownIDs &&
             recovered.createdAt == reserved.submittedAt,
-            "cold recovery rebuilds a PendingSend instead of inventing a new request")
+            "cold recovery preserves the exact delivery evidence and timestamp")
         let replay = await reopened.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
             store.loadOutboxAttachment(turnID: original.id).value != nil &&
