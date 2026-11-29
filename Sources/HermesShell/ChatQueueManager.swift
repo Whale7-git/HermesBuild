@@ -262,7 +262,7 @@ struct ChatQueueManager: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("编辑第 \(index + 1) 条排队消息")
                 .font(.subheadline.weight(.semibold))
-            TextEditor(text: $editingText)
+            TextEditor(text: $editor.editingText)
                 .font(.body)
                 .frame(minHeight: 100, maxHeight: 220)
                 .accessibilityLabel("排队消息正文")
