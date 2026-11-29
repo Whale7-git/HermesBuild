@@ -276,12 +276,21 @@ var transcriptPublications = 0
         await settlingModel.send()
         while !settlingService.terminalHistoryEntered { await Task.yield() }
         settlingModel.draft = "B"
-        await settlingModel.send()
-        precondition(settlingService.startCalls == 1 && !settlingModel.canSend,"terminal history must settle before permitting next send")
-        while settlingModel.reconciling { await Task.yield() }
-        precondition(settlingModel.canSend && settlingModel.draft == "B")
+        let acceptedFollowUp = await settlingModel.send()
+        precondition(acceptedFollowUp && settlingModel.draft.isEmpty &&
+                     settlingModel.queuedTurns.last?.text == "B" && settlingService.startCalls == 1,
+                     "legacy history reconciliation may delay dispatch, but cannot reject local acceptance")
+        try await eventually { !settlingModel.reconciling }
+        // The legacy dispatcher may already have consumed the exact queue
+        // entry; either way the accepted text must be represented once.
+        if settlingService.startCalls == 1 {
+            precondition(settlingModel.queuedTurns.map(\.text) == ["B"])
+            _ = await settlingModel.flushQueuedIfNeeded()
+        }
+        try await eventually { settlingService.startCalls == 2 }
+        precondition(settlingService.acceptedText == "B")
         settlingModel.disconnect()
-        print("MODEL_PASS terminal/history reconciliation holds send lock")
+        print("MODEL_PASS local acceptance during history reconciliation and actual follow-up POST")
         let resumeService = FakeChatService()
         let resumeModel = NativeChatModel(sessionID:"test",api:resumeService)
         await resumeModel.load()

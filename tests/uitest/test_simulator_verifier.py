@@ -258,8 +258,10 @@ class SimulatorPlanTests(unittest.TestCase):
         self.assertNotIn(".textContentType(.password)", gateway_field)
         login_settings = (root / "Sources" / "HermesShell" /
                           "LoginSettings.swift").read_text()
-        self.assertIn(".textContentType(isGateway ? nil : .password)",
-                      login_settings)
+        self.assertIn('SecureField("网关 API 密钥"', login_settings)
+        self.assertIn(".textContentType(nil)", login_settings)
+        self.assertNotIn(".textContentType(.password)", login_settings)
+        self.assertNotIn("AttachmentWebUILoginView", login_settings)
 
     def test_settings_declines_real_ios_password_autofill_interruption(self):
         root = Path(__file__).resolve().parents[2]
