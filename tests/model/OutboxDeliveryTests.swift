@@ -650,21 +650,56 @@ extension ModelTests {
         try Data().write(to: failQueueWrite)
 
         let model = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
+        let restoredTurn = try XCTUnwrap(model.queuedTurns.first)
+        precondition(restoredTurn.id == turn.id &&
+            restoredTurn.delivery == .uncertain &&
+            restoredTurn.submissionKey == key,
+            "cold recovery normalizes an in-flight queue row to uncertain")
         model.setQueuedTurns([turn])
-        precondition(!model.settleAcceptedReceipt(receipt) && model.pendingSend == nil &&
-            model.queuedTurns == [turn] && model.activeTurnRecovery == nil,
-            "a failed repeated queue write is retryable without discarding the accepted receipt")
-        precondition(store.loadActiveRun().value != nil && store.loadPending().value == nil)
+        precondition(model.queuedTurns == [restoredTurn],
+            "a stale submitting snapshot cannot rewrite the recovered in-flight row")
+        precondition(!model.settleAcceptedReceipt(receipt) &&
+            model.pendingSend == pending &&
+            model.queuedTurns == [restoredTurn] &&
+            model.activeTurnRecovery == receipt &&
+            model.queueAutomaticDispatchPaused &&
+            model.outboxStorageHealth != .ok,
+            "a failed queue retirement preserves every exact transaction record and pauses dispatch")
+        let failedPending = store.loadPending().value.flatMap {
+            try? JSONDecoder().decode(NativeChatModel.PendingSend.self, from: $0)
+        }
+        let failedReceipt = store.loadActiveRun().value.flatMap {
+            try? JSONDecoder().decode(ActiveTurnRecovery.self, from: $0)
+        }
+        let failedQueue = store.loadQueued().flatMap(ChatSendQueueCodec.decode)
+        precondition(failedPending == pending && failedReceipt == receipt &&
+            failedQueue == [turn],
+            "a failed queue retirement leaves the exact durable transaction unchanged")
         model.disconnect()
 
         let restored = NativeChatModel(sessionID: sessionID, api: DeliveryPolicyService(), draftStore: store)
-        precondition(restored.activeTurnRecovery?.runID == "accepted-run" &&
-            restored.pendingSend == nil && restored.queuedTurns == [turn],
-            "the accepted Run, not a stale pre-POST record, owns cold recovery")
+        precondition(restored.activeTurnRecovery == receipt &&
+            restored.pendingSend == pending &&
+            restored.queuedTurns == [restoredTurn] &&
+            restored.queueAutomaticDispatchPaused,
+            "cold recovery restores pending, accepted Run and normalized queue evidence")
         try FileManager.default.removeItem(at: failQueueWrite)
-        precondition(restored.settleAcceptedReceipt(receipt) && restored.queuedTurns.isEmpty)
+        precondition(restored.settleAcceptedReceipt(receipt) &&
+            restored.queuedTurns.isEmpty &&
+            restored.pendingSend == nil &&
+            restored.activeTurnRecovery == receipt,
+            "retry retires only the queue and pending evidence while retaining the accepted Run")
+        precondition(store.loadPending().value == nil &&
+            store.loadActiveRun().value.flatMap {
+                try? JSONDecoder().decode(ActiveTurnRecovery.self, from: $0)
+            } == receipt,
+            "the accepted receipt remains durable until terminal archive retirement")
+        precondition(restored.clearAcceptedTurnRecovery() &&
+            restored.activeTurnRecovery == nil &&
+            store.loadActiveRun().value == nil,
+            "terminal retirement owns the final accepted-receipt removal")
         restored.disconnect()
-        print("OUTBOX_ACCEPTED_RETIREMENT_PASS failed queue retirement preserves active Run evidence for restart")
+        print("OUTBOX_ACCEPTED_RETIREMENT_PASS failed queue retirement preserves exact transaction evidence for restart")
     }
 
     @MainActor static func outboxAttachmentAcceptanceTests() async throws {
