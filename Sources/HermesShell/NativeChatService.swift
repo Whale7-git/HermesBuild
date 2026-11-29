@@ -40,6 +40,7 @@ struct RunRecoveryCapabilities: Equatable, Sendable {
 
 @MainActor
 protocol NativeChatService:AnyObject {
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload
     func requiresAuthentication(after error: Error) -> Bool
     /// The latest run-recovery write failed, so this process can still avoid a
     /// duplicate POST but a relaunch may not know which run is active.
@@ -122,6 +123,9 @@ protocol NativeChatService:AnyObject {
 }
 
 extension NativeChatService {
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+        throw NativeChatServiceError.attachmentsUnsupported
+    }
     func enqueueAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
         submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? { nil }

@@ -322,6 +322,9 @@ final class NativeChatModel: ObservableObject {
     /// One transport owner for concurrent server FIFO admission. The durable
     /// row, not this transient ticket, records what happened across restart.
     var serverQueueDeliveryID: String?
+    @Published var attachmentPreparationID: String?
+    var outboxAttachmentUploadTask: Task<ChatAttachmentPayload, Error>?
+    @Published var settledLocalAttachmentIDs: [UUID] = []
     /// Presentation priority affects read-only polling, not send authority.
     var recoveryPresentationVisible = true
 

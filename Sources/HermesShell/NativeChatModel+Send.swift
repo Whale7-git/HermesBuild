@@ -4,11 +4,13 @@ extension NativeChatModel {
     /// Production message admission. Return after the local transaction,
     /// not after a network receipt. The dispatcher alone owns ordinary POST.
     @discardableResult
-    func acceptMessage(attachments: [ChatAttachmentPayload] = []) async -> Bool {
+    func acceptMessage(attachments: [ChatAttachmentPayload] = [],
+                       localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
         guard canAcceptMessage else { return false }
         let original = draft
         let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty || !attachments.isEmpty else { return false }
+        let localBatch = localAttachments.flatMap { $0.items.isEmpty ? nil : $0 }
+        guard !typed.isEmpty || !attachments.isEmpty || localBatch != nil else { return false }
         let origin: ChatSendOrigin = typed.isEmpty ? .systemPlaceholder : .userInput
         let text = typed.isEmpty ? Self.attachmentOnlyText : typed
         let active: String?
@@ -16,13 +18,38 @@ extension NativeChatModel {
             active = run
         } else { active = nil }
         let id = "queued-" + UUID().uuidString
-        let steer = sendMode == .steer && attachments.isEmpty ? active : nil
+        let steer = sendMode == .steer && attachments.isEmpty && localBatch == nil ? active : nil
         let interrupt = sendMode == .interrupt ? active : nil
+        var staged: [OutboxAttachmentReference] = []
+        if let localBatch {
+            guard attachments.isEmpty, let store = draftStore,
+                  queuedTurns.count < ChatQueuedTurn.maximumCount else { return false }
+            let stage = OutboxAttachmentStage(turnID: id, batch: localBatch)
+            do { try stage.validated(sessionID: sessionID) }
+            catch { self.error = "附件数据无法读取，原草稿已保留。"; return false }
+            staged = localBatch.items.map { OutboxAttachmentReference(id: $0.id, name: $0.name) }
+            let owned = Set(queuedTurns.flatMap { $0.stagedAttachments.map(\.id) })
+            guard staged.allSatisfy({ !owned.contains($0.id) }),
+                  let encoded = try? JSONEncoder().encode(stage) else { return false }
+            let saved = store.saveOutboxAttachment(turnID: id, value: encoded)
+            guard saved.succeeded else {
+                self.error = "附件未能保存，原草稿已保留。"
+                return false
+            }
+        }
         let accepted = enqueue(text: text, attachments: attachments,
             composerText: original, origin: origin,
             notice: "消息已保存，等待发送。", freezeRequest: true,
-            admissionID: id, steerRunID: steer)
-        guard accepted else { return false }
+            admissionID: id, steerRunID: steer, stagedAttachments: staged)
+        guard accepted else {
+            if localBatch != nil { _ = draftStore?.saveOutboxAttachment(turnID: id, value: nil) }
+            return false
+        }
+        if let localBatch, let store = draftStore {
+            let consumed = store.consumeOutboxAttachmentDraft(localBatch)
+            if consumed.succeeded { settledLocalAttachmentIDs = localBatch.items.map(\.id) }
+            else { self.error = "消息已保存；本地附件草稿尚未清理，将在上传前重试。" }
+        }
         if let steer {
             sendingWhileRunning = true
             Task { [weak self] in await self?.dispatchAdmittedSteer(id: id, runID: steer) }
@@ -31,8 +58,6 @@ extension NativeChatModel {
                 guard let self, self.streamID == interrupt, !self.runtimeRetired,
                       !self.suspended, !Task.isCancelled else { return }
                 await self.stop()
-                // Do not bypass earlier messages or a user pause. A delayed
-                // STOP keeps the durable row available for explicit dispatch.
                 guard self.canSend, !self.queueUserPaused,
                       self.queuedTurns.first?.id == id,
                       case .settled(let run, _) = self.observedRun, run == interrupt else { return }
@@ -98,6 +123,7 @@ extension NativeChatModel {
     /// Resume only a durable, never-submitted head. A dependency is retired
     /// by exact completed-Run evidence, never by history, EOF or a missing ID.
     func requestOutboxDispatch() {
+        guard attachmentPreparationID == nil else { return }
         if running {
             requestServerFIFOAdmission()
             return
@@ -153,7 +179,7 @@ extension NativeChatModel {
     /// Keep accepted IDs on their own Outbox rows until the corresponding
     /// Run becomes the local stream owner. No current Run index is replaced.
     private func requestServerFIFOAdmission() {
-        guard serverQueueDeliveryID == nil, draftStore != nil, canSendWhileRunning,
+        guard serverQueueDeliveryID == nil, attachmentPreparationID == nil, draftStore != nil, canSendWhileRunning,
               !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
               api.carriesRunSubmissionIdentity, api.separatesRunAndHistory,
               let current = streamID,
@@ -177,8 +203,16 @@ extension NativeChatModel {
                   capability.durableStatusRetentionSeconds != nil,
                   !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
                   self.canSendWhileRunning, self.streamID == current,
+                  let initialIndex = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+                  self.queuedTurns[..<initialIndex].allSatisfy({ $0.delivery == .accepted }) else { return }
+            if !self.queuedTurns[initialIndex].stagedAttachments.isEmpty {
+                guard await self.prepareOutboxAttachments(id: id) else { return }
+            }
+            guard !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
+                  self.canSendWhileRunning, self.streamID == current,
                   let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-                  self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }) else { return }
+                  self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }),
+                  self.queuedTurns[index].stagedAttachments.isEmpty else { return }
             var next = self.queuedTurns
             let key = next[index].submissionKey ?? RunSubmissionIdentity.make()
             next[index].submissionKey = key
@@ -376,7 +410,8 @@ extension NativeChatModel {
                          origin: ChatSendOrigin, notice: String,
                          freezeRequest: Bool = false,
                          admissionID: String = "queued-" + UUID().uuidString,
-                         steerRunID: String? = nil) -> Bool {
+                         steerRunID: String? = nil,
+                         stagedAttachments: [OutboxAttachmentReference] = []) -> Bool {
         guard queuedTurns.count < ChatQueuedTurn.maximumCount else {
             error = "队列已满（最多 \(ChatQueuedTurn.maximumCount) 条），本次草稿和附件已保留。"
             return false
@@ -392,7 +427,7 @@ extension NativeChatModel {
                                   admittedAt: freezeRequest ? Date().timeIntervalSince1970 : nil,
                                   admittedReasoningEffort: freezeRequest && api.supportsReasoningEffort
                                       ? requestedReasoningEffort : nil,
-                                  steerRunID: steerRunID)
+                                  steerRunID: steerRunID, stagedAttachments: stagedAttachments)
         // Publish and consume the draft only after the complete queue write
         // succeeds. Failed persistence is a rejected local acceptance, not
         // an accepted message that might disappear on restart.
@@ -487,6 +522,94 @@ extension NativeChatModel {
 
     #endif
 
+    /// Upload only after local admission. Every successful file receipt is
+    /// durably written before releasing its bytes or starting the next file.
+    /// File failure is not an uncertain chat POST.
+    private func prepareOutboxAttachments(id: String) async -> Bool {
+        guard attachmentPreparationID == nil, !runtimeRetired, !suspended,
+              queueEditingTurnID == nil, let store = draftStore,
+              let row = queuedTurns.first(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+              !row.stagedAttachments.isEmpty else { return false }
+        let loaded = store.loadOutboxAttachment(turnID: id)
+        guard loaded.result.succeeded, let bytes = loaded.value,
+              var stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
+              stage.turnID == id,
+              stage.batch.items.map({ $0.id }) == row.stagedAttachments.map(\.id),
+              (try? stage.validated(sessionID: sessionID)) != nil else {
+            error = "待发附件无法读取，消息已保留，未提交。"
+            return false
+        }
+        let consumed = store.consumeOutboxAttachmentDraft(stage.batch)
+        guard consumed.succeeded else {
+            error = "附件草稿尚未安全转移，消息已保留，未提交。"
+            return false
+        }
+        settledLocalAttachmentIDs = stage.batch.items.map(\.id)
+        attachmentPreparationID = id
+        defer {
+            if attachmentPreparationID == id {
+                outboxAttachmentUploadTask = nil
+                attachmentPreparationID = nil
+            }
+        }
+        do {
+            for index in stage.batch.items.indices {
+                let item = stage.batch.items[index]
+                if case .ready = item.state { continue }
+                guard !runtimeRetired, !suspended, !Task.isCancelled else { return false }
+                let session = sessionID
+                let service = api
+                let upload = Task {
+                    try await service.uploadOutboxAttachment(sessionID: session, name: item.name,
+                        mime: item.mime, bytes: item.data)
+                }
+                outboxAttachmentUploadTask = upload
+                let receipt = try await upload.value
+                guard !runtimeRetired, attachmentPreparationID == id,
+                      queuedTurns.contains(where: { $0.id == id && $0.stagedAttachments == row.stagedAttachments }) else { return false }
+                guard !receipt.path.isEmpty, !receipt.name.isEmpty, !receipt.mime.isEmpty,
+                      receipt.size >= 0, receipt.size <= AttachmentMultipart.defaultMaxBytes else {
+                    throw AttachmentError.invalidMetadata
+                }
+                let ready = UploadedAttachment(name: receipt.name, path: receipt.path,
+                    size: receipt.size, mime: receipt.mime, isImage: receipt.isImage)
+                var items = stage.batch.items
+                items[index] = PersistedAttachmentDraft(id: item.id, name: ready.name, mime: ready.mime,
+                    byteCount: max(item.byteCount, ready.size), data: Data(), state: .ready(ready),
+                    reuploading: item.reuploading)
+                var next = stage
+                next.batch = PersistedAttachmentBatch(version: stage.batch.version,
+                    sessionID: stage.batch.sessionID, items: items)
+                try next.validated(sessionID: sessionID)
+                guard let encoded = try? JSONEncoder().encode(next),
+                      store.saveOutboxAttachment(turnID: id, value: encoded).succeeded else {
+                    error = "附件上传结果未能保存，原始数据已保留，消息未提交。"
+                    return false
+                }
+                stage = next
+            }
+            guard !runtimeRetired, !suspended, !Task.isCancelled,
+                  let index = queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+                  queuedTurns[index].stagedAttachments == row.stagedAttachments else { return false }
+            let ready = stage.batch.items.compactMap { item -> ChatAttachmentPayload? in
+                guard case .ready(let uploaded) = item.state else { return nil }
+                return ChatAttachmentPayload(uploaded: uploaded)
+            }
+            guard ready.count == stage.batch.items.count else { return false }
+            var next = queuedTurns
+            next[index].attachments = ready
+            next[index].stagedAttachments = []
+            guard commitQueueMutation(next) else { return false }
+            _ = store.saveOutboxAttachment(turnID: id, value: nil)
+            return true
+        } catch {
+            if !runtimeRetired && !suspended && !(error is CancellationError) {
+                self.error = "附件暂未上传，消息与原始数据已保留，可稍后重试。"
+            }
+            return false
+        }
+    }
+
     /// Dispatch the oldest eligible turn. The rest remain queued; each later
     /// completion can dispatch the next turn in order.
     @discardableResult
@@ -494,7 +617,7 @@ extension NativeChatModel {
         guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged,
               expectedTurnID == nil || queuedTurns.first?.id == expectedTurnID else { return false }
         if queuedTurns.first?.delivery == .accepted { return adoptServerFIFOHead() }
-        guard serverQueueDeliveryID == nil else { return false }
+        guard serverQueueDeliveryID == nil, attachmentPreparationID == nil else { return false }
         // Removing a submitting entry is owned by the completion path. It
         // must never be dispatched again from a foreground/load callback.
         switch ChatQueueDispatchPlan.make(
@@ -509,6 +632,12 @@ extension NativeChatModel {
             guard canSend else { return false }
         }
         guard let queued = queuedTurns.first, queued.steerRunID == nil else { return false }
+        if !queued.stagedAttachments.isEmpty {
+            let wasPaused = queueAutomaticDispatchPaused
+            guard await prepareOutboxAttachments(id: queued.id),
+                  wasPaused || !queueAutomaticDispatchPaused else { return false }
+            return await flushQueuedIfNeeded(completedStreamID: completedStreamID, expectedTurnID: queued.id)
+        }
         // If the same queued turn was already accepted, the completion path
         // removes it and advances the queue. Nothing else to do here.
         if queued.delivery == .submitting && completedStreamID == nil {
@@ -575,7 +704,7 @@ extension NativeChatModel {
     }
 
     func removeQueuedTurn(id: String) {
-        guard queueEditingTurnID == nil, !reconciling else { return }
+        guard attachmentPreparationID != id, queueEditingTurnID == nil, !reconciling else { return }
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
         guard queuedTurns[index].delivery != .submitting,
               queuedTurns[index].delivery != .accepted else { return }
@@ -803,13 +932,19 @@ extension NativeChatModel {
             error = "无法保存队列变更，原记录已保留；请检查本地存储。"
             return false
         }
+        let removedStages = queuedTurns.filter { old in
+            !old.stagedAttachments.isEmpty && !next.contains(where: { $0.id == old.id })
+        }
         queuedTurns = next
         queueSaveFailed = false
+        for row in removedStages {
+            _ = draftStore?.saveOutboxAttachment(turnID: row.id, value: nil)
+        }
         return true
     }
 
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
-        guard queueEditingTurnID == nil,
+        guard attachmentPreparationID == nil, queueEditingTurnID == nil,
               let turn = queuedTurns.first(where: { $0.id == id && $0.isWaiting })
         else { return nil }
         queueEditingTurnID = id
@@ -836,7 +971,7 @@ extension NativeChatModel {
     }
 
     func updateQueuedTurn(id: String, text: String) -> Bool {
-        guard queueEditingTurnID == nil else { return false }
+        guard attachmentPreparationID != id, queueEditingTurnID == nil else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let index = queuedTurns.firstIndex(where: { $0.id == id }) else {
             return false
@@ -872,7 +1007,7 @@ extension NativeChatModel {
     }
 
     func moveQueuedTurn(id: String, before targetID: String) {
-        guard queueEditingTurnID == nil, !reconciling,
+        guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling,
               !queuedTurns.contains(where: { $0.delivery == .submitting }), id != targetID,
               let source = queuedTurns.firstIndex(where: { $0.id == id && $0.delivery != .accepted }),
               let target = queuedTurns.firstIndex(where: { $0.id == targetID }) else { return }
@@ -884,7 +1019,7 @@ extension NativeChatModel {
     }
 
     func setQueuedTurns(_ turns: [ChatQueuedTurn]) {
-        guard queueEditingTurnID == nil, !reconciling else { return }
+        guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling else { return }
         guard turns.count <= ChatQueuedTurn.maximumCount,
               Set(turns.map(\.id)).count == turns.count,
               !turns.contains(where: { $0.delivery == .submitting }) else { return }
@@ -955,7 +1090,7 @@ extension NativeChatModel {
     /// fall back to a different first item.
     @discardableResult
     func dispatchSelectedQueuedTurn(id: String) async -> Bool {
-        guard !runtimeRetired, !reconciling, queueEditingTurnID == nil,
+        guard attachmentPreparationID == nil, !runtimeRetired, !reconciling, queueEditingTurnID == nil,
               !running, !submitting, !loading, !syncing, !stopping,
               let selected = queuedTurns.first(where: { $0.id == id }),
               selected.delivery != .submitting, selected.delivery != .accepted else { return false }

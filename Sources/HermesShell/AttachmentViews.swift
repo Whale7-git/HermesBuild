@@ -71,6 +71,16 @@ private struct AttachmentPickerFile: Transferable {
         coordinator.cancelUploads()
     }
 
+    func consumeAdmittedIDs(_ ids: Set<UUID>) {
+        guard mayPersistDraft(), !ids.isEmpty else { return }
+        let current = batch.persistedValue
+        let remaining = PersistedAttachmentBatch(version: current.version, sessionID: current.sessionID,
+            items: current.items.filter { !ids.contains($0.id) })
+        guard remaining != current else { return }
+        do { try coordinator.restorePersisted(remaining) }
+        catch { errorMessage = "已接收消息，附件草稿清理失败。" }
+    }
+
     func consumeSettledPaths(_ paths: Set<String>) {
         guard mayPersistDraft() else { return }
         let ids = batch.items.compactMap { item -> UUID? in

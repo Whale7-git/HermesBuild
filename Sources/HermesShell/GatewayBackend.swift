@@ -147,6 +147,16 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return data
     }
 
+    /// Authenticated Gateway Files upload for an already-admitted Outbox row.
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+        let multipart = try await Task.detached(priority: .userInitiated) {
+            try AttachmentMultipart(sessionID: sessionID, filename: name, mime: mime, data: bytes)
+        }.value
+        try Task.checkCancellation()
+        let request = try multipart.request(baseURL: gatewayBaseURL, authorization: attachmentAuthorization)
+        return try ChatAttachmentPayload(uploaded: UploadedAttachment(data: await uploadAttachment(request, onProgress: nil)))
+    }
+
     /// Gateway identity is never derived from a companion web origin.
     var webConsoleBaseURL: URL { gatewayBaseURL }
     var browserSessionURL: URL? { nil }

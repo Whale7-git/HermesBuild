@@ -4,6 +4,13 @@ import Foundation
 @MainActor private final class SendSafetyService: NativeChatService {
     var active: String?
     var startCalls = 0
+    var uploadedNames: [String] = []
+    var failUploadName: String?
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+        uploadedNames.append(name)
+        if name == failUploadName { throw URLError(.notConnectedToInternet) }
+        return ChatAttachmentPayload(name: name, path: "/files/" + name, mime: mime, size: bytes.count, isImage: false)
+    }
     var steerCalls = 0
     var sent: [(String, [ChatAttachmentPayload])] = []
     var failHistory = false
@@ -212,6 +219,7 @@ import Foundation
 }
 
 @MainActor func runSendSafetyTests() async throws {
+    try await testStagedOutboxAttachments()
     let image = ChatAttachmentPayload(name: "queued.jpg", path: "/attachments/queued.jpg",
                                       mime: "image/jpeg", size: 42, isImage: true)
 
@@ -2005,4 +2013,54 @@ import Foundation
     }
 
     print("SEND_SAFETY_PASS complete queue payload, no overwrite, persistence, steer lock, interrupt verification, cancellation, approval identity and clarify reply contract")
+}
+
+
+@MainActor private func testStagedOutboxAttachments() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = LocalDataFileStore(instanceID: "staged", accountScope: "account", sessionID: "s", rootDirectory: root)
+    let store = ChatDraftStore(instanceID: "staged", accountScope: "account", sessionID: "s", fileStore: files)
+    let service = SendSafetyService()
+    var batch = AttachmentBatch(sessionID: "s")
+    _ = try batch.append(name: "first.txt", mime: "text/plain", data: Data("one".utf8))
+    _ = try batch.append(name: "second.txt", mime: "text/plain", data: Data("two".utf8))
+    let draft = batch.persistedValue
+    precondition(store.saveAttachmentDraft(try JSONEncoder().encode(draft)).succeeded)
+    let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+    model.readOnly = true
+    let accepted = await model.acceptMessage(localAttachments: draft)
+    precondition(accepted && service.startCalls == 0 && service.uploadedNames.isEmpty &&
+        model.queuedTurns.count == 1)
+    let row = model.queuedTurns[0]
+    precondition(row.stagedAttachments.count == 2 && row.attachments.isEmpty &&
+        store.loadAttachmentDraft().value == nil)
+    precondition(MessageOutbox.restore(from: store).entries == [row])
+    let staged = try JSONDecoder().decode(OutboxAttachmentStage.self,
+        from: store.loadOutboxAttachment(turnID: row.id).value!)
+    precondition(staged.batch == draft && staged.turnID == row.id)
+    model.disconnect()
+
+    let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+    reopened.readOnly = false
+    service.failUploadName = "second.txt"
+    let dispatched = await reopened.flushQueuedIfNeeded(expectedTurnID: row.id)
+    precondition(!dispatched && service.startCalls == 0 &&
+        service.uploadedNames == ["first.txt", "second.txt"])
+    precondition(reopened.queuedTurns.first?.stagedAttachments == row.stagedAttachments)
+    let partial = try JSONDecoder().decode(OutboxAttachmentStage.self,
+        from: store.loadOutboxAttachment(turnID: row.id).value!)
+    guard case .ready = partial.batch.items[0].state else { preconditionFailure("first receipt lost") }
+    precondition(partial.batch.items[0].data.isEmpty && partial.batch.items[1].data == Data("two".utf8))
+    reopened.disconnect()
+
+    let retry = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+    retry.readOnly = false
+    service.failUploadName = nil
+    let sent = await retry.flushQueuedIfNeeded(expectedTurnID: row.id)
+    precondition(sent && service.startCalls == 1 &&
+        service.uploadedNames == ["first.txt", "second.txt", "second.txt"] &&
+        service.sent.first?.1.map(\.name) == ["first.txt", "second.txt"])
+    precondition(store.loadOutboxAttachment(turnID: row.id).value == nil)
+    retry.disconnect()
 }

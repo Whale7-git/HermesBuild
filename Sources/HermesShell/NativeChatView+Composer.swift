@@ -4,7 +4,7 @@ import UIKit
 extension NativeChatView {
     private var composerStatusMessage: String? {
         if preparingAttachmentSend && !attachments.batch.items.isEmpty {
-            return "正在上传附件，尚未发送消息…"
+            return "正在保存消息与附件…"
         }
         if model.draftRecoveryUnreadable { return "暂时无法读取草稿，请在本地数据中重试。" }
         if model.authenticationRequired { return "消息可保存，重新连接后发送。" }
@@ -60,18 +60,12 @@ extension NativeChatView {
             hasAttachmentItems: !attachments.batch.items.isEmpty || attachments.isImporting ||
                 attachments.errorMessage != nil || attachments.lastPersistenceResult?.failure != nil,
             onSend: { text in
-                // Prepare files only after the explicit send tap. Until every
-                // upload is confirmed, do not issue ANY Run/Session/chat POST.
-                // Lock the composer across this preflight to avoid a second
-                // tap or overwriting newly typed text during an await.
                 guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend,
                       objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
                 let ticket = UUID()
-                let needsUpload = !attachments.batch.items.isEmpty
+                let localBatch = attachments.batch.persistedValue
                 attachmentSendTicket = ticket
                 preparingAttachmentSend = true
-                // Capture the exact submitted text before any suspension. A
-                // later composer publication must never replace this snapshot.
                 syncedDraft = text
                 model.draft = text
                 attachmentSendTask = Task {
@@ -81,49 +75,15 @@ extension NativeChatView {
                             attachmentSendTask = nil
                         }
                     }
-                    let payloads: [ChatAttachmentPayload]
-                    do {
-                        if needsUpload {
-                            payloads = try await attachments.prepareForSend(sessionID: sessionID)
-                                .map(ChatAttachmentPayload.init(uploaded:))
-                        } else {
-                            // Text-only sends have no upload preflight and must
-                            // not toggle the UIKit editor into a read-only state.
-                            payloads = []
-                        }
-                        try Task.checkCancellation()
-                        // A navigation/account change must never submit an
-                        // upload prepared under the previous session's identity.
-                        guard visible, attachmentSendTicket == ticket,
-                              attachments.batch.sessionID == sessionID,
-                              model.sessionID == sessionID, model.draft == text,
-                              objects.registry.owns(objects.runtimeKey,
-                                presentation: objects.presentation) else { return }
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        if visible { showToast(error.localizedDescription) }
-                        return
-                    }
-                    // The preflight is complete. Detach the chat POST from
-                    // cancellation on view disappearance: a submitted POST is
-                    // owned by the model's uncertain-delivery reconciliation.
-                    if attachmentSendTicket == ticket {
-                        attachmentSendTask = nil
-                        preparingAttachmentSend = false
-                    }
+                    guard !Task.isCancelled, visible, model.sessionID == sessionID,
+                          attachmentSendTicket == ticket, model.draft == text,
+                          objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
                     userIDBeforeSend = model.latestSubmissionFocus?.localID
                     pendingUserTurnFocus = !model.running
-                    // A rejected/uncertain POST preserves the draft and ready
-                    // attachment references. No automatic replay of the POST.
-                    let accepted = await model.acceptMessage(attachments: payloads)
+                    let accepted = await model.acceptMessage(localAttachments: localBatch)
                     if !accepted { pendingUserTurnFocus = false }
-                    if objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-                       AttachmentResetPolicy.shouldReset(accepted: accepted,
-                        hasError: model.error != nil, uncertain: model.uncertain) {
-                        // The model and UI share exact accepted references.
-                        // Never clear a newly prepared sibling attachment.
-                        attachments.consumeSettledPaths(Set(payloads.map(\.path)))
+                    if accepted, objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) {
+                        attachments.consumeAdmittedIDs(Set(localBatch.items.map(\.id)))
                     }
                 }
             },

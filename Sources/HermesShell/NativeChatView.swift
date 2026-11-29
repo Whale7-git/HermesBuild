@@ -290,6 +290,7 @@ struct NativeChatView: View {
             syncedDraft = objects.initialDraft
             let registry = objects.registry, key = objects.runtimeKey, lease = objects.presentation
             attachments.mayPersistDraft = { registry.owns(key, presentation: lease) }
+            attachments.consumeAdmittedIDs(Set(model.settledLocalAttachmentIDs))
             attachments.consumeSettledPaths(Set(model.settledAttachmentPaths))
             model.settledAttachmentPaths = []
             let instance = app.active.id
@@ -484,6 +485,10 @@ struct NativeChatView: View {
                     animated: false, targetID: "m-\(id)", offsetInRow: 0,
                     findOrdinal: nil, focusTurn: true)
             }
+        }
+        .onChange(of: model.settledLocalAttachmentIDs) { _, ids in
+            guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
+            attachments.consumeAdmittedIDs(Set(ids))
         }
         .onChange(of: model.settledAttachmentPaths) { _, paths in
             guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
