@@ -32,6 +32,37 @@ import Foundation
     var historyCalls = 0
     var recoveryUnavailable = false
     var runRecoveryUnavailable: Bool { recoveryUnavailable }
+    var canonicalFIFO = false
+    var carriesRunSubmissionIdentity: Bool { canonicalFIFO }
+    var separatesRunAndHistory: Bool { canonicalFIFO }
+    var acceptedFIFO: [String] = []
+    var adoptedFIFO: [String] = []
+    func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        guard canonicalFIFO else { return nil }
+        return RunRecoveryCapabilities(idempotencySupported: true,
+            durableStatusRetentionSeconds: 86400, unknownResolutionSupported: true)
+    }
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID,
+            evidence: active.map(ActiveRunEvidence.active) ?? .absent, pendingControls: nil)
+    }
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
+        guard canonicalFIFO, isCurrent() else { return nil }
+        startCalls += 1
+        sent.append((text, attachments))
+        let run = "run-\(startCalls)"
+        acceptedFIFO.append(run)
+        return run
+    }
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
+        guard canonicalFIFO, acceptedFIFO.contains(runID),
+              active == nil || active == runID else { return false }
+        active = runID
+        adoptedFIFO.append(runID)
+        return true
+    }
 
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
         historyCalls += 1
@@ -436,6 +467,65 @@ import Foundation
         precondition(model.queuedTurns.isEmpty && model.pendingSend == nil)
         model.disconnect()
         print("PRODUCTION_OUTBOX_PASS durable admission before real POST")
+    }
+
+    // Real composer path: canonical service accepts several followers while
+    // the first stream is active. Persist each ID, survive restart and adopt
+    // already accepted Runs without a second submission or clearing pause.
+    do {
+        let suite = "HermesServerFIFO-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "server-fifo", accountScope: "account",
+            sessionID: "s", rootDirectory: root)
+        let store = ChatDraftStore(instanceID: "server-fifo", accountScope: "account",
+            sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.draft = "first"
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
+        try await ModelTests.eventually { model.streamID == "run-1" && model.running }
+        for text in ["second", "third"] {
+            model.draft = text
+            let accepted = await model.acceptMessage()
+            precondition(accepted)
+        }
+        try await ModelTests.eventually { model.queuedTurns.map(\.acceptedRunID) == ["run-2", "run-3"] }
+        precondition(service.active == "run-1" && model.activeTurnRecovery?.runID == "run-1" &&
+                     service.startCalls == 3, "queued admission must not overwrite the active Run")
+        precondition(MessageOutbox.restore(from: store).entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
+        model.setQueueAutomaticDispatchPaused(true)
+        let protected = model.queuedTurns
+        model.removeQueuedTurn(id: protected[0].id)
+        model.setQueuedTurns([])
+        precondition(model.queuedTurns == protected, "locally deleting a server admission cannot cancel it")
+        model.disconnect()
+
+        let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await reopened.load()
+        try await ModelTests.eventually { reopened.streamID == "run-1" && reopened.running }
+        precondition(reopened.queueUserPaused)
+        for index in 1...3 {
+            service.active = nil
+            service.frames.append(SSEFrame(event: "stream_end",
+                data: "{\"status\":\"completed\",\"output\":\"answer \(index)\"}",
+                id: "finish-\(index)"))
+            if index < 3 {
+                try await ModelTests.eventually { reopened.streamID == "run-\(index + 1)" && reopened.running }
+            } else {
+                try await ModelTests.eventually { !reopened.running && reopened.activeTurnRecovery == nil }
+            }
+        }
+        precondition(service.startCalls == 3 && service.adoptedFIFO == ["run-2", "run-3"] &&
+                     reopened.queuedTurns.isEmpty && reopened.queueUserPaused,
+                     "observe accepted followers despite pause, without any additional POST")
+        reopened.disconnect()
+        print("PRODUCTION_SERVER_FIFO_PASS multiple receipts survive restart and are adopted without replay")
     }
 
     // Exercise the production steer receipt and restart, not legacy steer.

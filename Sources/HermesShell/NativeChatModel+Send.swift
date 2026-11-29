@@ -103,7 +103,14 @@ extension NativeChatModel {
             return
         }
         if let head = queuedTurns.first, head.delivery == .accepted {
-            _ = adoptServerFIFOHead()
+            // Let the previous SSE terminal handler finish its own UI
+            // cleanup before installing another stream generation.
+            let id = head.id
+            Task { [weak self] in
+                guard let self, self.queuedTurns.first?.id == id,
+                      !Task.isCancelled else { return }
+                _ = self.adoptServerFIFOHead()
+            }
             return
         }
         guard serverQueueDeliveryID == nil, canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed,
@@ -285,6 +292,7 @@ extension NativeChatModel {
         streamID = run
         flush()
         attach(streamID: run)
+        requestOutboxDispatch()
         return true
     }
 

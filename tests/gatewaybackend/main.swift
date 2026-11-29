@@ -162,6 +162,34 @@ actor ConcurrencyProbe {
             }
         }
         print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
+        for canonical in [false, true] {
+            let transport = FixtureTransport()
+            transport.unknownResolutionSupported = canonical
+            transport.advertisedIdempotency = ["supported": true, "durable": true, "retention_seconds": 86400]
+            let defaults = UserDefaults(suiteName: "server-fifo-" + UUID().uuidString)!
+            let store = GatewayRunStore(scope: "server-fifo|fixture", defaults: defaults)
+            store.remember(runID: "older-active", sessionID: "s")
+            let service: any NativeChatService = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport, runStore: store)
+            let queued = try await service.enqueueAdmittedNativeTurn(sessionID: "s",
+                text: "follow-up", attachments: [], reasoningEffort: nil,
+                submissionKey: "stable-follow-up", isCurrent: { true })
+            check(queued == (canonical ? "run-fixture" : nil), "canonical FIFO must be capability-gated")
+            check(transport.requests.filter { $0.httpMethod == "POST" }.count == (canonical ? 1 : 0),
+                  "legacy deployment cannot receive an early POST")
+            check(store.runID(for: "s") == "older-active", "queue receipt cannot overwrite active Run")
+            if canonical {
+                check(!service.adoptServerQueuedRunIdentity(sessionID: "s", runID: "run-fixture"),
+                      "cannot adopt a follower while the previous Run owns the local index")
+                check(store.recordTerminal(runID: "older-active", sessionID: "s", outcome: .completed),
+                      "exact prior terminal can release the active index")
+                check(service.adoptServerQueuedRunIdentity(sessionID: "s", runID: "run-fixture") &&
+                      store.runID(for: "s") == "run-fixture",
+                      "accepted follower becomes the observed Run without a second POST")
+            }
+        }
+        print("GATEWAY_SERVER_FIFO_PASS canonical capability and independent accepted Run identity")
         // A caller that already parsed a page must get identical filtering
         // and identities without a second JSON deserialization.
         let page = try JSONSerialization.data(withJSONObject: [

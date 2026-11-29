@@ -197,8 +197,8 @@ struct ChatQueueManager: View {
                       systemImage: turn.delivery == .submitting
                           ? "clock" : "exclamationmark.triangle")
                     .font(.caption2)
-                    .foregroundStyle(turn.delivery == .submitting
-                                     ? Color.secondary : AppTheme.warning)
+                    .foregroundStyle(turn.delivery == .uncertain
+                                     ? AppTheme.warning : Color.secondary)
                     .padding(.leading, 42)
             }
             HStack(spacing: 4) {
