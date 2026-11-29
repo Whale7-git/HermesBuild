@@ -54,7 +54,7 @@ enum TranscriptPager {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 if case TranscriptPagerError.authenticationRequired = error { throw error }
                 if pages == 0 { throw error }
-                reason = "获取更早历史失败：\(error.localizedDescription)"
+                reason = "获取更早历史失败：\(HermesErrorPresentation.userMessage(for: error))"
                 break
             }
             try Task.checkCancellation()

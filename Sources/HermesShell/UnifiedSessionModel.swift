@@ -457,14 +457,14 @@ final class UnifiedSessionModel: ObservableObject {
                         }
                     } catch {
                         gate.finish(Outcome(identity: source.identity,
-                            records: nil, list: nil, error: error.localizedDescription))
+                            records: nil, list: nil, error: "会话加载失败，请检查连接后重试。"))
                     }
                 }
                 gate.timer = Task { @MainActor in
                     do { try await Task.sleep(nanoseconds: timeout) }
                     catch { return }
                     gate.finish(Outcome(identity: source.identity, records: nil,
-                        list: nil, error: URLError(.timedOut).localizedDescription))
+                        list: nil, error: "会话加载超时，请重试。"))
                 }
             }
         } onCancel: {

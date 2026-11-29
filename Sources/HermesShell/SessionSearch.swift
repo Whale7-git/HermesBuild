@@ -114,7 +114,7 @@ struct SessionSearchResponse {
                 self.hits = result.hits
             } catch {
                 guard self.generation == ticket, !Task.isCancelled else { return }
-                self.errorText = error.localizedDescription
+                self.errorText = "搜索失败，请检查连接后重试。"
             }
         }
         return task
@@ -203,7 +203,7 @@ struct SessionSearchResponse {
             nextOffset = page.nextOffset
         } catch {
             guard generation == ticket, !Task.isCancelled else { return }
-            errorText = error.localizedDescription
+            errorText = "归档会话加载失败，请检查连接后重试。"
         }
     }
 }

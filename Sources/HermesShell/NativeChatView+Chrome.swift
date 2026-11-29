@@ -545,7 +545,8 @@ extension NativeChatView {
                     RuntimeLogRecorder.shared.record(.error, "export",
                         "fail full=\(fullHistory) err=\(error.localizedDescription)")
                     if case TranscriptPagerError.authenticationRequired = error { model.onAuthenticationRequired?() }
-                    export.markFailure(error.localizedDescription, fullHistory: fullHistory)
+                    export.markFailure(HermesErrorPresentation.userMessage(for: error),
+                                       fullHistory: fullHistory)
                 }
             }
             if export.ticket == ticket { export.task = nil; export.progress = nil }

@@ -400,7 +400,7 @@ final class AppState: ObservableObject {
             currentSessionID = newID
         } catch {
             guard isCurrent(scope), currentSessionID == sessionID else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -805,7 +805,7 @@ final class AppState: ObservableObject {
             modelCatalog = catalog
         } catch {
             guard isCurrent(scope) else { return }
-            errorText = error.localizedDescription
+            errorText = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -832,7 +832,7 @@ final class AppState: ObservableObject {
             return true
         } catch {
             guard isCurrent(scope) else { return false }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
             return false
         }
     }
@@ -871,7 +871,7 @@ final class AppState: ObservableObject {
             if openedSession?.sessionId == sessionID { openedSession = openedSession?.withTitle(trimmed) }
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -895,7 +895,7 @@ final class AppState: ObservableObject {
             }
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -931,7 +931,7 @@ final class AppState: ObservableObject {
             lastArchiveUndo = [ArchiveUndoTarget(sessionID: sessionID, title: title)]
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -953,7 +953,7 @@ final class AppState: ObservableObject {
             await refresh()
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -975,7 +975,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionArchived(sessionID: target.sessionID, archived: false)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             guard isCurrent(scope) else { return }
@@ -1025,7 +1027,7 @@ final class AppState: ObservableObject {
             })
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -1069,7 +1071,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionArchived(sessionID: target.sessionID, archived: true)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             guard isCurrent(scope) else {
@@ -1121,7 +1125,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.deleteSession(sessionID: id)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             // Disk cleanup runs independently of the immediate UI mutation.
@@ -1175,7 +1181,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionPinned(sessionID: id, pinned: pinned)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             guard isCurrent(scope) else {
@@ -1212,7 +1220,7 @@ final class AppState: ObservableObject {
             await refresh()
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -1965,7 +1973,9 @@ final class AppState: ObservableObject {
             if replacingSetup { switchTo(0, snapshotDeparting: false) }
             errorText = warning
             credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
-        } catch { return fail("无法安全保存实例：\(error.localizedDescription)") }
+        } catch {
+            return fail("无法安全保存实例：\(HermesErrorPresentation.userMessage(for: error))")
+        }
         return .success
     }
 
@@ -2026,7 +2036,9 @@ final class AppState: ObservableObject {
                     api: Self.makeBackend(for: edited), policy: sessionRefreshPolicy)
             } catch {
                 guard !Task.isCancelled else { return .failure("编辑已取消。") }
-                return fail("新连接验证失败，原配置及本地数据已保留：\(error.localizedDescription)")
+                return fail(
+                    "新连接验证失败，原配置及本地数据已保留：" +
+                    HermesErrorPresentation.userMessage(for: error))
             }
         }
         // A remote probe may suspend while user switches/removes instances.
@@ -2039,7 +2051,11 @@ final class AppState: ObservableObject {
         updated[index] = edited
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch { return fail("无法安全保存实例，原配置未更改：\(error.localizedDescription)") }
+        catch {
+            return fail(
+                "无法安全保存实例，原配置未更改：" +
+                HermesErrorPresentation.userMessage(for: error))
+        }
         let wasActive = activeIndex == index
         if endpointChanged || keyChanged || edited.gatewayDataPath != old.gatewayDataPath {
             #if canImport(UIKit)
@@ -2127,7 +2143,10 @@ final class AppState: ObservableObject {
         guard !updated.isEmpty else { errorText = "至少保留一个实例"; return }
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch { errorText = "无法移除实例：\(error.localizedDescription)"; return }
+        catch {
+            errorText = "无法移除实例：\(HermesErrorPresentation.userMessage(for: error))"
+            return
+        }
         let oldID = active.id
         // The old active index cannot be trusted after removing entries: a
         // shifted index may refer to a different host. Snapshot under the
@@ -2313,7 +2332,7 @@ final class AppState: ObservableObject {
         } catch {
             guard isCurrent(scope), refreshGeneration == generation,
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
-            errorText = error.localizedDescription
+            errorText = HermesErrorPresentation.userMessage(for: error)
             if case APIError.http(let code, _) = error, code == 401 || code == 403 {
                 needsLogin = true
             }
@@ -2366,7 +2385,10 @@ final class AppState: ObservableObject {
         updated[originalIndex].apiKey = key
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch { errorText = "无法安全保存 API 密钥：\(error.localizedDescription)"; return }
+        catch {
+            errorText = "无法安全保存 API 密钥：\(HermesErrorPresentation.userMessage(for: error))"
+            return
+        }
         instances = updated
         credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
         // 只有验证通过才轮换账号域、清理旧数据。
@@ -2455,9 +2477,10 @@ final class AppState: ObservableObject {
                                           accountScope: accountScope)
             }
             guard isCurrent(scope), createGeneration == generation else { return false }
+            let message = HermesErrorPresentation.userMessage(for: error)
             homeSendError = createdSID == nil
-                ? "暂时无法确认会话是否已创建。请先刷新会话列表，不要重复创建：\(error.localizedDescription)"
-                : "会话已创建，但后续处理未完成，原消息未发送。请查看会话列表：\(error.localizedDescription)"
+                ? "暂时无法确认会话是否已创建。请先刷新会话列表，不要重复创建：\(message)"
+                : "会话已创建，但后续处理未完成，原消息未发送。请查看会话列表：\(message)"
             return false
         }
     }
@@ -2508,7 +2531,8 @@ final class AppState: ObservableObject {
             currentSessionID = sid
         } catch {
             guard isCurrent(scope), createGeneration == generation else { return }
-            errorText = "暂时无法确认会话是否已创建，请先刷新会话列表：\(error.localizedDescription)"
+            errorText = "暂时无法确认会话是否已创建，请先刷新会话列表：" +
+                HermesErrorPresentation.userMessage(for: error)
         }
     }
 }

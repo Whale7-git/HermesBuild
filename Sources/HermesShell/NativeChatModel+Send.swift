@@ -502,7 +502,7 @@ extension NativeChatModel {
             guard generation == revision, !suspended, !Task.isCancelled else { return false }
             if handleAuthenticationFailure(error) { return false }
             // 网络失败：草稿留着，提示重试；不回退成排队（否则用户以为已送达）。
-            let failure = error.localizedDescription
+            let failure = HermesErrorPresentation.userMessage(for: error)
             self.error = failure
             notice = "暂时无法确认补充消息是否送达，已保留草稿。"
             recordRuntimeLog(.error, "send", "steer fail category=\(Self.runtimeErrorCategory(error))")
@@ -825,7 +825,8 @@ extension NativeChatModel {
                 // 按保守口径留在 pending，历史新鲜度只做记录。
                 historyFresh = false
                 submissionDisposition = .awaitingDecision
-                self.error = "同步队列消息失败：\(error.localizedDescription)"
+                self.error = "同步队列消息失败：" +
+                    HermesErrorPresentation.userMessage(for: error)
                 return false
             }
         }

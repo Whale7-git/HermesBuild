@@ -11,6 +11,7 @@ import Foundation
     var active = false
     var duplicate = false
     var truncated = false
+    var protocolError = false
 
     func snapshot(offset: Int, rows: [[String: Any]], session: String = "s", active: Bool = false,
                   truncated: Bool = false) throws -> ChatSnapshot {
@@ -23,6 +24,7 @@ import Foundation
         calls.append(before)
         if failFirst || (before != nil && before == failBefore) {
             if authentication { throw TranscriptPagerError.authenticationRequired }
+            if protocolError { throw ChatCoreError.malformed("session_id=private") }
             throw URLError(.notConnectedToInternet)
         }
         if before == nil {
@@ -74,6 +76,15 @@ import Foundation
         let partial = try await TranscriptPager.fetch(sessionID: "s", history: offline.history)
         expect(!partial.complete && partial.messages.count == 2, "mid-pagination error retains bounded partial result")
         expect(partial.partialReason?.contains("获取更早历史失败") == true, "error reason is explicit")
+
+        let protocolFailure = Pages()
+        protocolFailure.failBefore = 4
+        protocolFailure.protocolError = true
+        let protocolPartial = try await TranscriptPager.fetch(
+            sessionID: "s", history: protocolFailure.history)
+        expect(protocolPartial.partialReason ==
+            "获取更早历史失败：\(HermesErrorPresentation.unreadableServerData)",
+            "wire-format details never reach the export failure text")
 
         let firstFailure = Pages(); firstFailure.failFirst = true
         do {

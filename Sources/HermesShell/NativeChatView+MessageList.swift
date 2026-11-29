@@ -307,7 +307,7 @@ extension NativeChatView {
                 ? MessageForkPlan.regenerate(messageID: message.id, messages: model.transcript.messages)
                 : MessageForkPlan.edit(messageID: message.id, messages: model.transcript.messages)
             Task { await app.forkMessage(plan, from: sessionID) }
-        } catch { showToast(error.localizedDescription) }
+        } catch { showToast(HermesErrorPresentation.userMessage(for: error)) }
     }
 
     private func quote(_ message: ChatMessage) {
@@ -349,7 +349,7 @@ extension NativeChatView {
             try text.write(to: file, atomically: true, encoding: .utf8)
             return SharedTemporaryFile(url: file)
         } catch {
-            showToast("生成分享文件失败：\(error.localizedDescription)")
+            showToast("生成分享文件失败：\(HermesErrorPresentation.userMessage(for: error))")
             return nil
         }
     }
