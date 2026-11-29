@@ -114,7 +114,14 @@ extension ModelTests {
             [second, first, accepted]) ==
             .replacement([accepted, second, first]))
         precondition(outbox.replacingQueuedTurns(
-            [second, first, accepted, submitting]) == .rejected(.invalid))
+            [second, first, accepted, submitting]) ==
+            .replacement([accepted, submitting, second, first]),
+            "unrelated queue edits preserve the exact in-flight row")
+        var changedSubmitting = submitting
+        changedSubmitting.text = "changed"
+        precondition(outbox.replacingQueuedTurns(
+            [second, first, accepted, changedSubmitting]) == .rejected(.conflicting),
+            "a bulk replacement cannot rewrite an in-flight request")
 
         let unchanged = outbox.entries
         precondition(outbox.replacingQueuedTurns(Array(repeating: first, count: 21)) ==

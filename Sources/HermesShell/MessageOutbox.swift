@@ -305,17 +305,22 @@ struct MessageOutbox: Equatable {
 
     func replacingQueuedTurns(_ turns: [ChatQueuedTurn]) -> QueueMutation {
         guard turns.count <= ChatQueuedTurn.maximumCount,
-              Set(turns.map(\.id)).count == turns.count,
-              !turns.contains(where: { $0.delivery == .submitting }) else {
+              Set(turns.map(\.id)).count == turns.count else {
             return .rejected(.invalid)
         }
         // A bulk replacement cannot erase or rewrite an in-flight row. Those
-        // rows retain the only durable evidence for a possible POST.
+        // rows retain the only durable evidence for a possible POST. Preserve
+        // the exact protected row instead of rejecting every operation that
+        // also includes unrelated mutable rows.
         let protected = Set(entries.filter {
             $0.delivery == .submitting || $0.delivery == .accepted
         }.map(\.id))
         guard protected.isSubset(of: Set(turns.map(\.id))) else {
             return .rejected(.protected)
+        }
+        let oldSubmitting = entries.filter { $0.delivery == .submitting }
+        guard turns.filter({ $0.delivery == .submitting }) == oldSubmitting else {
+            return .rejected(.conflicting)
         }
         let oldAccepted = entries.filter { $0.delivery == .accepted }
         guard turns.filter({ $0.delivery == .accepted }) == oldAccepted else {
