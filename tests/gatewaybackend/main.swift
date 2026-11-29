@@ -913,7 +913,7 @@ actor ConcurrencyProbe {
             guard let apiError = error as? APIError, case .http(let code, let message) = apiError else {
                 preconditionFailure("F-78: expected a readable 429, got \(error)")
             }
-            check(code == 429 && message.contains("仍未收敛"),
+            check(code == 429 && message.contains("会话列表加载超时"),
                   "F-78: budget exhaustion surfaces a readable 429 instead of a silent partial list")
         }
         check(pageLoads == GatewaySessionPaging.maxRequests,
