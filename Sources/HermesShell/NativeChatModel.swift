@@ -914,7 +914,11 @@ final class NativeChatModel: ObservableObject {
     private func restoreQueueSnapshot(_ turns: [ChatQueuedTurn]) {
         queuedTurns = ChatQueueOrdering.prioritize(turns.map { original in
             var turn = original
-            if turn.delivery == .submitting {
+            // A reservation precedes PendingSend. Recover its immutable key
+            // and boundary instead of reducing the saved message to a
+            // text-only row after a crash between those two writes.
+            if turn.delivery == .submitting ||
+                (turn.delivery == .waiting && turn.admittedAt != nil && turn.submittedAt != nil) {
                 turn.delivery = .uncertain
                 turn.automaticAfterStreamID = nil
             }
@@ -1021,12 +1025,15 @@ final class NativeChatModel: ObservableObject {
         // accepted receipt must not consume another attempt of the same row.
         if let pending = pendingSend, pending.id == receipt.pendingSendID,
            pending.submissionKey != receipt.submissionKey { return false }
-        if let id = receipt.queuedTurnID,
-           !retireAcceptedQueueTurn(id: id, nextRunID: receipt.runID,
-                                    submissionKey: receipt.submissionKey) { return false }
+        // The accepted Run receipt already owns execution evidence. Retire
+        // PendingSend first so a queue-write failure remains retryable after
+        // restart without discarding the attachment references.
         if let pending = pendingSend, pending.id == receipt.pendingSendID {
             guard clearPendingSend(expectedID: pending.id) else { return false }
         }
+        if let id = receipt.queuedTurnID,
+           !retireAcceptedQueueTurn(id: id, nextRunID: receipt.runID,
+                                    submissionKey: receipt.submissionKey) { return false }
         return true
     }
 

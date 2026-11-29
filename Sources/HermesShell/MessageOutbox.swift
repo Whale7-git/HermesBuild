@@ -111,9 +111,12 @@ struct MessageOutbox: Equatable {
     }
 
     /// Both the foreground sender and the server FIFO use the same immutable,
-    /// durably recorded pre-POST boundary and submission identity.
+    /// durably recorded pre-POST boundary and submission identity. Keep the
+    /// reservation distinct from `.submitting`: PendingSend must be durable
+    /// before the row says that a network request may have left the device.
     func preparingSubmission(id: String, historyEnd: Int?, knownIDs: Set<String>,
-                             carriesSubmissionKey: Bool, at date: Date = Date()) -> Submission? {
+                             carriesSubmissionKey: Bool, reserveOnly: Bool = false,
+                             at date: Date = Date()) -> Submission? {
         guard let index = entries.firstIndex(where: { $0.id == id && $0.isWaiting }),
               entries[index].stagedAttachments.isEmpty, entries[index].steerRunID == nil else { return nil }
         var next = entries
@@ -122,7 +125,7 @@ struct MessageOutbox: Equatable {
         next[index].submittedAt = date.timeIntervalSince1970
         next[index].submissionKey = carriesSubmissionKey
             ? (next[index].submissionKey ?? RunSubmissionIdentity.make()) : nil
-        next[index].delivery = .submitting
+        next[index].delivery = reserveOnly ? .waiting : .submitting
         return Submission(entries: next, turn: next[index])
     }
 

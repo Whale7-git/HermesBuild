@@ -612,7 +612,7 @@ extension NativeChatModel {
         // after this point restores an uncertain turn instead of resending it.
         guard let submission = messageOutbox.preparingSubmission(id: queued.id,
                   historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                  carriesSubmissionKey: api.carriesRunSubmissionIdentity),
+                  carriesSubmissionKey: api.carriesRunSubmissionIdentity, reserveOnly: true),
               commitQueueMutation(submission.entries) else {
             error = "无法安全保存待发送状态，未向服务器提交。请修复本地存储后重试。"
             return false
@@ -1207,6 +1207,25 @@ extension NativeChatModel {
             outboxStorageHealth = .degraded(reason: "pending-save-failed")
             error = "发送记录保存失败，本次未发送。请检查本地存储后重试。"
             return SubmitResult(accepted: false, completed: false)
+        }
+        // Publish the network-in-flight state only after the exact PendingSend
+        // and the queue reservation are both durable. Restore treats a
+        // reservation without PendingSend as uncertain and reconstructs it
+        // from the immutable key/boundary, never as a fresh POST.
+        if let queuedTurnID,
+           let index = queuedTurns.firstIndex(where: {
+               $0.id == queuedTurnID && $0.submittedAt == pending.createdAt &&
+                   $0.submissionKey == pending.submissionKey && $0.steerRunID == nil
+           }) {
+            var next = queuedTurns
+            next[index].delivery = .submitting
+            guard commitQueueMutation(next) else {
+                submitting = false
+                outboxStorageHealth = .degraded(reason: "submission-record-incomplete")
+                pauseQueueForRecovery()
+                error = "发送记录保存失败，本次未发送。请检查本地存储后重试。"
+                return SubmitResult(accepted: false, completed: false)
+            }
         }
         // 只有系统补的占位才标记：用户手打同样文字时 origin 是 .userInput，不产生记录。
         if origin == .systemPlaceholder {
