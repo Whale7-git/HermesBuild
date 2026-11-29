@@ -814,6 +814,49 @@ extension ModelTests {
         }
         print("PENDING_PASS settled history request cannot lock or replace a new turn")
 
+        // A previously authorized idle session need not have a terminal Run
+        // to separate its message GET from actual delivery.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "idle-content", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "idle-content", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            precondition(model.canSend && service.startCalls == 0)
+            service.failHistory = true
+            await model.refresh(silent: true)
+            precondition(model.canSend && !model.uncertain && !model.gate.historyFresh,
+                         "a failed content GET cannot invent an unknown execution")
+            service.failHistory = false
+            service.holdHistory = true
+            let refresh = Task { await model.refresh(silent: true) }
+            try await eventually { service.historyWait != nil }
+            precondition(model.canSend && !model.uncertain)
+            model.draft = "message during independent content read"
+            let accepted = await model.acceptMessage()
+            precondition(accepted && model.draft.isEmpty)
+            try await eventually { service.startCalls == 1 && model.activeTurnRecovery == nil && model.canSend }
+            service.holdHistory = false
+            let waiting = service.historyWait
+            service.historyWait = nil
+            waiting?.resume(returning: try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
+                "session_id": "test", "messages": service.rows, "_messages_offset": 0
+            ])))
+            await refresh.value
+            precondition(service.startCalls == 1 && model.canSend &&
+                model.transcript.messages.contains { $0.content == "answer for run-1" })
+            model.disconnect()
+        }
+        print("PRODUCTION_OUTBOX_PASS idle content failure and stalled GET do not block actual delivery")
+
         // Independent execution evidence must settle an accepted receipt
         // before a failed content request can re-lock a writable session.
         do {

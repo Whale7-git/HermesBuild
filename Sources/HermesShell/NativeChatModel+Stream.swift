@@ -144,14 +144,22 @@ extension NativeChatModel {
                 // Once a previously authorized session has an exact settled
                 // Run and no outstanding transaction, message I/O cannot
                 // own its composer. A new POST invalidates this page by revision.
-                if case .settled = gate.run, run.evidence == .absent,
+                if run.evidence == .absent,
                    !readOnly, !gate.blocksNewTurn, !recoveryRecordsUnreadable,
                    activeTurnRecovery == nil, pendingSend == nil, !reconciling,
-                   !sendingWhileRunning {
+                   !sendingWhileRunning, streamID == nil {
+                    // A known writable, locally idle session has completed
+                    // its execution read. Content GET is an independent
+                    // operation; it cannot make this Run unknown or delay
+                    // the first Outbox dispatch until its response arrives.
                     historyContentReadGeneration = generation
                     confirmedHistoryEnd = nil
                     gate.historyFresh = false
                     transition(to: .idle)
+                    requestOutboxDispatch()
+                    await syncIdleHistoryPage(generation: generation,
+                                              preserveLoadedOlder: preserveLoadedOlder)
+                    return
                 }
                 let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
                 guard generation == revision, !Task.isCancelled, !suspended else { return }
@@ -390,36 +398,8 @@ extension NativeChatModel {
 
     private func historyPrefix(for snap: ChatSnapshot, source: ChatTranscript, preserve: Bool)
         -> (messages: [ChatMessage], tools: [ChatTool]) {
-        var earlierMessages: [ChatMessage] = []
-        var earlierTools: [ChatTool] = []
-        // Preserve only a contiguous, still-identical canonical prefix. A
-        // changed/truncated conversation must not resurrect removed history.
-        let canonical = source.messages.compactMap { message -> (Int, ChatMessage)? in
-            guard let index = message.sourceIndex else { return nil }
-            return (index, message)
-        }
-        let oldCanonical = canonical.map(\.1)
-        let oldByIndex = Dictionary(canonical.map { ($0.0, $0.1.id) },
-                                    uniquingKeysWith: { first, _ in first })
-        let overlapsAgree = snap.messages.allSatisfy { message in
-            guard let index = message.sourceIndex, let oldID = oldByIndex[index] else { return true }
-            return oldID == message.id
-        }
-        let contiguous = confirmedHistoryEnd.map {
-            snap.olderOffset <= $0 && snap.rawMessageEndIndex >= $0
-        } ?? false
-        if preserve && cachedHistoryDate == nil && contiguous && overlapsAgree {
-            earlierMessages = oldCanonical.filter {
-                ($0.sourceIndex ?? Int.max) < snap.olderOffset
-                    && !$0.id.hasPrefix("local-") && !$0.id.hasPrefix("streaming:")
-            }
-            let anchors = Set(earlierMessages.map(\.id))
-            let newToolIDs = Set(snap.tools.map(\.id))
-            earlierTools = source.tools.filter { tool in
-                !newToolIDs.contains(tool.id) && tool.afterMessageID.map { anchors.contains($0) } == true
-            }
-        }
-        return (earlierMessages, earlierTools)
+        ConversationStore.historyPrefix(for: snap, source: source, preserve: preserve,
+                                        confirmedHistoryEnd: confirmedHistoryEnd, isCached: cachedHistoryDate != nil)
     }
 
     /// 把「空正文 + 附件」的本地行换成服务端那一行的真实 ID。
@@ -714,6 +694,97 @@ extension NativeChatModel {
         return true
     }
 
+    /// One canonical content projection shared by normal loading and the
+    /// independent idle-history path. It never writes execution, controls,
+    /// a pending POST or queue state.
+    private func applyHistoryContent(_ snap: ChatSnapshot, preserveLoadedOlder: Bool)
+        -> (messages: [ChatMessage], tools: [ChatTool]) {
+        let wasCached = cachedHistoryDate != nil
+        let previousOffset = olderOffset
+        var windowTrimmed = false
+        let (earlierMessages, earlierTools) = historyPrefix(for: snap, source: buffer, preserve: preserveLoadedOlder)
+        // 终态通知行（失败/取消/打断/预算上限）不在服务端历史里，是流式收尾产生的。
+        // 它们要作为「可回看的记录」留在对话里，直到下一轮 submit 用全新 ChatTranscript
+        // 清空——所以任何 reset 都带回，而不是只在「这轮刚结束」那一次带（那会让一次
+        // 普通刷新/回前台就把失败记录抹掉）。
+        let carriedNotices = buffer.notices
+        let keepsAccumulator = !wasCached && lastEventID != nil && snap.activeStreamID != nil
+            && snap.activeStreamID == streamID && !buffer.terminal
+        // A history GET has no event cursor. Keep the in-memory accumulator
+        // when it still describes the same live stream, including seen IDs.
+        if wasCached || lastEventID == nil || snap.activeStreamID == nil || snap.activeStreamID != streamID || buffer.terminal {
+            cancelCheckpointEncoding()
+            let previousUsage = wasCached ? nil : buffer.usage
+            let wasTerminal = buffer.terminal
+            buffer = ChatTranscript()
+            buffer.notices = carriedNotices
+            buffer.usage = previousUsage
+            buffer.messages = earlierMessages + snap.messages
+            // 先装配工具再裁剪：反过来会让 earlierTools 逃过锚点清理。
+            buffer.tools = earlierTools + snap.tools
+            windowTrimmed = trimLoadedMessages()
+            // 终态后必须保持「已收尾」：清掉 lastEventID 又不标记 terminal，
+            // 会让随后的 attach 用空游标全量重连，把已渲染正文重放成新消息。
+            if wasTerminal { buffer.terminal = true }
+            lastEventID = nil
+        }
+        buffer.usage = buffer.usage?.merging(snap.usage) ?? snap.usage
+        olderOffset = !earlierMessages.isEmpty || keepsAccumulator ? min(previousOffset, snap.olderOffset) : snap.olderOffset
+        if windowTrimmed, let first = buffer.messages.first?.sourceIndex {
+            // Rows trimmed from a server window are no longer loaded. Keep
+            // their range reachable instead of jumping the next page below it.
+            olderOffset = max(olderOffset, first)
+        }
+        // A fresh authoritative window can be smaller than the refused one, so
+        // the local budget may have room again.
+        if buffer.messages.count < Self.maxLoadedMessages { olderLimitReached = false }
+        readOnly = snap.readOnly
+        sessionModel = snap.model
+        sessionProvider = snap.modelProvider
+        return (earlierMessages, earlierTools)
+    }
+
+    /// A content read is scoped by the existing lifecycle revision. A new
+    /// POST invalidates this read, but its completion cannot revoke that POST.
+    private func syncIdleHistoryPage(generation: UInt, preserveLoadedOlder: Bool) async {
+        do {
+            let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+            guard generation == revision, !Task.isCancelled, !suspended,
+                  !runtimeRetired, !running, pendingSend == nil,
+                  activeTurnRecovery == nil else { return }
+            guard page.sessionID == sessionID else {
+                throw ChatCoreError.malformed("history session mismatch")
+            }
+            let (earlierMessages, earlierTools) = applyHistoryContent(page, preserveLoadedOlder: preserveLoadedOlder)
+            confirmedHistoryEnd = page.rawMessageEndIndex
+            bindPlaceholderCandidates(in: page)
+            var record = ChatHistoryRecord(snapshot: page)
+            if !earlierMessages.isEmpty {
+                record.messages.insert(contentsOf: earlierMessages, at: 0)
+                record.tools.insert(contentsOf: earlierTools, at: 0)
+                record.olderOffset = olderOffset
+            }
+            confirmedHistory = record
+            historyStore?.schedule(record)
+            retireSynchronizedArchives(in: page)
+            if !archivedRunReplies.isEmpty { confirmedHistoryEnd = nil }
+            gate.historyFresh = true
+            historyLoadFailurePending = false
+            authenticationReported = false
+            error = nil
+            flush()
+        } catch {
+            guard generation == revision, !Task.isCancelled, !suspended, !runtimeRetired else { return }
+            if handleAuthenticationFailure(error) { return }
+            // Keep the last execution observation and all delivery receipts.
+            // The content failure is neither an unknown Run nor a failed POST.
+            gate.historyFresh = false
+            historyLoadFailurePending = HistoryLoadFailure.classify(error) == .transient
+            recordRuntimeLog(.info, "history", "content-only read failed category=\(Self.runtimeErrorCategory(error))")
+            notice = "历史暂未更新，仍可发送消息。"
+        }
+    }
+
     func applySnapshot(_ snap:ChatSnapshot, preserveLoadedOlder: Bool = false,
                        verifiedTerminalRunID: String? = nil) throws {
         guard snap.sessionID == sessionID else { throw ChatCoreError.malformed("history session mismatch") }
@@ -823,48 +894,7 @@ extension NativeChatModel {
         }
         latestRecoverySnapshot = snap
         unavailableRunStatusID = nil
-        let wasCached = cachedHistoryDate != nil
-        let previousOffset = olderOffset
-        var windowTrimmed = false
-        let (earlierMessages, earlierTools) = historyPrefix(for: snap, source: buffer, preserve: preserveLoadedOlder)
-        // 终态通知行（失败/取消/打断/预算上限）不在服务端历史里，是流式收尾产生的。
-        // 它们要作为「可回看的记录」留在对话里，直到下一轮 submit 用全新 ChatTranscript
-        // 清空——所以任何 reset 都带回，而不是只在「这轮刚结束」那一次带（那会让一次
-        // 普通刷新/回前台就把失败记录抹掉）。
-        let carriedNotices = buffer.notices
-        let keepsAccumulator = !wasCached && lastEventID != nil && snap.activeStreamID != nil
-            && snap.activeStreamID == streamID && !buffer.terminal
-        // A history GET has no event cursor. Keep the in-memory accumulator
-        // when it still describes the same live stream, including seen IDs.
-        if wasCached || lastEventID == nil || snap.activeStreamID == nil || snap.activeStreamID != streamID || buffer.terminal {
-            cancelCheckpointEncoding()
-            let previousUsage = wasCached ? nil : buffer.usage
-            let wasTerminal = buffer.terminal
-            buffer = ChatTranscript()
-            buffer.notices = carriedNotices
-            buffer.usage = previousUsage
-            buffer.messages = earlierMessages + snap.messages
-            // 先装配工具再裁剪：反过来会让 earlierTools 逃过锚点清理。
-            buffer.tools = earlierTools + snap.tools
-            windowTrimmed = trimLoadedMessages()
-            // 终态后必须保持「已收尾」：清掉 lastEventID 又不标记 terminal，
-            // 会让随后的 attach 用空游标全量重连，把已渲染正文重放成新消息。
-            if wasTerminal { buffer.terminal = true }
-            lastEventID = nil
-        }
-        buffer.usage = buffer.usage?.merging(snap.usage) ?? snap.usage
-        olderOffset = !earlierMessages.isEmpty || keepsAccumulator ? min(previousOffset, snap.olderOffset) : snap.olderOffset
-        if windowTrimmed, let first = buffer.messages.first?.sourceIndex {
-            // Rows trimmed from a server window are no longer loaded. Keep
-            // their range reachable instead of jumping the next page below it.
-            olderOffset = max(olderOffset, first)
-        }
-        // A fresh authoritative window can be smaller than the refused one, so
-        // the local budget may have room again.
-        if buffer.messages.count < Self.maxLoadedMessages { olderLimitReached = false }
-        readOnly = snap.readOnly
-        sessionModel = snap.model
-        sessionProvider = snap.modelProvider
+        let (earlierMessages, earlierTools) = applyHistoryContent(snap, preserveLoadedOlder: preserveLoadedOlder)
         streamID = snap.activeStreamID
         removePendingApprovals(for: snap.activeStreamID)
         // clarify 同理：权威快照说这一轮已经不是那个 run 了，卡片就必须撤掉，
