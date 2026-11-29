@@ -13,7 +13,7 @@ struct UnifiedTaskEntry: Identifiable {
             switch self {
             case .attention: return "需要处理"
             case .running: return "最近确认运行"
-            case .verification: return "待刷新与待核对"
+            case .verification: return "状态未确认"
             }
         }
     }
@@ -105,18 +105,18 @@ enum UnifiedTaskWorkspace {
                 if recentlyConfirmed {
                     return UnifiedTaskEntry(
                         record: record, group: .attention,
-                        status: "本机记录：\(observed.title)，进入会话核对",
+                        status: "本机记录：\(observed.title)。打开会话查看详情",
                         evidence: evidence)
                 }
                 return UnifiedTaskEntry(
                     record: record, group: .verification,
-                    status: "上次记录：\(observed.title)，需要重新核对",
+                    status: "上次记录：\(observed.title)。打开会话同步",
                     evidence: evidence)
             }
             if localSignals.contains(.stopping) {
                 return UnifiedTaskEntry(
                     record: record, group: .verification,
-                    status: "停止状态待确认，请进入会话核对",
+                    status: "尚未确认是否已停止。打开会话同步",
                     evidence: evidence)
             }
             if verifiedRunning {

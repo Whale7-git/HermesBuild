@@ -1006,8 +1006,8 @@ import Foundation
         let status = ChatQueueStatus(turns: [waitingA, submitting, uncertain, waitingB])
         precondition(status.total == 4 && status.waiting == 2
                      && status.submitting == 1 && status.uncertain == 1)
-        precondition(status.summary == "2 条待发送 · 1 条正在提交 · 1 条待核对")
-        precondition(status.compactSummary == "4 条 · 1 条待核对")
+        precondition(status.summary == "2 条待发送 · 1 条正在提交 · 1 条发送结果未确认")
+        precondition(status.compactSummary == "4 条 · 1 条发送结果未确认")
         let prioritized = ChatQueueOrdering.prioritize(
             [waitingA, submitting, uncertain, waitingB])
         precondition(prioritized.map(\.id) == [

@@ -215,7 +215,7 @@ check(ChatToolSummary.title([tool("a"), tool("b"), tool("c")]) == "已完成 3 �
       "settled groups use plain language")
 check(ChatToolSummary.title([tool("a"), tool("b"), tool("c", isError: true)]) == "3 项 · 1 个失败",
       "failures are counted, not folded into success")
-check(ChatToolSummary.title([tool("a"), tool("b"), tool("c", done: false)]) == "3 项 · 状态待核对",
+check(ChatToolSummary.title([tool("a"), tool("b"), tool("c", done: false)]) == "3 项 · 结果未确认",
       "unfinished tools are reported as unverified")
 check(ChatToolSummary.title([tool("a"), tool("b"), tool("c", done: false)], allowsRunning: true)
         == "工具进度 2/3",
@@ -228,13 +228,13 @@ check(ChatToolSummary.statusLine([]) == "", "no fictitious status for empty tool
 check(ChatToolSummary.statusLine([tool("one"), tool("two")]) == "",
       "all-success groups remain a single compact line")
 check(ChatToolSummary.statusLine([tool("a"), tool("b", done: false), tool("c", isError: true)])
-      == "1 成功 · 1 失败 · 1 待核对",
+      == "1 成功 · 1 失败 · 1 结果未确认",
       "mixed settled/error/unknown tools have honest independent counts")
 check(ChatToolSummary.statusLine([tool("a", done: false), tool("b", isError: true)],
                                  allowsRunning: true) == "1 失败 · 1 执行中",
       "only live progress may label unsettled tools as executing")
 check(ChatToolSummary.statusLine([tool("a", done: false), tool("b", isError: true)],
-                                 allowsRunning: false) == "1 失败 · 1 待核对",
+                                 allowsRunning: false) == "1 失败 · 1 结果未确认",
       "disconnected or historical tools are not mislabeled live")
 check(ChatToolSummary.statusLine([tool("error", done: false, isError: true)]) == "1 失败",
       "error overrides an unset done bit")

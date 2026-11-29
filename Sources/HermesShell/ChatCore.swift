@@ -1256,13 +1256,13 @@ struct ChatTranscript: Codable, Sendable {
             // Preserve any already-rendered assistant text and pending approval
             // notice until scoped GET proves the actual terminal state.
             if notice == nil {
-                notice = "回复续传窗口已过期，后台状态需重新核对。"
+                notice = "暂时无法接续这次回复，请同步消息。"
             }
         case "approval", "clarify":
             let payload = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any] ?? [:]
             approvalRequestID = frame.event == "approval" ? payload["request_id"] as? String : nil
             let detail = payload["question"] as? String ?? payload["description"] as? String
-                ?? payload["message"] as? String ?? "Continue in WebUI."
+                ?? payload["message"] as? String ?? "暂时无法读取请求详情。"
             notice = "\(frame.event == "approval" ? "需要审批" : "需要澄清")：\(detail)"
         case "approval_resolved":
             if let payload = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any],

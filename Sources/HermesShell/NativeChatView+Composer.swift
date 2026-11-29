@@ -7,7 +7,8 @@ extension NativeChatView {
             return "正在保存消息与附件…"
         }
         if model.draftRecoveryUnreadable { return "暂时无法读取草稿，请在本地数据中重试。" }
-        if model.authenticationRequired { return "消息可保存，重新连接后发送。" }
+        if model.queueRecoveryUnreadable { return "暂时无法保存新消息，请重新读取本地记录。" }
+        if model.authenticationRequired { return "新消息可先保存。重新连接后即可发送。" }
         if model.stopping { return "正在停止回复，新消息可排队。" }
         if model.activeTurnRecovery?.terminalStatus != nil && model.uncertain {
             return "回复已结束，正在补齐历史消息。"
@@ -101,33 +102,12 @@ extension NativeChatView {
                     showsItems: false, launchPicker: attachmentPickerTrigger)
             ),
             readOnlyMessage: composerStatusMessage,
-            // Silent verified cache warmup; the editor still stays read-only
-            // until the server GET establishes authority. Keep all problems
-            // visible as actionable, persistent UI states.
+            // Keep routine history sync quiet while preserving actionable notices.
             quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing
                 && model.error == nil && !model.uncertain && !model.hasPendingSend
                 && !model.authenticationRequired && !model.runRecoveryNoticeShown
                 && model.localPersistenceIssue == nil && !model.queuePersistenceFailed,
             sendMode: Binding(get: { model.sendMode }, set: { model.sendMode = $0 }),
-            queuedText: model.queuedText,
-            canSendQueued: model.canSend,
-            onSendQueued: { Task { await model.flushQueuedIfNeeded() } },
-            queuedTurns: model.queuedTurns,
-            onSendQueuedTurn: { id in
-                Task {
-                    await model.dispatchSelectedQueuedTurn(id: id)
-                }
-            },
-            onEditQueuedTurn: { _ in
-                // Edit in the queue itself, never replace a separate draft.
-                composerFocused = false
-                showQueueManager = true
-            },
-            onManageQueue: {
-                composerFocused = false
-                showQueueManager = true
-            },
-            onRemoveQueuedTurn: { model.removeQueuedTurn(id: $0) },
             contextPressure: ChatContextPressure(usage: model.transcript.usage),
             onShowContextUsage: {
                 composerFocused = false
@@ -137,8 +117,7 @@ extension NativeChatView {
                 // The composer owns the insertion token; the parent only
                 // dismisses its own sheets before focus is restored.
                 showUsage = false
-            },
-            showsQueueSummary: false
+            }
         )
     }
 }

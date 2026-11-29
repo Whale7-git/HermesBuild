@@ -45,7 +45,7 @@ struct AddInstanceView: View {
                         .autocorrectionDisabled()
                 } header: { Text("地址") }
                   footer: {
-                    Text("填 Hermes Gateway HTTP API 的地址与端口。")
+                    Text("填写 Hermes Gateway 的地址和端口。")
                 }
 
                 if !legacyConnection {
@@ -63,7 +63,7 @@ struct AddInstanceView: View {
                         if editingID != nil {
                             Text("不填写则保留钥匙串中的原密钥；更改网关地址必须重新输入密钥。新地址或新密钥会在保存前验证。更换账号密钥会轮换旧账号缓存。")
                         } else {
-                            Text("Gateway 原生接口支持聊天、模型目录与文件。服务端必须提供 /v1/files，客户端不会因 404 转发到 WebUI。当前网关暂不支持归档和定点分支。")
+                            Text("使用附件前，请在网关启用文件服务。网关暂不支持归档或从指定消息建立分支。")
                         }
                     }
 

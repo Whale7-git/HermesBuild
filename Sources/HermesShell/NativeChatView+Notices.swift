@@ -6,7 +6,7 @@ extension NativeChatView {
 
     /// 首屏没有任何消息时用整页失败态，不再叠一条内容相同的钉住条。
     var showsFullPageFailure: Bool {
-        model.transcript.messages.isEmpty && !model.loading && model.error != nil
+        items.isEmpty && !model.loading && model.error != nil
     }
 
     var showsNoticeBar: Bool {

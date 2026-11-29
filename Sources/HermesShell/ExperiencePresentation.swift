@@ -39,15 +39,21 @@ struct ChatTaskSummary: Equatable {
     /// actionable and therefore keep their own entry.
     var needsActionBar: Bool { kind == .queued || kind == .attention }
     init(activity: String, progressing: Bool, queued: Int, submitting: Int,
-         uncertain: Int, needsVerification: Bool, hasError: Bool, storageIssue: Bool) {
+         uncertain: Int, accepted: Int = 0, needsVerification: Bool, hasError: Bool, storageIssue: Bool) {
         let waiting = max(0, queued)
         if storageIssue {
             kind = .attention; title = "本地数据需要检查"; detail = "查看恢复与保存状态"
-        } else if needsVerification || uncertain > 0 {
-            kind = .attention; title = "发送结果待核对"
-            detail = uncertain > 0 ? "\(uncertain) 条待核对 · 不会自动重发" : "查看恢复操作"
+        } else if uncertain > 0 {
+            kind = .attention; title = "发送结果未确认"
+            detail = "\(uncertain) 条消息结果未确认"
+        } else if needsVerification {
+            kind = .attention; title = "回复状态未确认"; detail = "查看详情"
         } else if hasError {
             kind = .attention; title = "操作未完成"; detail = "查看详情与恢复操作"
+        } else if accepted > 0 {
+            kind = .queued
+            title = waiting > 0 ? "待发送 \(waiting) 条" : "已受理 \(accepted) 条"
+            detail = waiting > 0 ? "另有 \(accepted) 条已受理" : "查看消息队列"
         } else if waiting > 0 {
             // A queued message is user-owned work that can still be inspected
             // or edited. Do not hide that action merely because another request
