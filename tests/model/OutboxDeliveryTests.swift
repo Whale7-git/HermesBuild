@@ -817,9 +817,13 @@ extension ModelTests {
             restarted.activeTurnRecovery == nil &&
             !restarted.queueRecoveryPaused &&
             !restarted.historyFresh &&
-            restarted.canSend &&
+            restarted.readOnly &&
+            !restarted.canSend &&
             restarted.canAcceptMessage,
-            "restart after explicit removal retires the local recovery pause without inventing fresh history")
+            "retiring deleted evidence must not invent fresh history or remote write permission")
+        restarted.readOnly = false
+        precondition(restarted.canSend,
+                     "explicit writable evidence permits the next message without replaying deleted evidence")
         restarted.draft = "next safe \(suffix)"
         let admitted = await restarted.acceptMessage()
         precondition(admitted)
