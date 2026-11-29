@@ -312,6 +312,8 @@ test(16, "投递状态与新附件引用不会丢失") {
         check(doc.markdown.contains("引用信息，不含文件本体"), "引用不冒充文件备份")
         if state == .unconfirmed { check(doc.markdown.contains("可能尚未送达"), "未知结果不冒充已送达") }
         if state == .accepted { check(doc.markdown.contains("服务端已受理"), "已受理区别于未知") }
+        if state == .queued { check(doc.markdown.contains("尚未发送"), "本地待发不冒充服务端受理") }
+        if state == .outboxUncertain { check(doc.markdown.contains("不会自动重发"), "未知投递保留不重发提示") }
     }
 }
 test(17, "流式回答和进行中工具状态") {
