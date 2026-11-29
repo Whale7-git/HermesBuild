@@ -71,6 +71,40 @@ extension ModelTests {
                      cancelled.automaticReconciliationTask == nil,
                      "leaving chat cancels retries without cross-session GETs")
 
+        // An exact missing Run record must not cause endless polling or
+        // imply terminal status. Reopening the presentation can retry it.
+        do {
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.statusUnknown = true
+            service.unavailableRunID = "expired-run"
+            let model = NativeChatModel(sessionID: "test", api: service)
+            model.automaticReconciliationSteadyNanoseconds = 1_000_000
+            model.automaticReconciliationUnavailableNanoseconds = 1_000_000
+            model.automaticReconciliationDelaysNanoseconds = [1_000_000]
+            await model.load()
+            precondition(model.uncertain && !model.canSend)
+            let task = model.automaticReconciliationTask
+            precondition(task != nil)
+            await task?.value
+            precondition(model.exhaustedUnavailableRunID == "expired-run" &&
+                         model.automaticReconciliationTask == nil)
+            let calls = service.historyCalls
+            model.scheduleAutomaticReconciliation()
+            try await Task.sleep(nanoseconds: 10_000_000)
+            precondition(service.historyCalls == calls && service.startCalls == 0 &&
+                         model.uncertain && !model.canSend,
+                         "exhaustion stops queries, not the send safety lock")
+            service.statusUnknown = false
+            service.unavailableRunID = nil
+            await model.refresh()
+            precondition(model.canSend && service.startCalls == 0,
+                         "a fresh authoritative result can recover without replay")
+            model.disconnect()
+        }
+        print("MODEL_PASS exact unavailable Run has bounded automatic queries and explicit recovery")
+
         // A known missing POST is a user-choice boundary. The app must not
         // re-submit it merely because a timer or foreground refresh fired.
         let absent = FakeChatService()

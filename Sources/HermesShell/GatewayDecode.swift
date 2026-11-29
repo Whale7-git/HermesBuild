@@ -360,8 +360,10 @@ enum GatewayDecode {
             // 显式给空数组，免得 ChatSnapshot 认为字段类型不对。
             "tool_calls": [] as [Any]
         ]
-        if let active = activeRunID ?? gatewayIdentifier(root["active_stream_id"])
-            ?? gatewayIdentifier(root["active_run_id"]) {
+        // A display-only page must not import execution IDs from message
+        // metadata. Only the separately validated Run lookup may supply one.
+        if let active = activeRunID ?? (runStatusUnknown ? nil :
+            (gatewayIdentifier(root["active_stream_id"]) ?? gatewayIdentifier(root["active_run_id"]))) {
             session["active_stream_id"] = active
         }
         if let model = gatewayString(root["model"]), !model.isEmpty { session["model"] = model }

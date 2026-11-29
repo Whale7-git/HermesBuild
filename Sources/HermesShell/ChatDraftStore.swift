@@ -113,6 +113,47 @@ struct ChatDraftStore {
         return defaults.data(forKey: key + ".checkpoint") == value ? .ok : .failed(.diskWrite)
     }
 
+    // Production uses the protected file store. UserDefaults is the legacy
+    // and deterministic model-test fallback, as with the other receipts.
+    func loadRunArchives() -> (value: [StoredRunArchive], result: LocalStoreWriteResult) {
+        if let fileStore { return fileStore.loadRunArchives() }
+        guard let bytes = defaults.data(forKey: key + ".runArchives") else { return ([], .ok) }
+        guard let records = try? JSONDecoder().decode([StoredRunArchive].self, from: bytes),
+              Set(records.map(\.runID)).count == records.count,
+              records.allSatisfy({ !$0.runID.isEmpty && !$0.payload.isEmpty }) else {
+            return ([], .failed(.corruptFile))
+        }
+        return (records, .ok)
+    }
+
+    @discardableResult
+    func saveRunArchive(_ record: StoredRunArchive) -> LocalStoreWriteResult {
+        if let fileStore { return fileStore.saveRunArchive(record) }
+        let loaded = loadRunArchives()
+        guard loaded.result.succeeded else { return loaded.result }
+        guard !record.runID.isEmpty, !record.payload.isEmpty,
+              let single = try? JSONEncoder().encode(record) else { return .failed(.encoding) }
+        guard single.count <= LocalDataFileStore.maxRunArchiveBytes else { return .failed(.payloadTooLarge) }
+        if let old = loaded.value.first(where: { $0.runID == record.runID }) {
+            return old == record ? .ok : .failed(.corruptFile)
+        }
+        guard let bytes = try? JSONEncoder().encode(loaded.value + [record]) else { return .failed(.encoding) }
+        defaults.set(bytes, forKey: key + ".runArchives")
+        return defaults.data(forKey: key + ".runArchives") == bytes ? .ok : .failed(.diskWrite)
+    }
+
+    @discardableResult
+    func removeRunArchive(runID: String) -> LocalStoreWriteResult {
+        if let fileStore { return fileStore.removeRunArchive(runID: runID) }
+        guard !runID.isEmpty else { return .failed(.encoding) }
+        let loaded = loadRunArchives()
+        guard loaded.result.succeeded else { return loaded.result }
+        let records = loaded.value.filter { $0.runID != runID }
+        guard let bytes = try? JSONEncoder().encode(records) else { return .failed(.encoding) }
+        defaults.set(bytes, forKey: key + ".runArchives")
+        return defaults.data(forKey: key + ".runArchives") == bytes ? .ok : .failed(.diskWrite)
+    }
+
     func loadAttachmentDraft() -> (value: Data?, result: LocalStoreWriteResult) {
         if let fileStore { return fileStore.loadAttachmentDraft() }
         return (defaults.data(forKey: key + ".attachments"), .ok)
@@ -162,7 +203,9 @@ struct ChatDraftStore {
         let pending = loadPending().result
         if !pending.succeeded { return pending }
         let active = loadActiveRun().result
-        return active.succeeded ? loadAttachmentDraft().result : active
+        guard active.succeeded else { return active }
+        let attachments = loadAttachmentDraft().result
+        return attachments.succeeded ? loadRunArchives().result : attachments
     }
 
     /// The attachment editor owns bytes that can be large enough to exceed the
@@ -236,6 +279,7 @@ struct ChatDraftStore {
         defaults.removeObject(forKey: key + ".activeRun")
         defaults.removeObject(forKey: key + ".checkpoint")
         defaults.removeObject(forKey: key + ".outcome")
+        defaults.removeObject(forKey: key + ".runArchives")
         defaults.removeObject(forKey: key + ".attachments")
         defaults.removeObject(forKey: key + ".queueUserPaused")
         if let legacy = legacyKey { defaults.removeObject(forKey: legacy) }
@@ -286,6 +330,7 @@ struct ChatDraftStore {
         defaults.removeObject(forKey: key + ".activeRun")
         defaults.removeObject(forKey: key + ".checkpoint")
         defaults.removeObject(forKey: key + ".outcome")
+        defaults.removeObject(forKey: key + ".runArchives")
         defaults.removeObject(forKey: key + ".attachments")
         defaults.removeObject(forKey: key + ".queueUserPaused")
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
@@ -326,10 +371,11 @@ struct ChatDraftStore {
     }
 
     private static func decodeTuple(_ name: String) -> [String]? {
-        let base = name.hasSuffix(".outcome") ? String(name.dropLast(8))
-            : (name.hasSuffix(".checkpoint") ? String(name.dropLast(11))
-            : (name.hasSuffix(".pending") ? String(name.dropLast(8))
-            : (name.hasSuffix(".activeRun") ? String(name.dropLast(10)) : name)))
+        let recordName = name.hasSuffix(".runArchives") ? String(name.dropLast(".runArchives".count)) : name
+        let base = recordName.hasSuffix(".outcome") ? String(recordName.dropLast(8))
+            : (recordName.hasSuffix(".checkpoint") ? String(recordName.dropLast(11))
+            : (recordName.hasSuffix(".pending") ? String(recordName.dropLast(8))
+            : (recordName.hasSuffix(".activeRun") ? String(recordName.dropLast(10)) : recordName)))
         let name = base.hasSuffix(queuedSuffix) ? String(base.dropLast(queuedSuffix.count)) : base
         let encoded: String
         if name.hasPrefix(prefix) { encoded = String(name.dropFirst(prefix.count)) }

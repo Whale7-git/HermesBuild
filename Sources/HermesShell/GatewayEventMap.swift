@@ -77,14 +77,15 @@ enum GatewayEventMap {
         case "run.completed":
             return completed(body, id: frame.id)
 
-        case "run.interrupted":
-            return emit("cancel", ["message": "interrupted"], id: frame.id)
-
-        case "run.cancelled":
-            return emit("cancel", ["message": "cancelled"], id: frame.id)
+        case "run.interrupted", "run.cancelled":
+            var payload: [String: Any] = ["message": name == "run.interrupted" ? "interrupted" : "cancelled"]
+            if let output = body["output"] as? String { payload["output"] = output }
+            return emit("cancel", payload, id: frame.id)
 
         case "run.failed":
-            return emit("apperror", ["message": text(body["error"]) ?? "回复任务失败", "status": "failed"], id: frame.id)
+            var payload: [String: Any] = ["message": text(body["error"]) ?? "回复任务失败", "status": "failed"]
+            if let output = body["output"] as? String { payload["output"] = output }
+            return emit("apperror", payload, id: frame.id)
 
         case "approval.responded":
             var payload: [String: Any] = [:]
@@ -228,6 +229,7 @@ extension GatewayEventMap {
             // 附带 `status` 只为日志/抓包可读，App 的 cancel 分支忽略载荷。
             var payload: [String: Any] = ["status": "interrupted"]
             payload["message"] = interrupted ? "interrupted" : "partial"
+            if !output.isEmpty { payload["output"] = output }
             if let usage { payload["usage"] = usage }
             return emit("cancel", payload, id: id)
         }
@@ -242,6 +244,7 @@ extension GatewayEventMap {
         let completedFlag = body["completed"] as? Bool
         if completedFlag == false {
             var payload: [String: Any] = ["status": "work_limit"]
+            if !output.isEmpty { payload["output"] = output }
             if let usage { payload["usage"] = usage }
             return emit("stream_end", payload, id: id)
         }
@@ -274,7 +277,7 @@ extension GatewayEventMap {
         // stream_end 只标记收尾、保留现有消息：流式累积的正文原样留在
         // buffer 里，紧接着的 history 拉取会用真实行替换。usage 照样带出去，
         // ChatTranscript 的 stream_end 分支会读。
-        var payload: [String: Any] = ["status": "completed"]
+        var payload: [String: Any] = ["status": "completed", "output": output]
         if let usage { payload["usage"] = usage }
         return emit("stream_end", payload, id: id)
     }

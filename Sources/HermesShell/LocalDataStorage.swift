@@ -36,12 +36,12 @@ enum LocalDataKind: String, CaseIterable, Hashable, Sendable {
 /// Independently persisted records must not acknowledge each other's failures.
 /// These identifiers describe local record types, not user content or IDs.
 enum LocalDataRecord: String, CaseIterable, Hashable, Sendable {
-    case activeRun, runOutcome, pendingSend, queuePause, queuedTurns
+    case activeRun, runOutcome, runArchive, pendingSend, queuePause, queuedTurns
     case draft, attachmentDraft, historyCache
 
     var kind: LocalDataKind {
         switch self {
-        case .activeRun, .runOutcome: return .runRecovery
+        case .activeRun, .runOutcome, .runArchive: return .runRecovery
         case .pendingSend, .queuePause, .queuedTurns: return .queue
         case .draft, .attachmentDraft: return .draft
         case .historyCache: return .historyCache
@@ -62,6 +62,13 @@ struct LocalDataIssue: Equatable, Sendable {
     let kind: LocalDataKind
     let failure: LocalStoreWriteFailure
     let observedAt: Date
+}
+
+/// One independently durable Run archive. The payload is the model's
+/// encoded receipt and transcript projection, not a second execution state.
+struct StoredRunArchive: Codable, Equatable, Sendable {
+    let runID: String
+    let payload: Data
 }
 
 /// Atomic, protected storage for data that must survive process termination.
@@ -99,6 +106,7 @@ struct LocalDataFileStore: Sendable {
     private static let maxQueueBytes = 16 * 1024 * 1024
     private static let maxActiveRunBytes = 128 * 1024
     static let maxCheckpointBytes = 4 * 1024 * 1024
+    static let maxRunArchiveBytes = 16 * 1024 * 1024
     private static let maxAttachmentDraftBytes = 48 * 1024 * 1024
 
     let root: URL
@@ -255,6 +263,106 @@ struct LocalDataFileStore: Sendable {
         return save(value, to: checkpointURL, maxBytes: Self.maxCheckpointBytes)
     }
 
+    // Each Run has its own protected envelope. The exact encoded Run ID and
+    // session scope must also match the filename on every read.
+    private var runArchivePrefix: String { "run-archive-\(namespaceHash)-" }
+
+    func runArchiveURL(runID: String) -> URL {
+        root.appendingPathComponent(runArchivePrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
+    }
+
+    private func runArchiveFiles() throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: root.path)
+                .filter { $0.hasPrefix(runArchivePrefix) && $0.hasSuffix("-" + scopeHash + ".json") }
+                .sorted().map { root.appendingPathComponent($0) }
+        } catch {
+            if Self.isMissingFile(error) { return [] }
+            throw error
+        }
+    }
+
+    func loadRunArchives() -> (value: [StoredRunArchive], result: LocalStoreWriteResult) {
+        guard let urls = try? runArchiveFiles() else { return ([], .failed(.diskWrite)) }
+        var records: [StoredRunArchive] = []
+        var ids = Set<String>()
+        var invalid = false
+        for url in urls {
+            guard case .value(let data) = loadData(url, maxBytes: Self.maxRunArchiveBytes),
+                  let record = try? JSONDecoder().decode(StoredRunArchive.self, from: data),
+                  !record.runID.isEmpty, !record.payload.isEmpty,
+                  runArchiveURL(runID: record.runID).lastPathComponent == url.lastPathComponent,
+                  ids.insert(record.runID).inserted else {
+                // Retain corrupt files; readable sibling turns remain available.
+                invalid = true
+                continue
+            }
+            records.append(record)
+        }
+        return (records, invalid ? .failed(.corruptFile) : .ok)
+    }
+
+    func saveRunArchive(_ record: StoredRunArchive) -> LocalStoreWriteResult {
+        guard !record.runID.isEmpty, !record.payload.isEmpty,
+              let bytes = try? JSONEncoder().encode(record) else { return .failed(.encoding) }
+        let url = runArchiveURL(runID: record.runID)
+        switch loadData(url, maxBytes: Self.maxRunArchiveBytes) {
+        case .invalid: return .failed(.corruptFile)
+        case .value(let previous):
+            guard let old = try? JSONDecoder().decode(StoredRunArchive.self, from: previous),
+                  old.runID == record.runID else { return .failed(.corruptFile) }
+            if old == record { return .ok }
+            // This is an immutable handoff, not a mutable stream cache.
+            // Never replace an already archived reply with a different one.
+            return .failed(.corruptFile)
+        case .missing: break
+        }
+        return save(bytes, to: url, maxBytes: Self.maxRunArchiveBytes)
+    }
+
+    func removeRunArchive(runID: String) -> LocalStoreWriteResult {
+        guard !runID.isEmpty else { return .failed(.encoding) }
+        let url = runArchiveURL(runID: runID)
+        switch loadData(url, maxBytes: Self.maxRunArchiveBytes) {
+        case .missing: return .ok
+        case .invalid: return .failed(.corruptFile)
+        case .value(let data):
+            guard let record = try? JSONDecoder().decode(StoredRunArchive.self, from: data),
+                  record.runID == runID else { return .failed(.corruptFile) }
+            return remove(url)
+        }
+    }
+
+    /// Exact final output is held in a protected per-Run envelope until the
+    /// chat model completes its archive handoff. Never place it in defaults.
+    private var gatewayOutputPrefix: String { "gateway-output-\(namespaceHash)-" }
+    func gatewayOutputURL(runID: String) -> URL {
+        root.appendingPathComponent(gatewayOutputPrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
+    }
+
+    func loadGatewayOutput(runID: String) -> (value: String?, result: LocalStoreWriteResult) {
+        switch loadString(gatewayOutputURL(runID: runID), maxBytes: Self.maxRunArchiveBytes) {
+        case .missing: return (nil, .ok)
+        case .value(let text): return (text, .ok)
+        case .invalid: return (nil, .failed(.corruptFile))
+        }
+    }
+
+    func saveGatewayOutput(runID: String, text: String) -> LocalStoreWriteResult {
+        guard !runID.isEmpty, !text.isEmpty else { return .failed(.encoding) }
+        let old = loadGatewayOutput(runID: runID)
+        guard old.result.succeeded else { return old.result }
+        if let previous = old.value {
+            return previous == text ? .ok : .failed(.corruptFile)
+        }
+        return save(Data(text.utf8), to: gatewayOutputURL(runID: runID),
+                    maxBytes: Self.maxRunArchiveBytes)
+    }
+
+    func removeGatewayOutput(runID: String) -> LocalStoreWriteResult {
+        remove(gatewayOutputURL(runID: runID))
+    }
+
     var attachmentDraftURL: URL {
         root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
     }
@@ -340,7 +448,9 @@ struct LocalDataFileStore: Sendable {
         let queue = loadQueue().result
         if !queue.succeeded { return queue }
         let active = loadActiveRun().result
-        return active.succeeded ? loadAttachmentDraft().result : active
+        guard active.succeeded else { return active }
+        let attachments = loadAttachmentDraft().result
+        return attachments.succeeded ? loadRunArchives().result : attachments
     }
 
     func saveDraft(_ value: String) -> LocalStoreWriteResult {
@@ -372,7 +482,24 @@ struct LocalDataFileStore: Sendable {
         if !fourth.succeeded { return fourth }
         if !fifth.succeeded { return fifth }
         if !sixth.succeeded { return sixth }
-        return seventh.succeeded ? eighth : seventh
+        if !seventh.succeeded { return seventh }
+        if !eighth.succeeded { return eighth }
+        guard let archives = try? runArchiveFiles() else { return .failed(.diskWrite) }
+        for url in archives {
+            let result = remove(url)
+            if !result.succeeded { return result }
+        }
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: root.path) }
+        catch {
+            return Self.isMissingFile(error) ? .ok : .failed(.diskWrite)
+        }
+        for name in names where name.hasPrefix(gatewayOutputPrefix) &&
+            name.hasSuffix("-" + scopeHash + ".json") {
+            let result = remove(root.appendingPathComponent(name))
+            if !result.succeeded { return result }
+        }
+        return .ok
     }
 
     static func removeAll(instanceID: String, accountScope: String,
@@ -439,7 +566,8 @@ struct LocalDataFileStore: Sendable {
             ("draft", maxDraftBytes), ("queue", maxQueueBytes), ("pending", maxQueueBytes),
             ("active-run", maxActiveRunBytes), ("attachments", maxAttachmentDraftBytes),
             ("checkpoint", maxCheckpointBytes), ("recovery-index", 16 * 1024),
-            ("run-outcome", 128 * 1024)
+            ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes),
+            ("gateway-output", maxRunArchiveBytes)
         ]
         return types.first { name.hasPrefix($0.0 + "-" + namespace + "-") }?.1
     }
@@ -541,8 +669,9 @@ struct LocalDataFileStore: Sendable {
             // The guarantee is "persisted and readable", not "write() returned".
             let committedData = try? Data(contentsOf: url)
             let committedEnvelope = Self.readEnvelope(url, maxBytes: maxBytes)
-            guard let committedData, let committedEnvelope,
+            guard let committedData, committedData == encoded, let committedEnvelope,
                   committedEnvelope.scopeHash == scopeHash,
+                  committedEnvelope.namespaceHash == namespaceHash,
                   destinationReadBackVerifier(url, committedData) else {
                 if let previousEncoded {
                     if !Self.restoreCommittedValue(
@@ -697,6 +826,8 @@ struct LocalDataFileStore: Sendable {
             || name.hasPrefix("checkpoint-\(namespaceHash)-")
             || name.hasPrefix("recovery-index-\(namespaceHash)-")
             || name.hasPrefix("run-outcome-\(namespaceHash)-")
+            || name.hasPrefix("run-archive-\(namespaceHash)-")
+            || name.hasPrefix("gateway-output-\(namespaceHash)-")
     }
 
     private static func digest(_ components: [String]) -> String {

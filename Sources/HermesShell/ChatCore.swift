@@ -431,6 +431,18 @@ enum ActiveRunEvidence: Equatable, Sendable {
     case unknown
 }
 
+/// Execution evidence comes from the authenticated Run endpoint, never
+/// from a message page. Absence describes the scoped client index only;
+/// an accepted receipt always requires its own exact terminal proof.
+struct SessionRunEvidence: Sendable {
+    let sessionID: String
+    let evidence: ActiveRunEvidence
+    let pendingControls: GatewayPendingControlSnapshot?
+    var unavailableRunID: String? = nil
+    /// Whitelisted endpoint status, not inferred from history or transport errors.
+    var serverStatus: String? = nil
+}
+
 struct ChatSnapshot: Sendable {
     let sessionID: String
     let messages: [ChatMessage]
@@ -451,6 +463,81 @@ struct ChatSnapshot: Sendable {
     let gatewayPendingControls: GatewayPendingControlSnapshot?
     /// A retired local run index is a recovery limitation, never absence.
     let unavailableRunID: String?
+
+    /// Compatibility projection for legacy recovery consumers. The page
+    /// cannot supply or override execution identity, even if its JSON has
+    /// an active_stream_id field.
+    init(page: ChatSnapshot, run: SessionRunEvidence) throws {
+        guard page.sessionID == run.sessionID else { throw ChatCoreError.malformed("run scope mismatch") }
+        sessionID = page.sessionID
+        messages = page.messages
+        tools = page.tools
+        activeRunEvidence = run.evidence
+        if case .active(let id) = run.evidence { activeStreamID = id }
+        else { activeStreamID = nil }
+        olderOffset = page.olderOffset
+        readOnly = page.readOnly
+        messagesTruncated = page.messagesTruncated
+        rawMessageEndIndex = page.rawMessageEndIndex
+        model = page.model
+        modelProvider = page.modelProvider
+        usage = page.usage
+        gatewayPendingControls = run.pendingControls
+        unavailableRunID = run.evidence == .unknown ? run.unavailableRunID : nil
+    }
+
+    /// Join only contiguous, same-session canonical content pages. The
+    /// result deliberately has no execution evidence.
+    init(contentPagesNewestFirst pages: [ChatSnapshot]) throws {
+        guard let head = pages.first, let oldest = pages.last else {
+            throw ChatCoreError.malformed("empty history coverage")
+        }
+        for index in pages.indices {
+            let page = pages[index]
+            guard page.sessionID == head.sessionID, !page.readOnly else {
+                throw ChatCoreError.malformed("history coverage scope mismatch")
+            }
+            if index > 0 {
+                let newer = pages[index - 1]
+                guard page.rawMessageEndIndex == newer.olderOffset,
+                      page.olderOffset < newer.olderOffset else {
+                    throw ChatCoreError.malformed("history coverage gap")
+                }
+            }
+        }
+        let rows = pages.reversed().flatMap(\.messages)
+        guard Set(rows.map(\.id)).count == rows.count,
+              Set(rows.compactMap(\.sourceIndex)).count == rows.count else {
+            throw ChatCoreError.malformed("ambiguous history identities")
+        }
+        var combinedTools: [ChatTool] = []
+        for page in pages.reversed() {
+            for tool in page.tools {
+                if let i = combinedTools.firstIndex(where: { $0.id == tool.id }) {
+                    // A tool may straddle pages. Merge only its existing
+                    // stable identity, never associate by name or payload.
+                    mergeTool(tool, into: &combinedTools)
+                    if combinedTools[i].afterMessageID == nil {
+                        combinedTools[i].afterMessageID = tool.afterMessageID
+                    }
+                } else { combinedTools.append(tool) }
+            }
+        }
+        sessionID = head.sessionID
+        messages = rows
+        tools = combinedTools
+        activeStreamID = nil
+        activeRunEvidence = .unknown
+        olderOffset = oldest.olderOffset
+        readOnly = false
+        messagesTruncated = pages.contains { $0.messagesTruncated }
+        rawMessageEndIndex = head.rawMessageEndIndex
+        model = head.model
+        modelProvider = head.modelProvider
+        usage = head.usage
+        gatewayPendingControls = nil
+        unavailableRunID = nil
+    }
 
     init(data: Data, runStatusUnknown: Bool = false,
          gatewayPendingControls: GatewayPendingControlSnapshot? = nil,
@@ -813,6 +900,9 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
     var pendingSendID: String? = nil
     var queuedTurnID: String? = nil
     var submissionKey: String? = nil
+    /// Stable order even when a preceding reply has not reached history.
+    /// Missing for pre-246 receipts; their old projection remains readable.
+    var submittedAt: Double? = nil
 
     /// A single GET can cover the entire turn, or only the newest 60 raw
     /// records. Keep identical evidence rules for both cases.

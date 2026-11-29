@@ -51,7 +51,7 @@ struct SendGate: Equatable, Sendable {
         case degraded(reason: String)
     }
 
-    var run: RunState = .none
+    private(set) var run: RunState = .none
     var pending: PendingState = .none
     var store: StoreHealth = .ok
     /// 历史是否已经追上最新终态。**只影响显示，不影响能不能发。**
@@ -67,6 +67,26 @@ struct SendGate: Equatable, Sendable {
         self.historyFresh = historyFresh
     }
 
+    /// All observations use the same monotonic Run transition. A missing,
+    /// late alive or contradictory terminal response cannot revoke an exact
+    /// terminal result. The caller still owns scope and revision validation.
+    mutating func observeRun(_ observation: RunState) {
+        if case .settled(let id, _) = run {
+            switch observation {
+            case .none, .unknown(runID: nil): return
+            case .active(let incoming) where incoming == id: return
+            case .unknown(let incoming) where incoming == id: return
+            case .settled: return
+            default: break
+            }
+        }
+        run = observation
+    }
+
+    /// Only an actual new send, or explicit user-authorized legacy recovery,
+    /// can retire the previous Run's terminal authority.
+    mutating func resetRunForNewTransaction() { run = .none }
+
     // MARK: - 判定
 
     /// 是否允许发送一条**新的**普通消息。
@@ -78,7 +98,11 @@ struct SendGate: Equatable, Sendable {
     ///
     /// `historyFresh` 不在这里。历史没追上、历史同步失败、SSE 已断开，
     /// 都不构成拒绝发送的理由——任务书五明确要求这几项允许发送。
-    var blocksNewTurn: Bool {
+    var blocksNewTurn: Bool { isRunning || uncertain }
+
+    /// A positively known live Run blocks a new POST but can still accept
+    /// supported in-run controls. Unknown delivery or failed writes cannot.
+    var uncertain: Bool {
         if store != .ok { return true }
 
         switch pending {
@@ -88,19 +112,9 @@ struct SendGate: Equatable, Sendable {
             break
         }
 
-        switch run {
-        case .active, .unknown:
-            return true
-        case .none, .settled:
-            return false
-        }
+        if case .unknown = run { return true }
+        return false
     }
-
-    /// 兼容既有 UI 的只读派生。**不再是可写状态**。
-    ///
-    /// 语义收窄为「有没有真实阻塞」：以前历史读取失败也算 true，
-    /// 现在只有 run/pending/store 三项能影响它。
-    var uncertain: Bool { blocksNewTurn }
 
     /// 是否有一轮任务正在（据服务端所说）执行。
     var isRunning: Bool {
@@ -115,39 +129,6 @@ struct SendGate: Equatable, Sendable {
         case .none, .absent: return store == .ok
         case .reconciling, .awaitingDecision, .acceptedUnretired: return false
         }
-    }
-}
-
-// MARK: - 影子对比
-
-/// 拆分期间用新旧两套判定同时算，只记录分歧、不改变行为。
-///
-/// 这是整个重构的安全网：任何我没想到的状态组合，都会先以一条日志的形式出现，
-/// 而不是变成用户手里发不出去的消息。
-enum SendGateShadow {
-    struct Mismatch: Equatable, Sendable {
-        let legacy: Bool
-        let derived: Bool
-        let run: SendGate.RunState
-        let pending: SendGate.PendingState
-        let store: SendGate.StoreHealth
-        let historyFresh: Bool
-
-        /// 只含状态名，不含消息正文——可以安全写进运行时日志。
-        var diagnosticLine: String {
-            "gate-shadow legacy=\(legacy) derived=\(derived) "
-                + "run=\(run.label) pending=\(pending.label) "
-                + "store=\(store.label) historyFresh=\(historyFresh)"
-        }
-    }
-
-    /// 返回 nil 表示新旧一致。
-    static func mismatch(legacyBlocksSend: Bool, gate: SendGate) -> Mismatch? {
-        let derived = gate.blocksNewTurn
-        guard legacyBlocksSend != derived else { return nil }
-        return Mismatch(legacy: legacyBlocksSend, derived: derived,
-                        run: gate.run, pending: gate.pending,
-                        store: gate.store, historyFresh: gate.historyFresh)
     }
 }
 

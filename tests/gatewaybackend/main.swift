@@ -19,6 +19,7 @@ actor ConcurrencyProbe {
     var rows: [[String: Any]] = (0..<121).map { ["id": $0 + 1, "role": "user", "content": "row \($0)"] }
     var countHint = 121
     var status = "running"
+    var statusOutput: String?
     var statusSessionID = "s"
     var statusCode = 200
     var unknownResolutionSupported = false
@@ -66,6 +67,7 @@ actor ConcurrencyProbe {
             body = ["run_id": "run-fixture", "status": "queued"]
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
+            if let statusOutput { body["output"] = statusOutput }
             if let pendingControls { body["pending_controls"] = pendingControls }
             if let unknownAdmission { body["admission_id"] = unknownAdmission }
             if let unknownGeneration { body["execution_generation"] = unknownGeneration }
@@ -161,6 +163,30 @@ actor ConcurrencyProbe {
         check(old == nil, "legacy capability endpoint is optional")
         transport.capabilityCode = 200
         transport.advertisedIdempotency = nil
+
+        // Display-only reads must not query or settle an accepted Run, even
+        // if the server would report a terminal status to an explicit probe.
+        let pageScope = "display-only|account"
+        let pageBackend: any NativeChatService = backend(scope: pageScope)
+        let pageRun = try await pageBackend.startNativeTurn(sessionID: "s", text: "display history")
+        transport.status = "started"
+        let requestCountBeforeStatus = transport.requests.count
+        let independentRun = try await pageBackend.fetchSessionRunEvidence(sessionID: "s")
+        check(independentRun.sessionID == "s" && independentRun.evidence == .active(pageRun) &&
+              transport.requests.count == requestCountBeforeStatus + 1 &&
+              transport.requests.dropFirst(requestCountBeforeStatus).allSatisfy {
+                  $0.url?.path.contains("/v1/runs/") == true
+              }, "execution observation recognizes started and performs no message reads")
+        transport.status = "completed"
+        let beforeDisplay = transport.requests.count
+        let displayedPage = try await pageBackend.readHistoryPage(sessionID: "s", before: 60)
+        check(displayedPage.sessionID == "s" && displayedPage.activeRunEvidence == .unknown,
+              "display page never fabricates execution absence")
+        check(!transport.requests.dropFirst(beforeDisplay).contains { $0.url?.path.hasPrefix("/v1/runs/") == true },
+              "display-only history performs zero Run status requests")
+        check(GatewayRunStore(scope: pageScope, defaults: defaults).runID(for: "s") == pageRun,
+              "display-only history cannot retire an accepted Run")
+        transport.status = "running"
         let keyedBackend: any NativeChatService = backend(scope: "keyed|account")
         let beforeKeyed = transport.requests.count
         let keyedRun = try await keyedBackend.startNativeTurn(sessionID: "s", text: "test",
@@ -343,6 +369,7 @@ actor ConcurrencyProbe {
               "backoff suppresses the status probe while allowing transcript GET")
         transport.statusCode = 200
         transport.status = "completed"
+        transport.statusOutput = "  final reply before history catches up\n"
         let terminalFromFreshReader = try await backend(scope: failureScope)
             .history(sessionID: "s", before: nil)
         check(terminalFromFreshReader.activeStreamID == nil,
@@ -353,6 +380,9 @@ actor ConcurrencyProbe {
         transport.statusCode = 404
         let persistedTerminal = try await backend(scope: failureScope).probeActiveRun(sessionID: "s", runID: run)
         check(persistedTerminal == .terminal(.completed), "terminal evidence survives an expired status endpoint")
+        check(backend(scope: failureScope).runTerminalOutput(sessionID: "s", runID: run) == transport.statusOutput,
+              "terminal GET through history retains exact output across backend recreation and 404")
+        transport.statusOutput = nil
         transport.statusCode = 200
 
         // build224: 404 is distinct from transient 5xx.
@@ -382,6 +412,7 @@ actor ConcurrencyProbe {
             $0.url?.path == "/v1/runs" && $0.httpMethod == "POST"
         }.count == beforeProbePOSTs, "verification cannot submit a second POST")
         transport.status = "completed"
+        transport.statusOutput = "recovered after tombstone"
         let confirmedHistory = try await backend(scope: missingScope).history(sessionID: "s", before: nil)
         check(confirmedHistory.activeRunEvidence == .absent
               && missingStore.unresolvedRunID(for: "s") == nil,
@@ -389,6 +420,47 @@ actor ConcurrencyProbe {
         let confirmedTerminal = try await missing.probeActiveRun(sessionID: "s", runID: run)
         check(confirmedTerminal == .terminal(.completed),
               "exact terminal evidence remains available after tombstone retirement")
+        check(backend(scope: missingScope).runTerminalOutput(sessionID: "s", runID: run) == transport.statusOutput,
+              "tombstone verification preserves the terminal output")
+        transport.statusOutput = nil
+
+        // Old status callbacks must not overwrite the next completed Run.
+        let orderedStore = GatewayRunStore(scope: "ordered-terminals|account", defaults: defaults)
+        orderedStore.remember(runID: "old-run", sessionID: "s")
+        check(orderedStore.recordTerminal(runID: "old-run", sessionID: "s", outcome: .completed, output: "old reply"),
+              "old terminal stored")
+        orderedStore.remember(runID: "new-run", sessionID: "s")
+        check(orderedStore.recordTerminal(runID: "new-run", sessionID: "s", outcome: .completed, output: "new reply"),
+              "new terminal stored")
+        check(!orderedStore.recordTerminal(runID: "old-run", sessionID: "s", outcome: .completed),
+              "unowned late terminal cannot replace the newer receipt")
+        check(orderedStore.terminalOutput(sessionID: "s", runID: "new-run") == "new reply",
+              "late callback leaves newer reply intact")
+
+        // Migrate old default-backed terminal bodies into protected storage.
+        // The metadata remains readable across recreation, but no body is
+        // written back to the preference store.
+        let outputRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: outputRoot) }
+        let outputScope = "protected-output|account"
+        let legacyOutput = GatewayRunStore(scope: outputScope, defaults: defaults)
+        legacyOutput.remember(runID: "output-run", sessionID: "s")
+        check(legacyOutput.recordTerminal(runID: "output-run", sessionID: "s",
+            outcome: .completed, output: "private terminal reply"), "legacy output fixture")
+        let protected = GatewayRunStore(scope: outputScope, defaults: defaults, protectedOutputRoot: outputRoot)
+        check(protected.terminalOutput(sessionID: "s", runID: "output-run") == "private terminal reply",
+              "migration preserves the exact terminal body")
+        let terminalMetadata = defaults.data(forKey: "HermesNative.gatewayRuns.v1." + outputScope + ".terminals")!
+        check(!String(decoding: terminalMetadata, as: UTF8.self).contains("private terminal reply"),
+              "production metadata contains no reply body")
+        let reopenedOutput = GatewayRunStore(scope: outputScope, defaults: defaults, protectedOutputRoot: outputRoot)
+        check(reopenedOutput.terminalOutput(sessionID: "s", runID: "output-run") == "private terminal reply",
+              "protected output survives restart")
+        let outputFile = LocalDataFileStore(instanceID: "protected-output", accountScope: "account",
+            sessionID: "s", rootDirectory: outputRoot)
+        check(outputFile.remove().succeeded &&
+              reopenedOutput.terminalOutput(sessionID: "s", runID: "output-run") == nil,
+              "session removal clears protected terminal content")
 
         // Legacy missing status requires explicit external confirmation;
         // a fresh live/unknown response may never clear the local identity.
@@ -538,6 +610,33 @@ actor ConcurrencyProbe {
         check(ignoredFrames.isEmpty, "a malformed non-terminal frame produces no app frame")
         check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == run,
               "a malformed non-terminal frame must not retire a live run")
+        // An explicit foreign Run/Session identity must not reach the UI or
+        // terminal store. A valid terminal SSE must retain its own reply even
+        // if the client never saw a message delta and GET later returns 404.
+        let sseScope = "terminal-sse|account"
+        let sseBackend = backend(scope: sseScope)
+        _ = try await sseBackend.startNativeTurn(sessionID: "s", text: "terminal SSE")
+        transport.frames = [
+            SSEFrame(event: "run.completed", data: #"{"run_id":"foreign","session_id":"s","completed":true,"output":"wrong run"}"#, id: "1"),
+            SSEFrame(event: "run.completed", data: #"{"run_id":"run-fixture","session_id":"other","completed":true,"output":"wrong session"}"#, id: "2")
+        ]
+        var foreignFrames = 0
+        try await sseBackend.streamNativeTurn(streamID: run, lastEventID: nil) { _ in
+            foreignFrames += 1
+            return true
+        }
+        check(foreignFrames == 0 && GatewayRunStore(scope: sseScope, defaults: defaults).runID(for: "s") == run,
+              "foreign terminal SSE cannot reach the transcript or retire the owned Run")
+        transport.frames = [SSEFrame(event: "run.completed",
+            data: #"{"run_id":"run-fixture","session_id":"s","completed":true,"output":"SSE-only final reply"}"#, id: "3")]
+        var terminalFrames: [String] = []
+        try await sseBackend.streamNativeTurn(streamID: run, lastEventID: nil) { frame in
+            terminalFrames.append(frame.event)
+            return true
+        }
+        check(terminalFrames == ["stream_end"], "owned terminal SSE is delivered")
+        check(backend(scope: sseScope).runTerminalOutput(sessionID: "s", runID: run) == "SSE-only final reply",
+              "terminal SSE retains output across backend recreation")
         // T-07: a replay-gap is NOT proof that a waiting approval has finished.
         transport.frames = [SSEFrame(event: "replay.truncated",
             data: #"{"event":"replay.truncated","run_id":"run-fixture"}"#, id: "10")]

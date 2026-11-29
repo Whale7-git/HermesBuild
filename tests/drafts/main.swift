@@ -223,8 +223,43 @@ import Foundation
         precondition(cleanupFailure.failure == .diskWrite,
                      "unreadable cleanup root is reported as a failure")
 
+        // Terminal reply archives are immutable, individually durable, and
+        // independently scoped; no new turn can consume the previous one.
+        let archiveA = StoredRunArchive(runID: "run-a", payload: Data("first reply".utf8))
+        let archiveB = StoredRunArchive(runID: "run-b", payload: Data("second reply".utf8))
+        precondition(fileDraft.saveRunArchive(archiveA).succeeded)
+        precondition(fileDraft.saveRunArchive(archiveB).succeeded)
+        precondition(fileDraft.saveRunArchive(archiveA).succeeded, "same archive is idempotent")
+        let reopened = LocalDataFileStore(instanceID: "instance", accountScope: "acct-1",
+            sessionID: "session", rootDirectory: root)
+        precondition(reopened.loadRunArchives().result.succeeded)
+        precondition(Set(reopened.loadRunArchives().value.map { $0.runID }) == ["run-a", "run-b"])
+        precondition(!reopened.saveRunArchive(StoredRunArchive(runID: archiveA.runID, payload: archiveB.payload)).succeeded,
+                     "a contradictory replacement cannot destroy the archived reply")
+        precondition(reopened.loadRunArchives().value.contains(archiveA))
+        precondition(otherAccount.loadRunArchives().value.isEmpty)
+        precondition(sameAccount.loadRunArchives().value.isEmpty)
+        precondition(otherAccount.saveRunArchive(archiveA).succeeded)
+        let injected = LocalDataFileStore(instanceID: "instance", accountScope: "acct-1",
+            sessionID: "session", rootDirectory: root, destinationReadBackVerifier: { _, _ in false })
+        let archiveC = StoredRunArchive(runID: "run-c", payload: Data("third reply".utf8))
+        precondition(!injected.saveRunArchive(archiveC).succeeded)
+        precondition(reopened.loadRunArchives().value.contains(archiveA) && reopened.loadRunArchives().value.contains(archiveB))
+        precondition(!reopened.loadRunArchives().value.contains(archiveC))
+        precondition(reopened.removeRunArchive(runID: archiveA.runID).succeeded)
+        precondition(reopened.loadRunArchives().value == [archiveB])
+        try Data("corrupt".utf8).write(to: reopened.runArchiveURL(runID: archiveC.runID))
+        precondition(!reopened.loadRunArchives().result.succeeded)
+        precondition(reopened.loadRunArchives().value == [archiveB], "readable sibling survives corrupt archive")
+        precondition(!reopened.saveRunArchive(archiveC).succeeded)
+        precondition(!reopened.removeRunArchive(runID: archiveC.runID).succeeded)
+        precondition(!fileDraft.validateStoredData().succeeded)
+
         ChatDraftStore.removeAll(instanceID: "instance", accountScope: "acct-1",
                                  defaults: defaults, fileRootDirectory: root)
+        precondition(reopened.loadRunArchives().result.succeeded && reopened.loadRunArchives().value.isEmpty)
+        precondition(otherAccount.loadRunArchives().value == [archiveA], "archive cleanup is scoped")
+        print("RUN_ARCHIVE_PASS multi-run persistence, immutable handoff, readback failure, corruption and isolation")
         precondition(fileDraft.load().isEmpty && fileDraft.loadQueued() == nil)
         precondition(otherAccount.load() == "另一个账号", "account cleanup never crosses namespaces")
         print("DRAFT_PASS round-trip, file verification, atomic overwrite, migration, corruption and scope isolation")

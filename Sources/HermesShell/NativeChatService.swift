@@ -45,7 +45,14 @@ protocol NativeChatService:AnyObject {
     /// This is not a claim about the remote deployment's durability.
     var carriesRunSubmissionIdentity: Bool { get }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities?
+    /// True only for a backend whose authenticated execution and content
+    /// reads are genuinely independent. Legacy WebUI keeps its own contract.
+    var separatesRunAndHistory: Bool { get }
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence
     func history(sessionID:String,before:Int?) async throws -> ChatSnapshot
+    /// Display-only history. It must not be used as proof of Run absence or
+    /// completion. Gateway overrides this without any Run-status lookup.
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot
     /// Bounded recovery-only status probe. A missing active_stream_id cannot
     /// prove completion; this method lets a durable receipt verify its exact
     /// run without replaying the original POST.
@@ -53,12 +60,15 @@ protocol NativeChatService:AnyObject {
     /// The final reply text the Run reported with its terminal status, if any.
     /// Content evidence that does not depend on history having caught up.
     func runTerminalOutput(sessionID: String, runID: String) -> String?
+    func retireTerminalOutput(sessionID: String, runID: String)
     /// The Run this session already settled against a validated terminal status.
     func settledTerminalRunID(sessionID: String) -> String?
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus)
     func restoreAcceptedRunIdentity(sessionID: String, runID: String)
     /// Explicit external user confirmation of a missing execution record.
     /// No remote mutation, no synthetic terminal result, no original POST.
+    /// A durable explicit release is distinct from a fabricated terminal.
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer?
     /// User-confirmed mutation only. Never automatically repeat it.
@@ -95,14 +105,25 @@ extension NativeChatService {
     var runRecoveryUnavailable: Bool { false }
     var supportsReasoningEffort: Bool { false }
     var carriesRunSubmissionIdentity: Bool { false }
+    var separatesRunAndHistory: Bool { false }
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+    }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? { nil }
+    // Legacy service implementations may still return a combined snapshot;
+    // display callers must never consume its execution evidence.
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        try await history(sessionID: sessionID, before: before)
+    }
     /// Unknown is fail-closed. A backend that cannot prove the exact run is
     /// alive must never turn the receipt into permission to send again.
     func probeActiveRun(sessionID:String,runID:String) async throws -> ActiveRunProbe { .unknown }
     func runTerminalOutput(sessionID: String, runID: String) -> String? { nil }
+    func retireTerminalOutput(sessionID: String, runID: String) {}
     func settledTerminalRunID(sessionID: String) -> String? { nil }
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {}
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {}
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool { false }
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool { false }
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer? { nil }
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe { .unknown }

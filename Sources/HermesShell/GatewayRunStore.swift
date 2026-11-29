@@ -8,6 +8,7 @@ final class GatewayRunStore {
     private let generationKey: String
     private let unresolvedKey: String
     private let terminalKey: String
+    private let protectedOutputScope: (instance: String, account: String, root: URL)?
     private let userReleasedKey: String
     private var userReleased: [String: [String]] = [:]
     private struct TerminalReceipt: Codable, Equatable {
@@ -33,8 +34,16 @@ final class GatewayRunStore {
     /// 失效诊断只写一次：`runID(for:)` 会被反复调用，逐次写 stderr 只会刷屏。
     private var didDiagnoseRetired = false
 
-    init(scope: String?, defaults: UserDefaults = .standard) {
+    init(scope: String?, defaults: UserDefaults = .standard,
+         protectedOutputRoot: URL? = nil) {
         self.defaults = scope == nil ? nil : defaults
+        if let root = protectedOutputRoot, let scope,
+           let separator = scope.lastIndex(of: "|") {
+            protectedOutputScope = (String(scope[..<separator]),
+                String(scope[scope.index(after: separator)...]), root)
+        } else {
+            protectedOutputScope = nil
+        }
         key = "HermesNative.gatewayRuns.v1." + (scope ?? "ephemeral")
         generationKey = "HermesNative.gatewayRunGeneration.v1." + (scope ?? "ephemeral")
         unresolvedKey = key + ".unresolved"
@@ -44,6 +53,19 @@ final class GatewayRunStore {
         if scope != nil { defaults.set(generation, forKey: generationKey) }
         values = scope == nil ? [:] : (defaults.dictionary(forKey: key) as? [String: String] ?? [:])
         unresolved = scope == nil ? [:] : (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:])
+        // Migrate legacy body-bearing receipts only after verified protected
+        // writes. A failed migration leaves the original bytes intact.
+        if protectedOutputScope != nil {
+            let legacy = currentTerminals()
+            if legacy.values.contains(where: { $0.output != nil }) &&
+                !persistTerminals(legacy) { persistenceFailed = true }
+        }
+    }
+
+    private func outputStore(sessionID: String) -> LocalDataFileStore? {
+        guard let scope = protectedOutputScope else { return nil }
+        return LocalDataFileStore(instanceID: scope.instance, accountScope: scope.account,
+                                  sessionID: sessionID, rootDirectory: scope.root)
     }
 
     /// F-72：`removeAll` 轮换 generation 之后，**已经存在的旧实例**会读到与自身
@@ -122,7 +144,17 @@ final class GatewayRunStore {
     private func persistTerminals(_ records: [String: TerminalReceipt]) -> Bool {
         guard isValid else { return false }
         guard let defaults else { terminalReceipts = records; return true }
-        guard let data = try? JSONEncoder().encode(records) else { return false }
+        var metadata = records
+        if protectedOutputScope != nil {
+            for (sessionID, receipt) in records {
+                if let text = receipt.output, !text.isEmpty {
+                    guard let store = outputStore(sessionID: sessionID),
+                          store.saveGatewayOutput(runID: receipt.runID, text: text).succeeded else { return false }
+                }
+                metadata[sessionID]?.output = nil
+            }
+        }
+        guard let data = try? JSONEncoder().encode(metadata) else { return false }
         defaults.set(data, forKey: terminalKey)
         return defaults.data(forKey: terminalKey) == data
     }
@@ -188,8 +220,20 @@ final class GatewayRunStore {
               current()[sessionID].map({ $0 == runID }) ?? true,
               unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
         var records = currentTerminals()
-        if let old = records[sessionID], old.runID == runID, old.outcome != outcome { return false }
-        let keptOutput = (output?.isEmpty ?? true) ? records[sessionID]?.output : output
+        if let old = records[sessionID] {
+            if old.runID == runID {
+                guard old.outcome == outcome else { return false }
+            } else {
+                // A late response for an older, unowned Run cannot replace a
+                // newer terminal receipt after the active index has retired.
+                guard current()[sessionID] == runID ||
+                      unresolvedRunID(for: sessionID) == runID else { return false }
+            }
+        }
+        let previousOutput = terminalOutput(sessionID: sessionID, runID: runID)
+        // Exact terminal output is immutable. A late callback cannot
+        // replace the first authoritative final body.
+        let keptOutput = previousOutput ?? ((output?.isEmpty ?? true) ? nil : output)
         records[sessionID] = TerminalReceipt(runID: runID, outcome: outcome,
                                             output: keptOutput)
         guard persistTerminals(records) else { persistenceFailed = true; return false }
@@ -202,15 +246,25 @@ final class GatewayRunStore {
     /// The Run this session already settled against a validated terminal status.
     /// A later history refresh that reports `unknown` must not re-lock it.
     func settledRunID(sessionID: String) -> String? {
-        guard isValid, let receipt = currentTerminals()[sessionID] else { return nil }
+        guard isValid, current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
+              let receipt = currentTerminals()[sessionID] else { return nil }
         return receipt.runID
     }
 
     /// The final reply text the Run reported at settle time, if it was captured.
     func terminalOutput(sessionID: String, runID: String) -> String? {
-        guard isValid, let receipt = currentTerminals()[sessionID], receipt.runID == runID,
-              let output = receipt.output, !output.isEmpty else { return nil }
-        return output
+        guard isValid, let receipt = currentTerminals()[sessionID], receipt.runID == runID else { return nil }
+        if let store = outputStore(sessionID: sessionID),
+           let text = store.loadGatewayOutput(runID: runID).value { return text }
+        return receipt.output.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// The model calls this only after a durable archive owns the body.
+    /// Terminal metadata remains; cleanup is not execution authority.
+    func retireTerminalOutput(sessionID: String, runID: String) {
+        guard isValid, currentTerminals()[sessionID]?.runID == runID,
+              let store = outputStore(sessionID: sessionID) else { return }
+        _ = store.removeGatewayOutput(runID: runID)
     }
 
     func discardTerminal(sessionID: String) {

@@ -23,15 +23,28 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     var failOlderPageOnce = false
     var active: String?
     var statusUnknown = false
+    var terminalReplyOutput: String?
+    func runTerminalOutput(sessionID: String, runID: String) -> String? { terminalReplyOutput }
     var unavailableRunID: String?
     var allowUserRelease = false
+    var releasedRunIDs = Set<String>()
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool {
+        sessionID == "test" && releasedRunIDs.contains(runID)
+    }
     var userReleaseCalls = 0
     var readOnly = false
     var failHistory = false
     var failHistoryAfterProbe = false
     var rowsAfterProbe: [[String: Any]]?
     var failStart = true
+    var completeEachSubmission = false
     var carriesRunSubmissionIdentity = false
+    var separatesRunAndHistory = false
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID,
+            evidence: statusUnknown ? .unknown : (active.map(ActiveRunEvidence.active) ?? .absent),
+            pendingControls: nil, unavailableRunID: unavailableRunID)
+    }
     var receivedKeys: [String?] = []
     var beforeStart: (() -> Void)?
     var historyWait: CheckedContinuation<ChatSnapshot, Error>?
@@ -81,6 +94,7 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
               active == nil else { return false }
         statusUnknown = false
         unavailableRunID = nil
+        releasedRunIDs.insert(runID)
         return true
     }
     func probeActiveRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
@@ -93,8 +107,9 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
         startCalls += 1
         sent.append((text, attachments))
         if failStart { throw URLError(.networkConnectionLost) }
-        active = "accepted"
-        return "accepted"
+        let run = completeEachSubmission ? "run-\(startCalls)" : "accepted"
+        active = run
+        return run
     }
     func startNativeTurn(sessionID: String, text: String, attachments: [ChatAttachmentPayload],
                          reasoningEffort: String?, submissionKey: String?) async throws -> String {
@@ -104,6 +119,16 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     }
     func streamNativeTurn(streamID: String, lastEventID: String?, onFrame: (SSEFrame) async throws -> Bool) async throws {
         streamCursors.append(lastEventID)
+        if completeEachSubmission {
+            precondition(active == streamID)
+            let answer = "answer for " + streamID
+            let token = try JSONSerialization.data(withJSONObject: ["text": answer])
+            if try await onFrame(SSEFrame(event: "token", data: String(decoding: token, as: UTF8.self), id: "1")) { return }
+            active = nil
+            let end = try JSONSerialization.data(withJSONObject: ["status": "completed", "output": answer])
+            _ = try await onFrame(SSEFrame(event: "stream_end", data: String(decoding: end, as: UTF8.self), id: "2"))
+            return
+        }
         try await Task.sleep(nanoseconds: 30_000_000_000)
     }
     func stopNativeTurn(streamID: String) async throws { active = nil }
@@ -274,10 +299,9 @@ extension ModelTests {
             }
             model.draft = "keyed submission"
             _ = await model.send()
-            // 一次原始 POST + 一次同 key 的幂等重试（`failStart` 让两次都失败）。
-            // 重试用的是同一个 key，服务端 ledger 不会把它当成第二轮执行；
-            // 这里要钉的是「key 在 POST 上网之前已落盘」，不是「只发一次」。
-            precondition(service.startCalls == 2 && model.pendingSend?.submissionKey != nil)
+            // The fixture carries a key but does not advertise durable idempotency.
+            // A lost response must not trigger a second original POST.
+            precondition(service.startCalls == 1 && model.pendingSend?.submissionKey != nil)
             let key = model.pendingSend?.submissionKey
             model.disconnect()
             service.beforeStart = nil
@@ -285,10 +309,10 @@ extension ModelTests {
             precondition(restored.pendingSend?.submissionKey == key)
             let missing = await restored.reconcilePending()
             precondition(missing == .failed && !restored.canSend && !restored.canResendPending &&
-                          service.startCalls == 2,
+                          service.startCalls == 1,
                           "missing history cannot authorize replay of a keyed admission")
             let retried = await restored.resendPending()
-            precondition(!retried && service.startCalls == 2)
+            precondition(!retried && service.startCalls == 1)
             restored.disconnect()
         }
         print("PENDING_PASS durable submission key before transport, restart, no replay on absence")
@@ -662,6 +686,315 @@ extension ModelTests {
         }
         print("PENDING_PASS receipt-only run probe attaches alive and fails closed otherwise")
 
+        // A verified Gateway terminal must unlock the next actual POST even
+        // while history is missing. Preserve the protected archive on restart.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "terminal-archive", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "terminal-archive", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let receipt = ActiveTurnRecovery(runID: "old-terminal", historyEnd: 1,
+                knownIDs: ["old"], text: "first prompt", attachmentPaths: [],
+                terminalStatus: .completed)
+            let encodedTerminalReceipt = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encodedTerminalReceipt).succeeded)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.terminalReplyOutput = "terminal output before history"
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            try await eventually { model.activeTurnRecovery == nil && model.canSend }
+            precondition(store.loadRunArchives().value.map(\.runID) == ["old-terminal"])
+            precondition(model.transcript.messages.contains { $0.content == "first prompt" })
+            precondition(model.transcript.messages.contains { $0.content == "terminal output before history" })
+            model.draft = "next message"
+            let sentNext = await model.send()
+            precondition(sentNext)
+            precondition(service.startCalls == 1, "terminal handoff permits exactly one new POST")
+            precondition(store.loadRunArchives().value.map(\.runID) == ["old-terminal"])
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            precondition(restored.transcript.messages.contains { $0.content == "first prompt" },
+                         "old archived user remains visible across cold start")
+            precondition(restored.transcript.messages.contains { $0.content == "terminal output before history" },
+                         "terminal-only output survives a later submission and cold start")
+            restored.disconnect()
+        }
+
+        // Exercise twenty actual sends with history unavailable after the
+        // initial access check. Repeated identical prompts are different Runs.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "twenty-runs", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "twenty-runs", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: "twenty-runs|account")
+            await model.load()
+            service.failHistory = true
+            for number in 1...20 {
+                precondition(model.canSend, "prior terminal must not block next submission")
+                model.draft = "same prompt"
+                let sent = await model.send()
+                precondition(sent)
+                try await eventually { model.activeTurnRecovery == nil && model.canSend && model.completedReplies == UInt(number) }
+                precondition(service.startCalls == number)
+                precondition(store.loadRunArchives().value.count == number)
+                precondition(model.transcript.messages.filter { $0.role == "assistant" && $0.content == "answer for run-\(number)" }.count == 1)
+            }
+            precondition(Set(service.receivedKeys.compactMap { $0 }).count == 20)
+            precondition(model.transcript.messages.filter { $0.role == "user" && $0.content == "same prompt" }.count == 20)
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: "twenty-runs|account")
+            precondition(restored.transcript.messages.filter { $0.role == "user" && $0.content == "same prompt" }.count == 20)
+            for number in 1...20 {
+                precondition(restored.transcript.messages.filter { $0.role == "assistant" && $0.content == "answer for run-\(number)" }.count == 1)
+            }
+            precondition(store.loadActiveRun().value == nil && service.startCalls == 20)
+            restored.disconnect()
+        }
+        print("PENDING_PASS twenty distinct completed submissions with missing history and restart")
+
+        // A slow message GET on a settled, already authorized Gateway
+        // session must not take ownership of the next original POST.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "slow-history", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "slow-history", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            model.draft = "first"
+            let first = await model.send()
+            precondition(first)
+            try await eventually { model.activeTurnRecovery == nil && model.canSend }
+            service.holdHistory = true
+            let refresh = Task { await model.refresh(silent: true) }
+            try await eventually { service.historyWait != nil }
+            precondition(model.canSend && model.phase == .idle && !model.uncertain,
+                         "message-only I/O cannot disable an authorized settled composer")
+            let requests = service.historyCalls
+            await model.refresh(silent: true)
+            precondition(service.historyCalls == requests, "only one content owner per revision")
+            model.draft = "second"
+            let second = await model.send()
+            precondition(second && service.startCalls == 2)
+            try await eventually { model.activeTurnRecovery == nil && model.canSend }
+            service.holdHistory = false
+            let stale = try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
+                "session_id": "test", "messages": service.rows, "_messages_offset": 0
+            ]))
+            let waiting = service.historyWait
+            service.historyWait = nil
+            waiting?.resume(returning: stale)
+            await refresh.value
+            precondition(model.canSend && service.startCalls == 2)
+            precondition(model.transcript.messages.contains { $0.content == "answer for run-2" },
+                         "stale message GET must not overwrite the newer reply")
+            precondition(store.loadRunArchives().value.count == 2)
+            model.disconnect()
+        }
+        print("PENDING_PASS settled history request cannot lock or replace a new turn")
+
+        // Independent execution evidence must settle an accepted receipt
+        // before a failed content request can re-lock a writable session.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "split-terminal", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "split-terminal", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            precondition(model.canSend)
+            let receipt = ActiveTurnRecovery(runID: "verified", historyEnd: 1,
+                knownIDs: ["old"], text: "first", attachmentPaths: [], terminalStatus: .completed)
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.activeTurnRecovery = receipt
+            model.gate.observeRun(.settled(runID: "verified", outcome: .completed))
+            service.terminalReplyOutput = "final without history"
+            service.failHistory = true
+            await model.refresh(silent: true)
+            precondition(model.canSend && model.activeTurnRecovery == nil,
+                         "verified terminal and protected archive suffice in an authorized session")
+            precondition(model.transcript.messages.contains { $0.content == "final without history" })
+            precondition(store.loadRunArchives().value.count == 1)
+            precondition(service.startCalls == 0, "terminal recovery is read-only")
+            model.disconnect()
+        }
+
+        // Explicit legacy missing-status recovery must preserve a streamed
+        // answer that the server has not returned in history. No synthetic
+        // completed status and no replay of the original POST.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "missing-output", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "missing-output", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            let receipt = ActiveTurnRecovery(runID: "missing", historyEnd: 1,
+                knownIDs: ["old"], text: "original", attachmentPaths: [])
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.activeTurnRecovery = receipt
+            model.unavailableRunStatusID = receipt.runID
+            model.gate.observeRun(.unknown(runID: receipt.runID))
+            model.buffer.messages.append(ChatMessage(id: "streaming:missing", role: "assistant",
+                content: "locally retained reply"))
+            service.statusUnknown = true
+            service.unavailableRunID = receipt.runID
+            service.allowUserRelease = true
+            let released = await model.confirmEndedRunLocally()
+            precondition(released && model.canSend && model.queueUserPaused)
+            precondition(model.activeTurnRecovery == nil && service.startCalls == 0)
+            let archived = try JSONDecoder().decode(RunReplyArchive.self,
+                from: store.loadRunArchives().value[0].payload)
+            precondition(archived.outcome == nil && archived.userConfirmedEnded == true)
+            precondition(model.transcript.messages.contains { $0.content == "locally retained reply" })
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await restored.load()
+            precondition(restored.canSend && restored.transcript.messages.contains {
+                $0.content == "locally retained reply"
+            })
+            restored.disconnect()
+        }
+
+        // The real history coverage coordinator must reach a turn whose
+        // user and answer are separated by 145 tool rows. No status or POST
+        // authority is present in the joined content value.
+        do {
+            let service = PendingRecoveryService()
+            service.historyPageLimit = 60
+            service.rows = [["id": "user-1", "role": "user", "content": "long prompt"]]
+            service.rows += (0..<145).map {
+                ["id": "tool-row-\($0)", "role": "tool",
+                 "tool_call_id": "tool-\($0)", "content": "done"]
+            }
+            service.rows.append(["id": "reply-1", "role": "assistant", "content": "exact answer"])
+            let head = try await service.readHistoryPage(sessionID: "test", before: nil)
+            let covered = try await HistorySyncCoordinator.cover(head: head, earliest: 0) {
+                id, before in try await service.readHistoryPage(sessionID: id, before: before)
+            }
+            precondition(covered.olderOffset == 0 && covered.rawMessageEndIndex == 147 &&
+                         covered.activeRunEvidence == .unknown && service.historyPageCalls == 2)
+            let receipt = ActiveTurnRecovery(runID: "long-archive", historyEnd: 0,
+                knownIDs: [], text: "long prompt", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "local-long")
+            let archived = RunReplyArchive.capture(scope: "fixture", sessionID: "test",
+                receipt: receipt, outcome: .completed, projections: [], output: "exact answer")
+            precondition(!archived.isRepresented(in: head))
+            precondition(archived.isRepresented(in: covered))
+            service.appendHeadOnOlderPage = true
+            do {
+                _ = try await HistorySyncCoordinator.cover(head: head, earliest: 0) {
+                    id, before in try await service.readHistoryPage(sessionID: id, before: before)
+                }
+                preconditionFailure("changed history must not retire an archive")
+            } catch { }
+            precondition(service.startCalls == 0)
+        }
+
+        // Boundary-free archives from consecutive Runs are associated only
+        // by a unique exact tool-call identity, never by repeated prompt text.
+        do {
+            let service = PendingRecoveryService()
+            service.rows = [
+                ["id": "u1", "role": "user", "content": "same"],
+                ["id": "a1", "role": "assistant", "content": "answer",
+                 "tool_calls": [["id": "call-first", "name": "lookup", "args": "{}"]]],
+                ["role": "tool", "tool_call_id": "call-first", "name": "lookup", "content": "result"],
+                ["id": "u2", "role": "user", "content": "same"],
+                ["id": "a2", "role": "assistant", "content": "answer",
+                 "tool_calls": [["id": "call-second", "name": "lookup", "args": "{}"]]],
+                ["role": "tool", "tool_call_id": "call-second", "name": "lookup", "content": "result"]
+            ]
+            let snap = try await service.history(sessionID: "test", before: nil)
+            let receipt = ActiveTurnRecovery(runID: "second", historyEnd: nil,
+                knownIDs: [], text: "same", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "local-second")
+            let tool = snap.tools.first { $0.id == "call-second" }!
+            let archive = RunReplyArchive(version: 1, scope: "fixture", sessionID: "test",
+                receipt: receipt, outcome: .completed, createdAt: 1,
+                messages: [ChatMessage(id: "local-second", role: "user", content: "same"),
+                           ChatMessage(id: "local-answer", role: "assistant", content: "answer")],
+                tools: [ChatTool(id: tool.id, name: tool.name, args: tool.args, result: tool.result,
+                    done: tool.done, isError: tool.isError, afterMessageID: "local-answer")])
+            precondition(archive.isRepresented(in: snap), "unique tool ID proves the exact turn despite a missing boundary")
+            let ambiguous = RunReplyArchive(version: 1, scope: "fixture", sessionID: "test",
+                receipt: receipt, outcome: .completed, createdAt: 1,
+                messages: archive.messages, tools: [])
+            precondition(!ambiguous.isRepresented(in: snap), "same text is not sufficient evidence")
+            let competingReceipt = ActiveTurnRecovery(runID: "competing", historyEnd: 3,
+                knownIDs: [], text: "same", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "other-local")
+            let competitor = RunReplyArchive.capture(scope: "fixture", sessionID: "test",
+                receipt: competingReceipt, outcome: .completed, projections: [], output: "answer")
+            precondition(!archive.isRepresented(in: snap, competing: [archive, competitor]),
+                         "two archives cannot claim one canonical user")
+            precondition(service.startCalls == 0)
+        }
+
+        // Lookback progresses beyond a single request budget, and retries
+        // the failed page without fetching all previously covered pages again.
+        do {
+            let service = PendingRecoveryService()
+            service.historyPageLimit = 10
+            service.rows = (0..<95).map {
+                ["id": "page-\($0)", "role": "user", "content": "message \($0)"]
+            }
+            let head = try await service.history(sessionID: "test", before: nil)
+            var progress = HistorySyncCoordinator.Progress()
+            let partial = try await HistorySyncCoordinator.cover(head: head, earliest: 0,
+                progress: &progress, maxPages: 3) { id, before in
+                    try await service.history(sessionID: id, before: before)
+                }
+            precondition(partial.olderOffset == 65 && service.historyPageCalls == 2)
+            service.failOlderPageOnce = true
+            do {
+                _ = try await HistorySyncCoordinator.cover(head: head, earliest: 0,
+                    progress: &progress, maxPages: 3) { id, before in
+                        try await service.history(sessionID: id, before: before)
+                    }
+                preconditionFailure("transient page failure expected")
+            } catch {}
+            let resumed = try await HistorySyncCoordinator.cover(head: head, earliest: 0,
+                progress: &progress, maxPages: 3) { id, before in
+                    try await service.history(sessionID: id, before: before)
+                }
+            precondition(resumed.olderOffset == 45 && service.historyPageCalls == 5)
+            precondition(resumed.rawMessageEndIndex == 95 && service.startCalls == 0)
+        }
+
         // A lost status record is not authority to send, but must not hide
         // the canonical transcript when opening an otherwise empty model.
         do {
@@ -861,7 +1194,7 @@ extension ModelTests {
             model.buffer.messages = [ChatMessage(id: "streaming:long-terminal", role: "assistant",
                 content: "complete streamed answer")]
             model.buffer.terminal = true
-            model.uncertain = true
+            model.gate.observeRun(.settled(runID: "long-terminal", outcome: .completed))
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
             model.automaticDeepRecoveryRetryNanoseconds = 8_000_000
@@ -990,7 +1323,7 @@ extension ModelTests {
                          model.canConfirmPendingEndedLocally && !model.canSend && !model.canResendPending)
             let confirmed = await model.confirmDeliveredPendingEndedLocally()
             precondition(confirmed && model.canSend && model.pendingSend == nil &&
-                          model.queueUserPaused && service.startCalls == 2)
+                          model.queueUserPaused && service.startCalls == 1)
             model.disconnect()
         }
         print("PENDING_PASS keyed delivery versus execution; user-confirmed original session continuation")

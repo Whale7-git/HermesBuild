@@ -6,12 +6,6 @@ import Combine
 import FoundationNetworking
 #endif
 
-private struct GatewayActiveRunHistory {
-    let evidence: ActiveRunEvidence
-    let pendingControls: GatewayPendingControlSnapshot?
-    var unavailableRunID: String? = nil
-}
-
 /// 直连 Hermes 网关的后端。
 ///
 /// 分工：
@@ -58,7 +52,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         self.webuiBaseURL = webuiBaseURL
         self.requests = GatewayRequests(baseURL: gatewayBaseURL, apiKey: apiKey)
         self.transport = transport ?? GatewayURLTransport()
-        self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope)
+        self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope,
+            protectedOutputRoot: LocalDataFileStore.defaultRoot)
         self.fallback = webuiBaseURL.map { HermesAPI(baseURL: $0.absoluteString) }
         self.gatewayDataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -243,12 +238,12 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 var iterator = known.makeIterator()
                 for _ in 0..<4 {
                     if let id = iterator.next() {
-                        group.addTask { _ = try? await self.activeRun(sessionID: id) }
+                        group.addTask { _ = try? await self.fetchSessionRunEvidence(sessionID: id) }
                     }
                 }
                 while await group.next() != nil {
                     if !Task.isCancelled, let id = iterator.next() {
-                        group.addTask { _ = try? await self.activeRun(sessionID: id) }
+                        group.addTask { _ = try? await self.fetchSessionRunEvidence(sessionID: id) }
                     }
                 }
             }
@@ -316,20 +311,24 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
 
     // MARK: - 聊天轮次
 
-    func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
-        // Run-status lookup is a recovery hint, not a prerequisite for reading
-        // history. A transient /v1/runs failure must not prevent the user from
-        // loading the canonical transcript that can prove completion.
-        let runSnapshot = try await activeRunForHistory(sessionID: sessionID)
-        let active: String?
-        if case .active(let runID) = runSnapshot.evidence { active = runID } else { active = nil }
+    /// Read canonical message data without probing, restoring, retiring or
+    /// otherwise modifying any Run. Unknown is deliberately not absence.
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
         let window = try await historyReader.read(sessionID: sessionID, before: before,
                                                    requests: requests, load: perform)
         return try GatewayDecode.snapshot(window.data, offset: window.offset,
-                                          activeRunID: active, requestedSessionID: sessionID,
-                                          runStatusUnknown: runSnapshot.evidence == .unknown,
-                                          pendingControls: runSnapshot.pendingControls,
-                                          unavailableRunID: runSnapshot.unavailableRunID)
+                                          activeRunID: nil, requestedSessionID: sessionID,
+                                          runStatusUnknown: true)
+    }
+
+    var separatesRunAndHistory: Bool { true }
+
+    // Compatibility projection for existing list/recovery consumers.
+    // Message reads have no execution authority of their own.
+    func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        let run = try await fetchSessionRunEvidence(sessionID: sessionID)
+        let page = try await readHistoryPage(sessionID: sessionID, before: before)
+        return try ChatSnapshot(page: page, run: run)
     }
 
     /// An unresolved tombstone is sticky until the exact same Run reports a
@@ -342,7 +341,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                   root["session_id"] as? String == sessionID,
                   let status = root["status"] as? String,
                   let terminal = RunTerminalStatus(rawValue: status) else { return .unresolved }
-            return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal)
+            return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                           output: Self.terminalOutput(from: root))
                 ? .terminal(terminal) : .unknown
         } catch let error as APIError {
             if case .http(let code, _) = error, code == 401 || code == 403 { throw error }
@@ -356,6 +356,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
 
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {
         runStore.restoreAcceptedRunIdentity(sessionID: sessionID, runID: runID)
+    }
+
+    func wasMissingRunReleased(sessionID: String, runID: String) -> Bool {
+        runStore.wasUserReleased(sessionID: sessionID, runID: runID)
     }
 
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool {
@@ -394,6 +398,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
     /// Terminal content evidence that does not require history to have caught up.
     func runTerminalOutput(sessionID: String, runID: String) -> String? {
         runStore.terminalOutput(sessionID: sessionID, runID: runID)
+    }
+
+    func retireTerminalOutput(sessionID: String, runID: String) {
+        runStore.retireTerminalOutput(sessionID: sessionID, runID: runID)
     }
 
     func settledTerminalRunID(sessionID: String) -> String? {
@@ -444,13 +452,17 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             return recordProbeFailure(runID: runID)
         }
         guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID) else { return .unknown }
+        // A terminal may have arrived on SSE while this GET was in flight.
+        if let settled = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
+            return .terminal(settled)
+        }
         switch status {
         case "unknown" where Self.canonicalUnknown(root):
             // A canonical lost execution is a real state, not a transport
             // failure or a terminal result. Keep its exact identity available.
             clearFailedRunProbes(runID: runID)
             return .unknown
-        case "queued", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
+        case "queued", "started", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
             clearFailedRunProbes(runID: runID)
             // The receipt can outlive a local run-store cleanup after a crash or
             // account-scope repair. A status response that proves both the
@@ -465,9 +477,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             clearFailedRunProbes(runID: runID)
             // The Run's own final reply. Persisted with the terminal outcome so
             // a conversation can be settled even while history lags behind.
-            let rawOutput = (root["output"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let output = (rawOutput?.isEmpty ?? true) ? nil : rawOutput
+            let output = Self.terminalOutput(from: root)
             guard let terminal = RunTerminalStatus(rawValue: status),
                   runStore.recordTerminal(runID: runID, sessionID: sessionID,
                                           outcome: terminal, output: output) else { return .unknown }
@@ -579,93 +589,43 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
               let status = root["status"] as? String,
               let outcome = RunTerminalStatus(rawValue: status),
               runStore.ownsUnknownResolutionCandidate(sessionID: offer.sessionID, runID: offer.runID),
-              runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID, outcome: outcome) else { return .unknown }
+              runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID, outcome: outcome,
+                                      output: Self.terminalOutput(from: root)) else { return .unknown }
         clearFailedRunProbes(runID: offer.runID)
         return .terminal(outcome)
     }
 
-    private func activeRun(sessionID: String, allowBackoff: Bool = true) async throws -> String? {
-        guard let runID = runStore.runID(for: sessionID) else { return nil }
-        let now = Date().timeIntervalSince1970
-        if allowBackoff, let retryAt = nextRunProbeAt[runID], now < retryAt {
-            throw GatewayDecodeError.malformed(
-                "暂时无法确认回复状态，已暂停频繁同步。不会重复发送。")
-        }
-        let data: Data
-        do {
-            data = try await perform(requests.runStatus(runID: runID))
-        } catch let error as APIError {
-            if case .http(let code, _) = error {
-                if code == 401 || code == 403 { throw error }
-                if code == 404, recordRunNotFound(runID: runID, sessionID: sessionID) {
-                    return nil // Local running indicator retired; receipt remains unresolved.
-                }
-            }
-            return try unresolvedRun(runID: runID)
-        } catch {
-            if error is CancellationError { throw error }
-            return try unresolvedRun(runID: runID)
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              root["run_id"] as? String == runID,
-              root["session_id"] as? String == sessionID,
-              let status = root["status"] as? String else {
-            return try unresolvedRun(runID: runID)
-        }
-        guard runStore.runID(for: sessionID) == runID else {
-            throw GatewayDecodeError.malformed("任务状态已变化，请重新同步")
-        }
-        switch status {
-        case "queued", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
-            clearFailedRunProbes(runID: runID)
-            return runID
-        case "completed", "failed", "cancelled", "interrupted":
-            // Only an explicit terminal status can retire the recovery record.
-            clearFailedRunProbes(runID: runID)
-            guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal) else {
-                return try unresolvedRun(runID: runID)
-            }
-            return nil
-        default:
-            return try unresolvedRun(runID: runID)
-        }
-    }
-
-    /// History is the completion authority; run status is only a recovery hint.
-    /// An unavailable status is unknown, not proof that execution is still live.
-    /// Return no active ID so completed history can reconcile, while the durable
-    /// run-store entry remains available for a later bounded probe. Authentication
-    /// and cancellation still abort.
-    private func activeRunForHistory(sessionID: String) async throws -> GatewayActiveRunHistory {
+    /// Scoped execution-index lookup. No messages GET is performed here.
+    /// An absent local index is not completion evidence for an accepted Run.
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
         guard let runID = runStore.runID(for: sessionID) else {
             guard let unresolvedID = runStore.unresolvedRunID(for: sessionID) else {
-                return GatewayActiveRunHistory(evidence: .absent, pendingControls: nil)
+                return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
             }
             // A tombstone may outlive the model receipt (including a crash).
             // Give the exact original Run a read-only path to converge; never
             // infer absence from a 404, an old reply, or elapsed time.
             if let terminal = runStore.terminalOutcome(sessionID: sessionID, runID: unresolvedID),
                runStore.recordTerminal(runID: unresolvedID, sessionID: sessionID, outcome: terminal) {
-                return GatewayActiveRunHistory(evidence: .absent, pendingControls: nil)
+                return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
             }
             if let retryAt = nextRunProbeAt[unresolvedID], Date().timeIntervalSince1970 < retryAt {
-                return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil,
+                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
                     unavailableRunID: unresolvedID)
             }
             let proof = try await verifyUnresolvedRun(sessionID: sessionID, runID: unresolvedID)
             if case .terminal = proof, runStore.runID(for: sessionID) == nil,
                runStore.unresolvedRunID(for: sessionID) == nil {
                 clearFailedRunProbes(runID: unresolvedID)
-                return GatewayActiveRunHistory(evidence: .absent, pendingControls: nil)
+                return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
             }
             nextRunProbeAt[unresolvedID] = Date().timeIntervalSince1970 + 20
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil,
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
                 unavailableRunID: runStore.unresolvedRunID(for: sessionID))
         }
         if let retryAt = nextRunProbeAt[runID],
            Date().timeIntervalSince1970 < retryAt {
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
         }
         let data: Data
         do {
@@ -675,53 +635,59 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 if code == 401 || code == 403 { throw error }
                 if code == 404 {
                     _ = recordRunNotFound(runID: runID, sessionID: sessionID)
-                    return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil,
+                    return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
                         unavailableRunID: runStore.unresolvedRunID(for: sessionID))
                 }
             }
             _ = recordProbeFailure(runID: runID)
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
         } catch let error as CancellationError {
             throw error
         } catch {
             _ = recordProbeFailure(runID: runID)
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
         }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               root["run_id"] as? String == runID,
               root["session_id"] as? String == sessionID,
               let status = root["status"] as? String else {
             _ = recordProbeFailure(runID: runID)
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
         }
         guard runStore.runID(for: sessionID) == runID else {
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
         }
         let pendingControls = GatewayDecode.pendingControlSnapshot(from: root)
         switch status {
         case "unknown" where Self.canonicalUnknown(root):
             clearFailedRunProbes(runID: runID)
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
-        case "queued", "running", "waiting_for_approval",
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID, serverStatus: status)
+        case "queued", "started", "running", "waiting_for_approval",
              "waiting_for_clarification", "stopping":
             clearFailedRunProbes(runID: runID)
             let controls = pendingControls ?? (
                 status == "waiting_for_approval" || status == "waiting_for_clarification"
                     ? GatewayPendingControlSnapshot(frames: [], hasIncompleteControl: true)
                     : nil)
-            return GatewayActiveRunHistory(evidence: .active(runID), pendingControls: controls)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .active(runID), pendingControls: controls, serverStatus: status)
         case "completed", "failed", "cancelled", "interrupted":
             clearFailedRunProbes(runID: runID)
             guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal) else {
-                return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                          output: Self.terminalOutput(from: root)) else {
+                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
             }
-            return GatewayActiveRunHistory(evidence: .absent, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
         default:
             _ = recordProbeFailure(runID: runID)
-            return GatewayActiveRunHistory(evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
         }
+    }
+
+    private static func terminalOutput(from root: [String: Any]) -> String? {
+        guard let output = root["output"] as? String, !output.isEmpty else { return nil }
+        return output
     }
 
     private static func canonicalUnknown(_ root: [String: Any]) -> Bool {
@@ -757,19 +723,6 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 + Double(min(60, 2 << exponent))
         }
         return .unknown
-    }
-
-    /// Never erase runStore for a guessed terminal state. Bounded exponential
-    /// backoff stops a dead gateway from polling forever at full frequency.
-    private func unresolvedRun(runID: String) throws -> String {
-        let failures = min(32, (failedRunProbes[runID] ?? 0) + 1)
-        failedRunProbes[runID] = failures
-        guard failures >= Self.maxFailedRunProbes else { return runID }
-        let exponent = min(5, failures - Self.maxFailedRunProbes)
-        nextRunProbeAt[runID] = Date().timeIntervalSince1970
-            + Double(min(60, 2 << exponent))
-        throw GatewayDecodeError.malformed(
-            "暂时无法确认回复状态。记录已保留，请稍后同步，不会重复发送。")
     }
 
     func startNativeTurn(sessionID: String, text: String) async throws -> String {
@@ -906,20 +859,32 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         let terminalRawNames: Set<String> = [
             "run.completed", "run.cancelled", "run.interrupted", "run.failed"
         ]
+        let ownerSessionID = runStore.sessionID(owning: streamID)
         try await transport.events(for: request) { frame in
+            let rawBody = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any]
+            // The authenticated stream URL binds legacy frames that omit IDs.
+            // Any explicit identity must agree before the frame reaches the
+            // transcript or terminal evidence store.
+            if let rawBody {
+                if rawBody["run_id"] != nil, rawBody["run_id"] as? String != streamID { return false }
+                if rawBody["session_id"] != nil {
+                    guard let ownerSessionID, rawBody["session_id"] as? String == ownerSessionID else { return false }
+                }
+            }
             let rawName = GatewayEventMap.rawEventName(of: frame)
             let mapped = GatewayEventMap.map(frame)
-            // Deliver the exact typed terminal evidence to the owner first.
-            // A malformed event or transport-level error never proves absence.
+            // Commit exact status and output before handing the terminal to
+            // the model. Its protected archive can then retire that body.
             for item in mapped {
-                let ended = try await onFrame(item)
                 if terminalRawNames.contains(rawName),
                    let outcome = RunTerminalEvidence.outcome(of: item),
                    let sessionID = self.runStore.sessionID(owning: streamID),
-                   self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome) {
+                   sessionID == ownerSessionID,
+                   self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome,
+                                               output: rawBody.flatMap { Self.terminalOutput(from: $0) }) {
                     self.clearFailedRunProbes(runID: streamID)
                 }
-                if ended { return true }
+                if try await onFrame(item) { return true }
             }
             if mapped.isEmpty, terminalRawNames.contains(rawName) || rawName == "error" {
                 let synthetic = SSEFrame(event: "apperror",

@@ -132,87 +132,10 @@ final class NativeChatModel: ObservableObject {
     @Published var runRecoveryNoticeShown = false
     /// 后端声明这段历史只读（联网核对完成前也一律只读）。与相位正交。
     @Published var readOnly = true
-    /// POST 结果待核对。与相位正交：可以一边跑新一轮一边留着上一笔待核对。
-    ///
-    /// S1 过渡期仍然是可写属性，但它最终的语义是 `gate.blocksNewTurn` 的只读派生。
-    /// 各赋值点正在逐处改成「先更新 `gate` 的具体字段，再调用 `syncUncertain()`」，
-    /// 这样 UI 不必同时改，而判定依据已经从「谁最后写谁赢」变成四个具名事实。
-    @Published var uncertain = false
-
-    /// 发送判定的唯一来源（S1）。四项事实，互不覆盖。
-    ///
-    /// D 类（历史新鲜度）刻意不参与 `blocksNewTurn`——长回合结束后历史没追上
-    /// 不该让人发不出下一条消息，这是本次重构要解决的核心症状。
+    /// Admission is derived from a single set of execution and transaction
+    /// facts. Publishing the gate invalidates views without a mirrored flag.
     @Published var gate = SendGate()
-
-    /// 新状态机的影子副本（P2c）。**只观测，不参与任何判定。**
-    ///
-    /// 各路径在事实发生时把它喂进来，`TurnReducer` 算出下一态。这一步不改行为：
-    /// 旧的 `uncertain` / `ChatFacts` 照旧决定能不能发。目的是在真机上收集
-    /// 「新旧判定不一致」的时刻——那种时刻要么是我漏了路径，要么是旧逻辑错了，
-    /// 两种都必须先看见再动手。
-    private(set) var turn: Turn = .idle
-
-    /// 影子分歧计数，供诊断页与运行时日志读取。
-    private(set) var turnShadowMismatchCount = 0
-
-    /// 把一个**已经发生的事实**喂给新状态机。
-    ///
-    /// 不执行返回的 effects（P3 才接管），只记录分歧。事件必须是既成事实，
-    /// 不能是意图——否则影子对比就失去意义。
-    func observeTurnEvent(_ event: TurnEvent, _ note: @autoclosure () -> String = "") {
-        let before = turn
-        let transition = TurnReducer.reduce(before, event)
-        turn = transition.turn
-
-        // 影子对比：新状态机认为「这一轮结束了」时，旧判定是否也放行了？
-        // 只在不一致时记一行，且只含状态名，不含正文与会话标识。
-        let nextAllows = turn.allowsNewMessage
-        let legacyAllows = canSend
-        if nextAllows != legacyAllows {
-            turnShadowMismatchCount += 1
-            recordRuntimeLog(.warning, "turn-shadow",
-                "mismatch new=\(nextAllows) old=\(legacyAllows) "
-                + "from=\(Self.turnLabel(before)) to=\(Self.turnLabel(turn)) "
-                + "event=\(Self.eventLabel(event)) \(note())")
-        }
-    }
-
-    /// 日志里只写状态名，不写 runID / 正文（避免跨会话串味）。
-    static func turnLabel(_ turn: Turn) -> String {
-        switch turn {
-        case .idle: return "idle"
-        case .sending: return "sending"
-        case .running(let running):
-            if running.terminal != nil { return "running(terminal)" }
-            if running.unresolvedByOwnerRestart { return "running(unknown)" }
-            return "running(live)"
-        }
-    }
-
-    static func eventLabel(_ event: TurnEvent) -> String {
-        switch event {
-        case .submitStarted: return "submitStarted"
-        case .submitAccepted: return "submitAccepted"
-        case .submitRejected: return "submitRejected"
-        case .submitTransportFailure: return "submitTransportFailure"
-        case .streamEvent: return "streamEvent"
-        case .streamUnavailable: return "streamUnavailable"
-        case .statusTerminal: return "statusTerminal"
-        case .statusAlive: return "statusAlive"
-        case .statusUnknownByOwnerRestart: return "statusUnknownByOwnerRestart"
-        case .resolvedByUser: return "resolvedByUser"
-        case .shutdownRequested: return "shutdownRequested"
-        case .backfillCompleted: return "backfillCompleted"
-        case .reset: return "reset"
-        }
-    }
-
-    /// 把 `gate` 的判定投影到兼容属性。过渡期每个改动 `gate` 的地方都要调一次。
-    func syncUncertain() {
-        let next = gate.blocksNewTurn
-        if uncertain != next { uncertain = next }
-    }
+    var uncertain: Bool { gate.uncertain || (gate.isRunning && !phase.isRunning) }
     /// 已离开会话页，连接暂停。**不代表本轮结束**——服务端那一轮仍在跑，
     /// 所以这是与相位正交的独立事实，不能塞进枚举。
     @Published var suspended = false
@@ -418,7 +341,10 @@ final class NativeChatModel: ObservableObject {
               let store = draftStore, let receipt = activeTurnRecovery,
               receipt.terminalStatus == nil, pendingSend == nil,
               streamID == receipt.runID, let cursor = lastEventID,
-              buffer.canResume(at: cursor), let historyEnd = confirmedHistoryEnd else { return }
+              buffer.canResume(at: cursor) else { return }
+        // A preceding archive may still be awaiting its canonical boundary.
+        // Save the exact cursor and local projection even in that case.
+        let historyEnd = confirmedHistoryEnd
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastCheckpointWrite >= 2 else { return }
         lastCheckpointWrite = now
@@ -518,7 +444,27 @@ final class NativeChatModel: ObservableObject {
                     api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
                 }
             }
+            if api.separatesRunAndHistory {
+                let evidence = try await api.fetchSessionRunEvidence(sessionID: sessionID)
+                let page = try await api.readHistoryPage(sessionID: sessionID, before: before)
+                return try ChatSnapshot(page: page, run: evidence)
+            }
             return try await api.history(sessionID: sessionID, before: before)
+        }
+    }
+
+    /// Load a scoped execution observation without waiting for message data.
+    /// Existing accepted receipts are the only source for index repair.
+    func recoveryRunEvidence() async throws -> SessionRunEvidence {
+        try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
+            if let receipt = activeTurnRecovery {
+                if let outcome = receipt.terminalStatus {
+                    api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
+                } else {
+                    api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
+                }
+            }
+            return try await api.fetchSessionRunEvidence(sessionID: sessionID)
         }
     }
 
@@ -566,6 +512,13 @@ final class NativeChatModel: ObservableObject {
         disconnect()
     }
 
+    /// Do not export server response bodies or localized errors into diagnostics.
+    static func runtimeErrorCategory(_ error: Error) -> String {
+        if let urlError = error as? URLError { return "url:\(urlError.code.rawValue)" }
+        if error is CancellationError { return "cancelled" }
+        return String(describing: type(of: error))
+    }
+
     func recordRuntimeLog(_ level: RuntimeLogRecorder.Level, _ tag: String, _ message: String) {
         guard !runtimeRetired else { return }
         let recorder = RuntimeLogRecorder.shared
@@ -587,6 +540,14 @@ final class NativeChatModel: ObservableObject {
     /// ActiveTurnRecovery on relaunch; missing evidence remains inconclusive.
     var activeTurnHistoryBoundary: Int?
     var activeTurnRecovery: ActiveTurnRecovery?
+    /// Completed Run content is display-only and never a source of admission.
+    /// Each record has its own protected storage lifetime.
+    private(set) var archivedRunReplies: [RunReplyArchive] = []
+    var archiveBackfillTask: Task<Void, Never>?
+    var archiveBackfillTicket: UUID?
+    /// A message-only refresh owns no execution state or admission lock.
+    /// A new submission advances revision and invalidates this owner.
+    var historyContentReadGeneration: UInt?
     /// Runtime-only proof for the current explicit send's visual anchor.
     var latestSubmissionFocus: ChatTurnFocusProof?
     /// Latest authoritative tail, retained only for bounded read-only recovery.
@@ -617,6 +578,10 @@ final class NativeChatModel: ObservableObject {
     var automaticReconciliationSteadyNanoseconds: UInt64 = 3_000_000_000
     var automaticReconciliationOffscreenNanoseconds: UInt64 = 10_000_000_000
     var automaticReconciliationUnavailableNanoseconds: UInt64 = 20_000_000_000
+    /// Missing status is distinct from an ordinary outage or a known live
+    /// task. Bound automatic attempts per exact unavailable Run in foreground.
+    var exhaustedUnavailableRunID: String?
+    let automaticUnavailableProbeLimit = 6
     var automaticDeepRecoveryRetryNanoseconds: UInt64 = 30_000_000_000
 
     /// Duration of a healthy task is deliberately not an input. Only
@@ -871,11 +836,10 @@ final class NativeChatModel: ObservableObject {
         if pendingRecoveryUnreadable || pendingSend != nil || restoredUncertainTurn {
             gate.pending = .awaitingDecision
         } else if activeRecoveryUnreadable || activeTurnRecovery != nil {
-            gate.run = .unknown(runID: activeTurnRecovery?.runID)
+            gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
         } else {
             gate.historyFresh = false
         }
-        syncUncertain()
         pauseQueueForRecovery()
         if !recoveryRecordsUnreadable {
             notice = "已恢复本地记录，正在等待联网同步，不会自动重发。"
@@ -910,7 +874,6 @@ final class NativeChatModel: ObservableObject {
             origin: turn.origin, queuedTurnID: turn.id, submissionKey: key)
         _ = preparePendingSubmission(pending)
         gate.pending = .awaitingDecision
-        syncUncertain()
         pauseQueueForRecovery()
     }
 
@@ -922,7 +885,6 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .pendingSend)
         // 本地证据已被销毁，但 POST 可能已经到达服务端：仍按「结果未知」处理。
         gate.pending = .awaitingDecision
-        syncUncertain()
         notice = "已放弃损坏的本地记录，请同步消息后再发送。"
     }
 
@@ -971,7 +933,6 @@ final class NativeChatModel: ObservableObject {
         guard result.succeeded else {
             recordLocalWrite(result, record: .pendingSend)
             gate.store = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            syncUncertain()
             pauseQueueForRecovery()
             return false
         }
@@ -1014,7 +975,7 @@ final class NativeChatModel: ObservableObject {
             knownIDs: knownIDs, text: text,
             attachmentPaths: Set(attachments.map(\.path)),
             pendingSendID: pendingSend?.id, queuedTurnID: pendingSend?.queuedTurnID,
-            submissionKey: pendingSend?.submissionKey)
+            submissionKey: pendingSend?.submissionKey, submittedAt: pendingSend?.createdAt)
         if let command = pendingSlashCommand, attachments.isEmpty {
             switch command.kind {
             case .compress, .reset: receipt.commandAllowsEmptyReply = true
@@ -1063,6 +1024,111 @@ final class NativeChatModel: ObservableObject {
         return true
     }
 
+    /// Read every independent archive. Invalid siblings remain on disk and
+    /// do not erase readable replies or establish execution facts.
+    private func restoreArchivedRunReplies() {
+        guard let store = draftStore else { return }
+        let loaded = store.loadRunArchives()
+        var invalid = !loaded.result.succeeded
+        archivedRunReplies = loaded.value.compactMap { stored in
+            guard let record = try? JSONDecoder().decode(RunReplyArchive.self, from: stored.payload),
+                  record.valid(scope: displayScope, sessionID: sessionID, runID: stored.runID) else {
+                invalid = true
+                return nil
+            }
+            return record
+        }.sorted { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
+        if invalid {
+            recordLocalWrite(.failed(loaded.result.failure ?? .corruptFile), record: .runArchive)
+        } else {
+            recordSuccessfulLocalWrite(record: .runArchive)
+        }
+        if !archivedRunReplies.isEmpty { flush() }
+    }
+
+    /// Handoff before retiring the active receipt or checkpoint. A later
+    /// history read must never be the only remaining copy of the reply.
+    func archiveTerminalRun(_ receipt: ActiveTurnRecovery, output: String? = nil,
+                            userConfirmedEnded: Bool = false) -> Bool {
+        guard !runtimeRetired, activeTurnRecovery == receipt,
+              let store = draftStore else { return false }
+        let outcome = receipt.terminalStatus
+        guard outcome != nil || (userConfirmedEnded &&
+            api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID)) else { return false }
+        // On a crash after the archive write but before receipt retirement,
+        // reuse the immutable exact record rather than overwrite its content.
+        if let existing = archivedRunReplies.first(where: { $0.receipt.runID == receipt.runID }) {
+            return existing.receipt == receipt && existing.valid(scope: displayScope,
+                sessionID: sessionID, runID: receipt.runID)
+        }
+        var projections: [ChatTranscript] = []
+        // The checkpoint's receipt predates terminal evidence. Compare all
+        // immutable submission fields, ignoring only the terminal additions.
+        let checkpointRead = store.loadCheckpoint()
+        guard checkpointRead.result.succeeded else {
+            recordLocalWrite(checkpointRead.result, record: .runArchive)
+            return false
+        }
+        if let bytes = checkpointRead.value {
+            guard let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
+                  checkpoint.version == 1, checkpoint.scope == displayScope,
+                  checkpoint.sessionID == sessionID else {
+                recordLocalWrite(.failed(.corruptFile), record: .runArchive)
+                return false
+            }
+            var preTerminal = receipt
+            preTerminal.terminalStatus = checkpoint.receipt.terminalStatus
+            preTerminal.terminalAllowsEmptyReply = checkpoint.receipt.terminalAllowsEmptyReply
+            if checkpoint.receipt == preTerminal { projections.append(checkpoint.projection) }
+        }
+        projections.append(buffer)
+        let record = RunReplyArchive.capture(scope: displayScope, sessionID: sessionID,
+            receipt: receipt, outcome: outcome, projections: projections,
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
+            userConfirmedEnded: userConfirmedEnded)
+        guard let payload = try? JSONEncoder().encode(record) else {
+            recordLocalWrite(.failed(.encoding), record: .runArchive)
+            return false
+        }
+        let result = store.saveRunArchive(StoredRunArchive(runID: receipt.runID, payload: payload))
+        guard result.succeeded else {
+            recordLocalWrite(result, record: .runArchive)
+            return false
+        }
+        archivedRunReplies.append(record)
+        archivedRunReplies.sort { ($0.createdAt, $0.receipt.runID) < ($1.createdAt, $1.receipt.runID) }
+        // A successful new sibling must not acknowledge a corrupt older one.
+        let verified = store.loadRunArchives()
+        if verified.result.succeeded &&
+            verified.value.allSatisfy({ saved in
+                (try? JSONDecoder().decode(RunReplyArchive.self, from: saved.payload))?
+                    .valid(scope: displayScope, sessionID: sessionID, runID: saved.runID) == true
+            }) {
+            recordSuccessfulLocalWrite(record: .runArchive)
+        }
+        return true
+    }
+
+    /// Remove only copies proven present in canonical, contiguous history.
+    /// If association or durable removal fails, keep the independent archive.
+    func retireSynchronizedArchives(in snapshot: ChatSnapshot) {
+        guard snapshot.sessionID == sessionID, !runtimeRetired, let store = draftStore,
+              !archivedRunReplies.isEmpty else { return }
+        let candidates = archivedRunReplies
+        for record in candidates {
+            // Receipt deletion is a separate durable boundary. If a crash
+            // happened before it, this archive still owns the handoff.
+            guard activeTurnRecovery?.runID != record.receipt.runID,
+                  record.isRepresented(in: snapshot, competing: candidates) else { continue }
+            let result = store.removeRunArchive(runID: record.receipt.runID)
+            if result.succeeded {
+                archivedRunReplies.removeAll { $0.receipt.runID == record.receipt.runID }
+            } else {
+                recordLocalWrite(result, record: .runArchive)
+            }
+        }
+    }
+
     /// A clear is authoritative only after its protected-file removal succeeds.
     /// Failed removal must not silently erase recovery evidence from memory.
     @discardableResult
@@ -1072,7 +1138,6 @@ final class NativeChatModel: ObservableObject {
         guard settleAcceptedReceipt(receipt) else {
             // 退休失败：受理证据还在磁盘上，写不下/删不掉就是存储降级。
             gate.store = .degraded(reason: "receiptUnretired")
-            syncUncertain()
             pauseQueueForRecovery()
             return false
         }
@@ -1085,7 +1150,6 @@ final class NativeChatModel: ObservableObject {
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             gate.store = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            syncUncertain()
             return false
         }
         recordSuccessfulLocalWrite(record: .activeRun)
@@ -1190,10 +1254,9 @@ final class NativeChatModel: ObservableObject {
             try applySnapshot(fresh, preserveLoadedOlder: true)
             // 这笔 POST 已被权威历史确认并成功退休；剩下只有记录不可读，属历史新鲜度。
             // 同一份快照的 activeRunEvidence == .absent 也权威地证明了没有在跑的 Run。
-            gate.run = SendGate.RunState.none
+            gate.resetRunForNewTransaction()
             gate.pending = SendGate.PendingState.none
             gate.historyFresh = !recoveryRecordsUnreadable
-            syncUncertain()
             error = nil
             notice = "已按你的确认恢复原会话。原消息未重发，队列保持暂停。"
             return !uncertain
@@ -1202,7 +1265,6 @@ final class NativeChatModel: ObservableObject {
                 if !handleAuthenticationFailure(error) {
                     // 一次核对 GET 失败只说明历史没追上，不是发送锁。
                     gate.historyFresh = false
-                    syncUncertain()
                 }
             }
             return false
@@ -1222,6 +1284,20 @@ final class NativeChatModel: ObservableObject {
             if uncertain { scheduleAutomaticReconciliation() }
         }
         do {
+            if api.separatesRunAndHistory, let receipt, draftStore != nil {
+                // Explicit confirmation is about execution, not whether the
+                // last page already contains every rendered token.
+                if let outcome = receipt.terminalStatus {
+                    return finalizeArchivedRun(runID: runID, outcome: outcome)
+                }
+                guard try await api.releaseMissingRunAfterUserConfirmation(sessionID: sessionID, runID: runID),
+                      generation == revision, !runtimeRetired, !suspended,
+                      !Task.isCancelled, activeTurnRecovery == receipt else {
+                    notice = "服务端仍可能在运行，未恢复发送。"
+                    return false
+                }
+                return finalizeArchivedRun(runID: runID, outcome: nil, userConfirmedEnded: true)
+            }
             let history = try await recoveryHistory(sessionID: sessionID, before: nil)
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
                   activeTurnRecovery == receipt, history.sessionID == sessionID,
@@ -1280,10 +1356,9 @@ final class NativeChatModel: ObservableObject {
             reapedTransportRunID = nil
             unavailableRunStatusID = nil
             // 权威历史已证明没有在跑的 Run；这不是伪造终态，只是「没有 Run」。
-            gate.run = SendGate.RunState.none
+            gate.resetRunForNewTransaction()
             gate.pending = pendingSend != nil ? .awaitingDecision : SendGate.PendingState.none
             gate.historyFresh = !recoveryRecordsUnreadable
-            syncUncertain()
             error = nil
             if !uncertain {
                 automaticReconciliationTask?.cancel()
@@ -1298,7 +1373,6 @@ final class NativeChatModel: ObservableObject {
             if revision == generation && !runtimeRetired && !suspended {
                 if !handleAuthenticationFailure(error) {
                     gate.historyFresh = false
-                    syncUncertain()
                     notice = "同步未完成，原消息和恢复记录已保留。"
                 }
             }
@@ -1314,8 +1388,7 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .activeRun)
         pauseQueueForRecovery()
         // 记录被销毁 = 再也无法证明那个 Run 是否还在服务端跑。
-        gate.run = .unknown(runID: activeTurnRecovery?.runID)
-        syncUncertain()
+        gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
         notice = "已放弃损坏的任务记录，请同步消息；不会自动重发或继续队列。"
     }
 
@@ -1338,14 +1411,14 @@ final class NativeChatModel: ObservableObject {
 
     /// 能发起新的一轮。运行中为 false —— 那时走 `canSendWhileRunning` 的三条追加路径。
     /// 派生逻辑集中在 `ChatPhase`，这里只负责把正交事实打包传进去。
-    var canSend: Bool { !recoveryOnly && phase.allowsNewTurn(facts) }
+    var canSend: Bool { !recoveryOnly && !gate.blocksNewTurn && phase.allowsNewTurn(facts) }
     /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
     /// `running` 不再直接锁死输入栏：Hermes 支持运行中引导，客户端不该比服务端更保守。
     /// 但 `.reconnecting` 一律不放行——重连期间服务端没有活跃 agent 可注入。
     var canSendWhileRunning: Bool { !recoveryOnly && phase.allowsSteer(facts) }
 
     /// 只有在核对确认后台不存在这条之后才允许重发。
-    var canResendPending: Bool { phase.allowsResend(facts) }
+    var canResendPending: Bool { !gate.isRunning && phase.allowsResend(facts) }
 
     var hasPendingSend: Bool { pendingSend != nil }
 
@@ -1446,7 +1519,6 @@ final class NativeChatModel: ObservableObject {
             if let pending = try? JSONDecoder().decode(PendingSend.self, from: data) {
                 pendingSend = pending
                 gate.pending = .awaitingDecision
-                syncUncertain()
                 if pending.hiddenFromTranscript != true {
                     buffer.messages = [ChatMessage(id: pending.id, role: "user", content: pending.text,
                         timestamp: pending.createdAt, sourceIndex: nil,
@@ -1457,7 +1529,6 @@ final class NativeChatModel: ObservableObject {
             } else {
                 // 坏字节里可能藏着一条未结算的 POST：保守按 B 处理。
                 gate.pending = .awaitingDecision
-                syncUncertain()
                 pendingRecoveryUnreadable = true
                 localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: .corruptFile, observedAt: Date())
             }
@@ -1465,7 +1536,6 @@ final class NativeChatModel: ObservableObject {
             pendingRecoveryUnreadable = true
             // 读失败同样可能藏着一条已发出的 POST（B/D 混合，按保守的 B 处理）。
             gate.pending = .awaitingDecision
-            syncUncertain()
             localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: failure, observedAt: Date())
         }
         let restoredActive = draftStore?.loadActiveRun()
@@ -1473,24 +1543,25 @@ final class NativeChatModel: ObservableObject {
             if let receipt = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
                 activeTurnRecovery = receipt
                 activeTurnHistoryBoundary = receipt.historyEnd
+                if let outcome = receipt.terminalStatus {
+                    gate.observeRun(.settled(runID: receipt.runID, outcome: outcome))
+                } else {
+                    gate.observeRun(.unknown(runID: receipt.runID))
+                }
                 if pendingSend == nil {
-                    gate.run = .unknown(runID: receipt.runID)
-                    syncUncertain()
-                    notice = "正在同步上次回复，不会重复发送消息。"
+                    notice = "正在恢复上次回复，不会重复发送消息。"
                 }
             } else {
                 activeRecoveryUnreadable = true
                 // 坏记录可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
-                gate.run = .unknown(runID: activeTurnRecovery?.runID)
-                syncUncertain()
+                gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
                 localRecordIssues[.activeRun] = LocalDataIssue(
                     kind: .runRecovery, failure: .corruptFile, observedAt: Date())
             }
         } else if let failure = restoredActive?.result.failure {
             activeRecoveryUnreadable = true
             // 读失败同样可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
-            gate.run = .unknown(runID: activeTurnRecovery?.runID)
-            syncUncertain()
+            gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
             localRecordIssues[.activeRun] = LocalDataIssue(
                 kind: .runRecovery, failure: failure, observedAt: Date())
         }
@@ -1500,6 +1571,7 @@ final class NativeChatModel: ObservableObject {
            record.scope == displayScope, record.sessionID == sessionID {
             lastFinalizedRecord = record
         }
+        restoreArchivedRunReplies()
         queueUserPaused = draftStore?.loadQueueUserPaused() ?? false
         updateQueuePause()
         let loadedQueue = draftStore?.loadQueuedResult()
@@ -1509,7 +1581,6 @@ final class NativeChatModel: ObservableObject {
             queueRecoveryUnreadable = true
             // 队列文件坏 ≠ 有未结算的 POST：只记历史新鲜度，队列闸门由 queuePersistenceFailed 单独管。
             gate.historyFresh = false
-            syncUncertain()
             pauseQueueForRecovery()
             recordLocalWrite(.failed(loadedQueue?.result.failure ?? .corruptFile), kind: .queue)
         }
@@ -1787,7 +1858,7 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
     let scope: String
     let sessionID: String
     let receipt: ActiveTurnRecovery
-    let historyEnd: Int
+    let historyEnd: Int?
     let olderOffset: Int
     let cursor: String
     let projection: ChatTranscript
@@ -1800,7 +1871,17 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
               self.receipt == receipt, receipt.terminalStatus == nil,
               snapshot.sessionID == sessionID, !snapshot.readOnly,
               snapshot.activeRunEvidence == .active(receipt.runID),
-              projection.canResume(at: cursor), historyEnd >= 0, historyEnd < Int.max, olderOffset >= 0,
+              projection.canResume(at: cursor), olderOffset >= 0 else { return nil }
+        // The checkpoint owns a local stream, not a canonical history proof.
+        // Without a boundary, retain it only when the server's known base is
+        // unchanged; never infer a message association by repeated text.
+        guard let historyEnd else {
+            let base = projection.messages.filter { $0.sourceIndex != nil }
+            guard snapshot.messages == base,
+                  snapshot.tools.allSatisfy({ projection.tools.contains($0) }) else { return nil }
+            return projection
+        }
+        guard historyEnd >= 0, historyEnd < Int.max,
               snapshot.rawMessageEndIndex >= historyEnd,
               snapshot.rawMessageEndIndex <= historyEnd + 1 else { return nil }
         var result = projection
@@ -1848,4 +1929,252 @@ struct RunFinalizedRecord: Codable, Equatable {
     let outcome: RunTerminalStatus
     let historyEnd: Int
     let headID: String?
+}
+
+
+/// Protected handoff from an accepted, terminal Run to message synchronization.
+/// This is content evidence, not a second task state machine.
+struct RunReplyArchive: Codable, Sendable {
+    let version: Int
+    let scope: String
+    let sessionID: String
+    let receipt: ActiveTurnRecovery
+    let outcome: RunTerminalStatus?
+    /// Optional for archives written before explicit missing-Run recovery.
+    var userConfirmedEnded: Bool? = nil
+    let createdAt: Double
+    let messages: [ChatMessage]
+    let tools: [ChatTool]
+
+    func valid(scope: String, sessionID: String, runID: String) -> Bool {
+        version == 1 && self.scope == scope && self.sessionID == sessionID &&
+            receipt.runID == runID && !runID.isEmpty && receipt.terminalStatus == outcome &&
+            (outcome != nil || userConfirmedEnded == true) &&
+            Set(messages.map(\.id)).count == messages.count &&
+            Set(tools.map(\.id)).count == tools.count
+    }
+
+    static func capture(scope: String, sessionID: String, receipt: ActiveTurnRecovery,
+                        outcome: RunTerminalStatus?, projections: [ChatTranscript],
+                        output: String?, userConfirmedEnded: Bool = false) -> Self {
+        var messages: [ChatMessage] = []
+        var tools: [ChatTool] = []
+        // Only locally projected rows belonging to this submission. Never
+        // archive an unrelated canonical history window or a previous Run.
+        for projection in projections {
+            for row in projection.messages where row.sourceIndex == nil &&
+                !receipt.knownIDs.contains(row.id) {
+                guard row.role == "assistant" || row.role == "user" else { continue }
+                if let index = messages.firstIndex(where: { $0.id == row.id }) {
+                    // A checkpoint can be newer than the visible history.
+                    // Keep the longer exact prefix; don't truncate its text.
+                    if row.content.hasPrefix(messages[index].content) {
+                        messages[index] = row
+                    }
+                } else { messages.append(row) }
+            }
+            let ids = Set(messages.map(\.id))
+            let canonicalUser = projection.messages.first {
+                $0.role == "user" && $0.sourceIndex != nil && $0.sourceIndex == receipt.historyEnd &&
+                    !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                    Set($0.attachmentPaths) == receipt.attachmentPaths
+            }?.id
+            for var tool in projection.tools {
+                guard let anchor = tool.afterMessageID,
+                      ids.contains(anchor) || anchor == canonicalUser else { continue }
+                if anchor == canonicalUser {
+                    tool.afterMessageID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+                }
+                if let index = tools.firstIndex(where: { $0.id == tool.id }) {
+                    if !tools[index].done || tool.done { tools[index] = tool }
+                } else { tools.append(tool) }
+            }
+        }
+        let userID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+        let createdAt = receipt.submittedAt ??
+            messages.first(where: { $0.id == userID })?.timestamp ??
+            messages.first?.timestamp ?? Date().timeIntervalSince1970
+        if !messages.contains(where: { $0.id == userID }) {
+            messages.insert(ChatMessage(id: userID, role: "user", content: receipt.text,
+                timestamp: createdAt, attachmentPaths: receipt.attachmentPaths.sorted(),
+                delivery: .accepted), at: 0)
+        }
+        if let index = messages.firstIndex(where: { $0.id == userID }) {
+            messages[index].delivery = .accepted
+        }
+        if let output, !output.isEmpty {
+            if let index = messages.lastIndex(where: { $0.role == "assistant" }),
+               output.hasPrefix(messages[index].content) {
+                messages[index].content = output
+            } else if !messages.contains(where: { $0.role == "assistant" && $0.content == output }) {
+                messages.append(ChatMessage(id: "archived-output:" + receipt.runID,
+                    role: "assistant", content: output, timestamp: createdAt))
+            }
+        }
+        return Self(version: 1, scope: scope, sessionID: sessionID, receipt: receipt,
+            outcome: outcome, userConfirmedEnded: userConfirmedEnded ? true : nil,
+            createdAt: createdAt, messages: messages, tools: tools)
+    }
+
+    /// Associate a canonical turn using its original raw boundary, or a
+    /// unique exact tool-call identity when earlier replies delayed the
+    /// boundary. A text match, a timestamp, or an ordinal alone is not proof.
+    private func canonicalUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool]) -> ChatMessage? {
+        let users = rows.filter {
+            $0.role == "user" && $0.sourceIndex != nil &&
+                $0.displayKind != "internal_notification" &&
+                !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                Set($0.attachmentPaths) == receipt.attachmentPaths
+        }
+        if let boundary = receipt.historyEnd {
+            let matches = users.filter { $0.sourceIndex == boundary }
+            return matches.count == 1 ? matches[0] : nil
+        }
+        // Tool identity is useful only if a genuine completed call uniquely
+        // identifies the same turn. Synthesized positional IDs and ambiguous
+        // tool anchors cannot prove association.
+        let stableTools = tools.filter {
+            $0.done && !$0.id.isEmpty && !$0.id.contains(":message:") &&
+                !$0.id.contains(":call:") && !$0.id.contains(":tool-result")
+        }
+        guard !stableTools.isEmpty else { return nil }
+        let candidates = users.filter { user in
+            guard let index = rows.firstIndex(where: { $0.id == user.id }) else { return false }
+            let turn = [user] + Array(rows.dropFirst(index + 1).prefix { $0.role != "user" })
+            let ids = Set(turn.map(\.id))
+            return stableTools.allSatisfy { saved in
+                let matches = canonicalTools.filter { $0.id == saved.id }
+                guard matches.count == 1, let match = matches.first,
+                      let anchor = match.afterMessageID, ids.contains(anchor) else { return false }
+                return match.done && match.name == saved.name && match.args == saved.args &&
+                    match.result == saved.result && match.isError == saved.isError &&
+                    match.uncachedResultBytes == nil && match.uncachedArgsBytes == nil
+            }
+        }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+
+    private func unambiguousUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool],
+                                 competing: [Self]) -> ChatMessage? {
+        guard let user = canonicalUser(in: rows, tools: canonicalTools) else { return nil }
+        // No two independent archives may claim the same canonical user.
+        // Include even a boundary-only competitor in the ownership check.
+        guard !competing.contains(where: { other in
+            other.receipt.runID != receipt.runID &&
+                other.canonicalUser(in: rows, tools: canonicalTools)?.id == user.id
+        }) else { return nil }
+        return user
+    }
+
+    /// Complete ordered content and stable tool identities within a proven
+    /// turn. A partial tail or another matching user cannot retire an archive.
+    func isRepresented(in snapshot: ChatSnapshot, competing: [Self] = []) -> Bool {
+        guard snapshot.sessionID == sessionID, !snapshot.readOnly,
+              let canonicalUser = unambiguousUser(in: snapshot.messages,
+                  tools: snapshot.tools, competing: competing),
+              let boundary = canonicalUser.sourceIndex,
+              snapshot.olderOffset <= boundary, snapshot.rawMessageEndIndex > boundary,
+              let index = snapshot.messages.firstIndex(where: { $0.id == canonicalUser.id }) else { return false }
+        let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+        // A steer or other additional local user cannot be associated by
+        // matching its text alone. Retain that protected evidence.
+        guard messages.filter({ $0.role == "user" }).allSatisfy({ $0.id == originalID }) else { return false }
+        let replies = snapshot.messages.dropFirst(index + 1).prefix { $0.role != "user" }
+        let assistantRows = messages.filter { $0.role == "assistant" }
+        if assistantRows.isEmpty, outcome == .completed,
+           receipt.terminalAllowsEmptyReply != true, receipt.commandAllowsEmptyReply != true,
+           !replies.contains(where: { $0.role == "assistant" }) { return false }
+        var remaining = replies[...]
+        var aliases = [originalID: canonicalUser.id]
+        for row in assistantRows {
+            guard let match = remaining.firstIndex(where: {
+                $0.role == "assistant" && $0.content == row.content &&
+                    $0.attachmentPaths == row.attachmentPaths
+            }) else { return false }
+            aliases[row.id] = remaining[match].id
+            remaining = remaining.dropFirst(remaining.distance(from: remaining.startIndex, to: match) + 1)
+        }
+        return tools.allSatisfy { saved in
+            snapshot.tools.contains { canonical in
+                canonical.id == saved.id && canonical.name == saved.name &&
+                    canonical.args == saved.args && canonical.result == saved.result &&
+                    canonical.done == saved.done && canonical.isError == saved.isError &&
+                    canonical.afterMessageID == saved.afterMessageID.flatMap { aliases[$0] }
+            }
+        }
+    }
+
+    /// Display overlay only: canonical history and the live accumulator
+    /// remain unchanged. Exact local IDs are preferred. A canonical user
+    /// match requires the pre-POST boundary, text and attachment identity;
+    /// an ambiguous association must keep the protected local copy.
+    static func project(_ source: ChatTranscript, archives: [Self]) -> ChatTranscript {
+        guard !archives.isEmpty else { return source }
+        var rows = source.messages
+        var tools = source.tools
+        let canonical = source.messages
+        for archive in archives {
+            let receipt = archive.receipt
+            let originalID = receipt.pendingSendID ?? "archived-user:" + receipt.runID
+            let user = archive.unambiguousUser(in: canonical, tools: source.tools, competing: archives)
+            // An unproven duplicate is a local copy, not a second confirmed
+            // history turn. Keep it readable and visibly distinguish it.
+            let ambiguous = user == nil && canonical.contains {
+                $0.role == "user" && $0.sourceIndex != nil &&
+                    !receipt.knownIDs.contains($0.id) && $0.content == receipt.text &&
+                    Set($0.attachmentPaths) == receipt.attachmentPaths
+            }
+            var aliases: [String: String] = [:]
+            var insertion = rows.firstIndex { row in
+                if let boundary = receipt.historyEnd, let index = row.sourceIndex { return index >= boundary }
+                if row.sourceIndex == nil, let timestamp = row.timestamp { return timestamp > archive.createdAt }
+                return false
+            } ?? rows.count
+            var replyRows: ArraySlice<ChatMessage> = []
+            if let user, let index = canonical.firstIndex(where: { $0.id == user.id }) {
+                aliases[originalID] = user.id
+                replyRows = canonical.dropFirst(index + 1).prefix { $0.role != "user" }
+                let last = replyRows.last ?? user
+                if let visible = rows.firstIndex(where: { $0.id == last.id }) {
+                    insertion = visible + 1
+                }
+            }
+            // Do not discard any local segment based on similar text alone.
+            // Match an ordered assistant sequence within the exact user turn.
+            let assistants = archive.messages.filter { $0.role == "assistant" }
+            var remaining = replyRows[...]
+            var replyAliases: [String: String] = [:]
+            for assistant in assistants {
+                guard let index = remaining.firstIndex(where: {
+                    $0.role == "assistant" && $0.content == assistant.content &&
+                        $0.attachmentPaths == assistant.attachmentPaths
+                }) else { replyAliases.removeAll(); break }
+                replyAliases[assistant.id] = remaining[index].id
+                remaining = remaining.dropFirst(remaining.distance(from: remaining.startIndex, to: index) + 1)
+            }
+            aliases.merge(replyAliases) { first, _ in first }
+            for var row in archive.messages {
+                if ambiguous && row.displayKind == nil {
+                    row.displayKind = "local_unlinked_archive"
+                }
+                if let index = rows.firstIndex(where: { $0.id == row.id }) {
+                    if row.content.hasPrefix(rows[index].content) { rows[index] = row }
+                    insertion = max(insertion, index + 1)
+                } else if aliases[row.id] == nil {
+                    rows.insert(row, at: min(insertion, rows.count))
+                    insertion += 1
+                }
+            }
+            for var tool in archive.tools where !tools.contains(where: { $0.id == tool.id }) {
+                if let anchor = tool.afterMessageID, let alias = aliases[anchor] {
+                    tool.afterMessageID = alias
+                }
+                tools.append(tool)
+            }
+        }
+        var result = source
+        if rows != source.messages { result.messages = rows }
+        if tools != source.tools { result.tools = tools }
+        return result
+    }
 }

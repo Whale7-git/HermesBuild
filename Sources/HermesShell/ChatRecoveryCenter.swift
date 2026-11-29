@@ -444,6 +444,7 @@ struct ChatRecoveryCenter: View {
         case .historyCache: return "历史缓存异常"
         case .activeRun: return "任务恢复记录异常"
         case .runOutcome: return "任务结果记录异常"
+        case .runArchive: return "本地回复保存异常"
         }
     }
 
