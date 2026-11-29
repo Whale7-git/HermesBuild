@@ -1035,7 +1035,6 @@ extension NativeChatModel {
         _ = commitQueueMutation(next)
     }
 
-    @discardableResult
     /// Re-run the same verified persistence path without changing queue order,
     /// text, attachment references or delivery state.
     @discardableResult
