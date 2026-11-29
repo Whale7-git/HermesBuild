@@ -57,6 +57,33 @@ struct OutboxPendingSend: Codable, Equatable {
     }
 }
 
+extension OutboxPendingSend {
+    /// A queued submission already persisted the exact request and recovery
+    /// boundary. Copy that reservation rather than resampling model state.
+    init?(queuedTurn: ChatQueuedTurn) {
+        guard queuedTurn.isWaiting,
+              queuedTurn.steerRunID == nil,
+              let createdAt = queuedTurn.submittedAt,
+              createdAt.isFinite,
+              createdAt > 0,
+              queuedTurn.knownIDs.count <= ChatQueuedTurn.maximumKnownIDs else {
+            return nil
+        }
+        self.init(
+            id: queuedTurn.localMessageID,
+            text: queuedTurn.text,
+            attachments: queuedTurn.attachments,
+            composerText: queuedTurn.composerText,
+            historyEnd: queuedTurn.historyEnd,
+            knownIDs: queuedTurn.knownIDs,
+            createdAt: createdAt,
+            origin: queuedTurn.origin,
+            queuedTurnID: queuedTurn.id,
+            submissionKey: queuedTurn.submissionKey,
+            reasoningEffort: queuedTurn.admittedReasoningEffort)
+    }
+}
+
 /// Disposition of the exact pending delivery receipt. It does not describe
 /// Gateway execution, history loading or composer admission.
 enum OutboxDeliveryDisposition: Equatable, Sendable {

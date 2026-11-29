@@ -215,8 +215,17 @@ extension ModelTests {
             sessionID: sessionID, fileStore: files)
         let service = DeliveryPolicyService()
         service.carriesIdentity = true
+        service.supportsEffort = true
         let model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
         model.readOnly = true
+        var longHistory = ChatTranscript()
+        longHistory.messages = (0..<300).map {
+            ChatMessage(id: "boundary-history-\($0)", role: "assistant",
+                        content: "Previous history row \($0)")
+        }
+        model.buffer = longHistory
+        model.confirmedHistoryEnd = 900
+        model.chooseReasoningEffort("high")
         var batch = AttachmentBatch(sessionID: sessionID)
         let body = Data("recover the exact attachment and key".utf8)
         _ = try batch.append(name: "boundary.txt", mime: "text/plain", data: body)
@@ -243,6 +252,11 @@ extension ModelTests {
             retainedPending.queuedTurnID == original.id &&
             retainedPending.submissionKey == reserved.submissionKey &&
             retainedPending.createdAt == reserved.submittedAt &&
+            retainedPending.historyEnd == 900 &&
+            retainedPending.knownIDs.count == ChatQueuedTurn.maximumKnownIDs &&
+            retainedPending.knownIDs == reserved.knownIDs &&
+            retainedPending.origin == original.origin &&
+            retainedPending.reasoningEffort == "high" &&
             reserved.submittedAt != nil &&
             reserved.submissionKey != nil &&
             reserved.attachments == [expected] &&
@@ -273,9 +287,16 @@ extension ModelTests {
             "cold recovery preserves the exact history boundary " +
                 "recovered=\(String(describing: recovered.historyEnd)) " +
                 "reserved=\(String(describing: reserved.historyEnd))")
+        precondition(recovered.historyEnd == 900 &&
+            recovered.knownIDs.count == ChatQueuedTurn.maximumKnownIDs,
+            "cold recovery preserves the bounded long-history evidence")
         precondition(recovered.knownIDs == reserved.knownIDs,
             "cold recovery preserves the exact known IDs " +
                 "recovered=\(recovered.knownIDs.sorted()) reserved=\(reserved.knownIDs.sorted())")
+        precondition(recovered.origin == reserved.origin &&
+            recovered.reasoningEffort == "high" &&
+            recovered.queuedTurnID == reserved.id,
+            "cold recovery preserves the request owner and admitted options")
         precondition(reserved.submittedAt.map {
             abs(recovered.createdAt - $0) <= 0.000_001
         } == true,
@@ -288,6 +309,105 @@ extension ModelTests {
             "reconstruction never auto-replays the original POST")
         reopened.disconnect()
         print("OUTBOX_SUBMISSION_BOUNDARY_PASS reservation retains durable bytes and exact key across cold recovery")
+
+        let longSessionID = "long-history-dispatch-boundary"
+        let longRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: longRoot) }
+        let longFiles = LocalDataFileStore(
+            instanceID: "long-history", accountScope: "account",
+            sessionID: longSessionID, rootDirectory: longRoot)
+        let longStore = ChatDraftStore(
+            instanceID: "long-history", accountScope: "account",
+            sessionID: longSessionID, fileStore: longFiles)
+        let longService = DeliveryPolicyService()
+        longService.carriesIdentity = true
+        longService.supportsEffort = true
+        let longModel = NativeChatModel(
+            sessionID: longSessionID, api: longService, draftStore: longStore)
+        longModel.readOnly = true
+        longModel.buffer = longHistory
+        longModel.confirmedHistoryEnd = 777
+        longModel.chooseReasoningEffort("high")
+        let longAttachment = ChatAttachmentPayload(
+            name: "long.txt", path: "/files/long.txt",
+            mime: "text/plain", size: 4, isImage: false)
+        longModel.draft = "long queued request"
+        let admittedLong = await longModel.acceptMessage(attachments: [longAttachment])
+        precondition(admittedLong)
+        guard let admittedLongTurn = longModel.queuedTurns.first else {
+            preconditionFailure("missing long-history queue admission")
+        }
+        let firstKnownIndex = 300 - ChatQueuedTurn.maximumKnownIDs
+        let expectedKnownIDs = Set((firstKnownIndex..<300)
+            .map { "boundary-history-\($0)" })
+        precondition(admittedLongTurn.historyEnd == 777 &&
+            admittedLongTurn.knownIDs == expectedKnownIDs &&
+            admittedLongTurn.stagedAttachments.isEmpty,
+            "local admission immediately owns the bounded pre-POST history evidence")
+        longModel.readOnly = false
+
+        var observedQueue: ChatQueuedTurn?
+        var observedPending: NativeChatModel.PendingSend?
+        var postsBeforeHook = -1
+        longService.beforeStart = {
+            postsBeforeHook = longService.posts.count
+            observedQueue = MessageOutbox.restore(from: longStore).entries?.first
+            observedPending = longStore.loadPending().value.flatMap {
+                try? JSONDecoder().decode(NativeChatModel.PendingSend.self, from: $0)
+            }
+        }
+        let longSent = await longModel.flushQueuedIfNeeded(expectedTurnID: admittedLongTurn.id)
+        guard let reservedLongTurn = observedQueue,
+              let reservedLongPending = observedPending else {
+            preconditionFailure("the POST hook must observe the durable queue and PendingSend")
+        }
+        let expectedLongKey = reservedLongPending.submissionKey
+        precondition(longSent && postsBeforeHook == 0,
+            "the queue reservation and exact PendingSend are durable before the only POST")
+        precondition(reservedLongTurn.id == admittedLongTurn.id &&
+            reservedLongTurn.delivery == .submitting &&
+            reservedLongTurn.historyEnd == 777 &&
+            reservedLongTurn.knownIDs.count == ChatQueuedTurn.maximumKnownIDs &&
+            reservedLongTurn.knownIDs == expectedKnownIDs &&
+            reservedLongTurn.submittedAt == reservedLongPending.createdAt &&
+            reservedLongTurn.submissionKey == expectedLongKey &&
+            reservedLongTurn.text == "long queued request" &&
+            reservedLongTurn.composerText == "long queued request" &&
+            reservedLongTurn.attachments == [longAttachment] &&
+            reservedLongTurn.origin == .userInput &&
+            reservedLongTurn.admittedReasoningEffort == "high",
+            "the durable queue row owns every exact request and recovery field")
+        precondition(reservedLongPending.id == admittedLongTurn.localMessageID &&
+            reservedLongPending.queuedTurnID == admittedLongTurn.id &&
+            reservedLongPending.historyEnd == reservedLongTurn.historyEnd &&
+            reservedLongPending.knownIDs == reservedLongTurn.knownIDs &&
+            reservedLongPending.createdAt == reservedLongTurn.submittedAt &&
+            reservedLongPending.submissionKey == expectedLongKey &&
+            reservedLongPending.text == reservedLongTurn.text &&
+            reservedLongPending.attachments == reservedLongTurn.attachments &&
+            reservedLongPending.composerText == reservedLongTurn.composerText &&
+            reservedLongPending.origin == reservedLongTurn.origin &&
+            reservedLongPending.reasoningEffort == "high",
+            "PendingSend copies the reservation instead of resampling mutable history")
+        precondition(longService.startRequests.count == 1 &&
+            longService.startRequests[0].text == reservedLongPending.text &&
+            longService.startRequests[0].attachments == reservedLongPending.attachments &&
+            longService.startRequests[0].reasoningEffort == reservedLongPending.reasoningEffort &&
+            longService.startRequests[0].submissionKey == expectedLongKey,
+            "the network request is built from the exact PendingSend")
+        guard let acceptedLongReceipt = longStore.loadActiveRun().value.flatMap({
+            try? JSONDecoder().decode(ActiveTurnRecovery.self, from: $0)
+        }) else { preconditionFailure("missing accepted receipt after the POST") }
+        precondition(longModel.queuedTurns.isEmpty && longModel.pendingSend == nil &&
+            acceptedLongReceipt.queuedTurnID == admittedLongTurn.id &&
+            acceptedLongReceipt.historyEnd == 777 &&
+            acceptedLongReceipt.knownIDs == expectedKnownIDs &&
+            acceptedLongReceipt.submissionKey == expectedLongKey &&
+            acceptedLongReceipt.text == reservedLongPending.text &&
+            acceptedLongReceipt.attachmentPaths == Set([longAttachment.path]),
+            "accepted receipt preserves the same bounded boundary, key and request")
+        longModel.disconnect()
+        print("OUTBOX_LONG_HISTORY_RESERVATION_PASS queue, PendingSend, POST and accepted receipt share one bounded boundary")
 
         let keyOnlySessionID = "key-only-recovery"
         let keyOnlyRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -651,13 +771,24 @@ private struct OutboxAttachmentFixture {
 }
 
 @MainActor final class DeliveryPolicyService: NativeChatService {
+    struct StartRequest {
+        let text: String
+        let attachments: [ChatAttachmentPayload]
+        let reasoningEffort: String?
+        let submissionKey: String?
+    }
+
     var uploaded: [Data] = []
     var posts: [[ChatAttachmentPayload]] = []
+    var startRequests: [StartRequest] = []
+    var beforeStart: (() -> Void)?
     var holdUpload = false
     var uploadStarted: CheckedContinuation<Void, Never>?
     var heldUpload: CheckedContinuation<Void, Never>?
     var carriesIdentity = false
+    var supportsEffort = false
     var carriesRunSubmissionIdentity: Bool { carriesIdentity }
+    var supportsReasoningEffort: Bool { supportsEffort }
 
     func uploadOutboxAttachment(sessionID: String, name: String, mime: String,
                                 bytes: Data) async throws -> ChatAttachmentPayload {
@@ -675,6 +806,19 @@ private struct OutboxAttachmentFixture {
 
     func startNativeTurn(sessionID: String, text: String,
                          attachments: [ChatAttachmentPayload]) async throws -> String {
+        try await startNativeTurn(
+            sessionID: sessionID, text: text, attachments: attachments,
+            reasoningEffort: nil, submissionKey: nil)
+    }
+
+    func startNativeTurn(sessionID: String, text: String,
+                         attachments: [ChatAttachmentPayload],
+                         reasoningEffort: String?,
+                         submissionKey: String?) async throws -> String {
+        beforeStart?()
+        startRequests.append(StartRequest(
+            text: text, attachments: attachments,
+            reasoningEffort: reasoningEffort, submissionKey: submissionKey))
         posts.append(attachments)
         return "outbox-receipt-run"
     }

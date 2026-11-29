@@ -1226,14 +1226,28 @@ extension NativeChatModel {
             : nil
         // 记下这次 POST 的完整快照：失败后视图才有东西可核对、可重发、可放弃。
         settledAttachmentPaths = []
-        let knownIDs = Set(buffer.messages.map(\.id))
-        // A disconnected stream may be declared finished only if a new user
-        // row AND an assistant answer appear after this immutable boundary.
-        let pending = PendingSend(id:pendingID, text:text, attachments:attachments,
-                                  composerText:composerText, historyEnd:confirmedHistoryEnd,
-                                  knownIDs:knownIDs, createdAt:startedAt, origin:origin,
-                                  queuedTurnID: queuedTurnID, submissionKey: submissionKey,
-                                  reasoningEffort: effort)
+        let pending: PendingSend
+        if let queuedRequest {
+            // The durable queue reservation is the one authoritative request
+            // boundary. Copy it exactly instead of resampling mutable history.
+            guard let reserved = PendingSend(queuedTurn: queuedRequest) else {
+                submitting = false
+                outboxStorageHealth = .degraded(reason: "queue-record-incomplete")
+                pauseQueueForRecovery()
+                error = "发送记录不完整，本次未发送。"
+                return SubmitResult(accepted: false, completed: false)
+            }
+            pending = reserved
+        } else {
+            // A disconnected stream may be declared finished only if a new
+            // user row AND an assistant answer appear after this boundary.
+            pending = PendingSend(
+                id: pendingID, text: text, attachments: attachments,
+                composerText: composerText, historyEnd: confirmedHistoryEnd,
+                knownIDs: Set(buffer.messages.map(\.id)), createdAt: startedAt,
+                origin: origin, submissionKey: submissionKey,
+                reasoningEffort: effort)
+        }
         guard preparePendingSubmission(pending).succeeded else {
             submitting = false
             // 同样没发出：PendingSend 已经在内存里（hasPendingSend 自会挡发送），
@@ -1262,47 +1276,56 @@ extension NativeChatModel {
             }
         }
         // 只有系统补的占位才标记：用户手打同样文字时 origin 是 .userInput，不产生记录。
-        if origin == .systemPlaceholder {
+        if pending.origin == .systemPlaceholder {
             ChatAttachmentPlaceholderStore.shared.rememberLocal(
                 scope: displayScope, sessionID: sessionID, id: pendingID)
             placeholderCandidates.append(PlaceholderCandidate(
-                localID: pendingID, historyEnd: confirmedHistoryEnd, knownIDs: knownIDs,
-                text: text, attachmentPaths: Set(attachments.map(\.path))))
+                localID: pending.id, historyEnd: pending.historyEnd,
+                knownIDs: pending.knownIDs, text: pending.text,
+                attachmentPaths: Set(pending.attachments.map(\.path))))
             if placeholderCandidates.count > 8 {
                 placeholderCandidates.removeFirst(placeholderCandidates.count - 8)
             }
         }
         pendingAbsent = false
         var turn = ChatTranscript()
-        turn.messages = buffer.messages + [ChatMessage(id:pendingID,role:"user",content:text,
-                                                       timestamp:startedAt,sourceIndex:nil,
-                                                       attachmentPaths:attachments.map(\.path),
+        turn.messages = buffer.messages + [ChatMessage(id:pending.id,role:"user",content:pending.text,
+                                                       timestamp:pending.createdAt,sourceIndex:nil,
+                                                       attachmentPaths:pending.attachments.map(\.path),
                                                        delivery:.submitting)]
         turn.tools = buffer.tools
-        latestSubmissionFocus = ChatTurnFocusProof(localID: pendingID, historyEnd: confirmedHistoryEnd,
-            knownIDs: knownIDs, text: text, attachmentPaths: Set(attachments.map(\.path)))
+        latestSubmissionFocus = ChatTurnFocusProof(
+            localID: pending.id, historyEnd: pending.historyEnd,
+            knownIDs: pending.knownIDs, text: pending.text,
+            attachmentPaths: Set(pending.attachments.map(\.path)))
         buffer = turn
         flush()
         // 关键：**不在 POST 前清 draft**。draft 的 didSet 会落盘到 draftStore，
         // 进程若在发送中被杀，重启后仍能从 draftStore 恢复正文；只有 POST
         // 成功受理后才清（见下方两处 originalDraft 分支）。
         recordRuntimeLog(.info, "send",
-            "post start chars=\(text.count) attachments=\(attachments.count) origin=\(origin == .systemPlaceholder ? "placeholder" : "input")")
+            "post start chars=\(pending.text.count) attachments=\(pending.attachments.count) origin=\(pending.origin == .systemPlaceholder ? "placeholder" : "input")")
         do {
             // 事实：POST 即将离开设备。key 为空表示这个后端不携带幂等身份
             // （`submissionKey` 为 nil），此类发送本来就没有可重放的身份。
             let active: String
             if queuedTurnID != nil {
-                active = try await api.startAdmittedNativeTurn(sessionID: sessionID, text: text,
-                    attachments: attachments, reasoningEffort: effort, submissionKey: submissionKey,
+                active = try await api.startAdmittedNativeTurn(
+                    sessionID: sessionID, text: pending.text,
+                    attachments: pending.attachments,
+                    reasoningEffort: pending.reasoningEffort,
+                    submissionKey: pending.submissionKey,
                     isCurrent: { [weak self] in
                         guard let self else { return false }
                         return !self.runtimeRetired && !self.suspended && self.revision == generation
                             && self.pendingSend?.id == pendingID
                     })
             } else {
-                active = try await api.startNativeTurn(sessionID: sessionID, text: text,
-                    attachments: attachments, reasoningEffort: effort, submissionKey: submissionKey)
+                active = try await api.startNativeTurn(
+                    sessionID: sessionID, text: pending.text,
+                    attachments: pending.attachments,
+                    reasoningEffort: pending.reasoningEffort,
+                    submissionKey: pending.submissionKey)
             }
             // 事实：服务端已受理并给出权威 run id。200 与 202 replay 在这里
             // 汇合，`Idempotency-Replayed` 不改变「已受理」这个事实。
@@ -1324,10 +1347,10 @@ extension NativeChatModel {
             // original PendingSend. A crash between these writes is safe:
             // at least one durable record still requires GET reconciliation.
             let acceptedRecoverySaved = rememberAcceptedTurn(
-                runID: active, text: text, attachments: attachments,
-                knownIDs: knownIDs)
+                runID: active, text: pending.text,
+                attachments: pending.attachments, knownIDs: pending.knownIDs)
             if let originalDraft { clearOriginalDraft(originalDraft) }
-            setDelivery(.accepted, for: pendingID)
+            setDelivery(.accepted, for: pending.id)
             // Keep the original PendingSend when persisting its replacement
             // failed: this POST was accepted, so an automatic retry is unsafe.
             if acceptedRecoverySaved, let receipt = activeTurnRecovery,
@@ -1340,7 +1363,7 @@ extension NativeChatModel {
                 pauseQueueForRecovery()
                 notice = "服务端已接收消息，但本地记录未能保存。请勿重发，稍后同步。"
             }
-            settleAcceptedAttachments(attachments.map(\.path))
+            settleAcceptedAttachments(pending.attachments.map(\.path))
             pendingAbsent = false
             flush()
             streamID = active
@@ -1394,7 +1417,7 @@ extension NativeChatModel {
             // 也不在这里引入任何可重发路径。
             submitting = false
             submissionDisposition = .awaitingDecision
-            setDelivery(.unconfirmed, for:pendingID)
+            setDelivery(.unconfirmed, for:pending.id)
             flush()
             // 供用户直接重发：不覆盖等待期间新输入的内容。
             if draft.isEmpty, let originalDraft {
