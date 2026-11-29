@@ -74,7 +74,7 @@ struct MessageOutbox: Equatable {
             case .accepted: delivery = .accepted
             }
             return ChatMessage(id: entry.localMessageID, role: "user",
-                content: entry.text, timestamp: entry.admittedAt,
+                content: entry.stagedAttachments.isEmpty ? entry.text : entry.summary, timestamp: entry.admittedAt,
                 attachmentPaths: entry.attachments.map(\.path),
                 displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
                 delivery: delivery)

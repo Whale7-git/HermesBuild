@@ -363,6 +363,28 @@ struct LocalDataFileStore: Sendable {
         remove(gatewayOutputURL(runID: runID))
     }
 
+    private var outboxAttachmentPrefix: String { "outbox-attachment-\(namespaceHash)-" }
+
+    func outboxAttachmentURL(turnID: String) -> URL {
+        root.appendingPathComponent(outboxAttachmentPrefix + Self.digest([turnID]) + "-" + scopeHash + ".json")
+    }
+
+    func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
+        guard !turnID.isEmpty else { return (nil, .failed(.encoding)) }
+        switch loadData(outboxAttachmentURL(turnID: turnID), maxBytes: Self.maxAttachmentDraftBytes) {
+        case .missing: return (nil, .ok)
+        case .value(let value): return (value, .ok)
+        case .invalid: return (nil, .failed(.corruptFile))
+        }
+    }
+
+    func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
+        guard !turnID.isEmpty else { return .failed(.encoding) }
+        let url = outboxAttachmentURL(turnID: turnID)
+        guard let value else { return remove(url) }
+        return save(value, to: url, maxBytes: Self.maxAttachmentDraftBytes)
+    }
+
     var attachmentDraftURL: URL {
         root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
     }
@@ -494,7 +516,7 @@ struct LocalDataFileStore: Sendable {
         catch {
             return Self.isMissingFile(error) ? .ok : .failed(.diskWrite)
         }
-        for name in names where name.hasPrefix(gatewayOutputPrefix) &&
+        for name in names where (name.hasPrefix(gatewayOutputPrefix) || name.hasPrefix(outboxAttachmentPrefix)) &&
             name.hasSuffix("-" + scopeHash + ".json") {
             let result = remove(root.appendingPathComponent(name))
             if !result.succeeded { return result }
@@ -567,7 +589,7 @@ struct LocalDataFileStore: Sendable {
             ("active-run", maxActiveRunBytes), ("attachments", maxAttachmentDraftBytes),
             ("checkpoint", maxCheckpointBytes), ("recovery-index", 16 * 1024),
             ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes),
-            ("gateway-output", maxRunArchiveBytes)
+            ("gateway-output", maxRunArchiveBytes), ("outbox-attachment", maxAttachmentDraftBytes)
         ]
         return types.first { name.hasPrefix($0.0 + "-" + namespace + "-") }?.1
     }
@@ -828,6 +850,7 @@ struct LocalDataFileStore: Sendable {
             || name.hasPrefix("run-outcome-\(namespaceHash)-")
             || name.hasPrefix("run-archive-\(namespaceHash)-")
             || name.hasPrefix("gateway-output-\(namespaceHash)-")
+            || name.hasPrefix("outbox-attachment-\(namespaceHash)-")
     }
 
     private static func digest(_ components: [String]) -> String {

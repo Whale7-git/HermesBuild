@@ -154,6 +154,17 @@ struct ChatDraftStore {
         return defaults.data(forKey: key + ".runArchives") == bytes ? .ok : .failed(.diskWrite)
     }
 
+    func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
+        guard let fileStore else { return (nil, .failed(.diskWrite)) }
+        return fileStore.loadOutboxAttachment(turnID: turnID)
+    }
+
+    @discardableResult
+    func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
+        guard let fileStore else { return .failed(.diskWrite) }
+        return fileStore.saveOutboxAttachment(turnID: turnID, value: value)
+    }
+
     func loadAttachmentDraft() -> (value: Data?, result: LocalStoreWriteResult) {
         if let fileStore { return fileStore.loadAttachmentDraft() }
         return (defaults.data(forKey: key + ".attachments"), .ok)

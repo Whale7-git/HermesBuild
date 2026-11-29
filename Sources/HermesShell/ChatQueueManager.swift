@@ -183,8 +183,8 @@ struct ChatQueueManager: View {
                     .lineLimit(4)
                 Spacer(minLength: 0)
             }
-            if !turn.attachments.isEmpty {
-                Label("\(turn.attachments.count) 个附件", systemImage: "paperclip")
+            if !turn.attachmentNames.isEmpty {
+                Label("\(turn.attachmentNames.count) 个附件", systemImage: "paperclip")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 42)
@@ -250,8 +250,8 @@ struct ChatQueueManager: View {
                 .font(.body)
                 .frame(minHeight: 100, maxHeight: 220)
                 .accessibilityLabel("排队消息正文")
-            ForEach(Array(turn.attachments.enumerated()), id: \.offset) { _, attachment in
-                Label(attachment.name, systemImage: "paperclip")
+            ForEach(Array(turn.attachmentNames.enumerated()), id: \.offset) { _, name in
+                Label(name, systemImage: "paperclip")
                     .font(.caption)
             }
             Text("保留原附件和队列位置。编辑期间暂停派发；若回复已结束，可在保存后手动发送。")
@@ -278,7 +278,7 @@ struct ChatQueueManager: View {
                 }
                 .fontWeight(.semibold)
                 .disabled(editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          && turn.attachments.isEmpty)
+                          && turn.attachmentNames.isEmpty)
             }
             .buttonStyle(.borderless)
             .frame(minHeight: 44)
