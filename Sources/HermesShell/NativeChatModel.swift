@@ -733,10 +733,6 @@ final class NativeChatModel: ObservableObject {
         return result
     }
 
-    func failClosedOutboxAfterPersistenceFailure() {
-        messageOutbox.failClosedAfterPersistenceFailure()
-    }
-
     func failClosedOutboxEntryAfterPersistenceFailure(id: String) {
         messageOutbox.failClosedAfterPersistenceFailure(id: id)
     }

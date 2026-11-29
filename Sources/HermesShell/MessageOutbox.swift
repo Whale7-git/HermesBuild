@@ -212,11 +212,10 @@ struct MessageOutbox: Equatable {
 
     /// A failed write may leave the possible network mutation only in memory.
     /// Publish it as uncertain without pretending the durable snapshot changed.
-    mutating func failClosedAfterPersistenceFailure() {
-        for index in entries.indices where entries[index].delivery == .submitting {
-            entries[index].delivery = .uncertain
-            entries[index].automaticAfterStreamID = nil
-        }
+    mutating func failClosedAfterPersistenceFailure(id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[index].delivery = .uncertain
+        entries[index].automaticAfterStreamID = nil
     }
 
     func indexOfSteerableTurn(_ id: String) -> Int? {
