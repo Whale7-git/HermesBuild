@@ -158,7 +158,8 @@ extension ModelTests {
         service.holdHistory = false
         service.failHistory = true
         await model.resumeForeground()
-        expect(model.activity == .needsVerification && !model.canSend, "failed resume shows unknown state and locks send")
+        expect(!model.historyFresh && model.canSend && model.canAcceptMessage,
+               "failed content refresh without an unresolved Run cannot lock send")
         expect(model.draft == "keep my next draft" && service.postCalls == 0, "failed resume retains draft and never POSTs")
         service.failHistory = false
         service.rows = [["id": "changed", "role": "assistant", "content": "different history"]]
