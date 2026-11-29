@@ -5,10 +5,17 @@ import subprocess
 import threading
 import time
 import tempfile
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-# 客户端允许的两条同源路由：file/raw（workspace/会话附件）与 media（agent 产物）。
-ALLOWED_PATHS = ("/p/default/v1/files/by-path",)
+# The maintenance harness runs against both the released client and the V9 client.
+# Select the contract before listening so a wrong client route cannot select its own fixture.
+GATEWAY_ONLY = (Path(__file__).resolve().parents[2] /
+                "Sources/HermesShell/MessageOutbox.swift").is_file()
+GATEWAY_FILE = "/p/default/v1/files/by-path"
+LEGACY_MEDIA = "/p/default/api/media"
+LEGACY_RAW = "/p/default/api/file/raw"
+ALLOWED_PATHS = (GATEWAY_FILE,) if GATEWAY_ONLY else (LEGACY_RAW, LEGACY_MEDIA)
 
 class Handler(http.server.BaseHTTPRequestHandler):
     outside_requests = 0
@@ -23,15 +30,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         external = parsed.path.startswith("/p/default/external-")
         if parsed.path not in ALLOWED_PATHS and not external:
             Handler.outside_requests += 1
-        if not external and self.headers.get("Cookie"):
+        if GATEWAY_ONLY and not external and self.headers.get("Cookie"):
             Handler.credential_leaks += 1
         path = parse_qs(parsed.query).get("path", [""])[0]
         if external:
             path = "/" + parsed.path.rsplit("/", 1)[-1]
             if self.headers.get("Cookie") or self.headers.get("Authorization"):
                 Handler.credential_leaks += 1
-        media = parsed.path.endswith("/v1/files/by-path")
-        if parsed.path.endswith("/api/file/raw") and path in ("/media-denied", "/media-unauth", "/media-error", "/media-big", "/media-network"):
+        media = parsed.path == (GATEWAY_FILE if GATEWAY_ONLY else LEGACY_MEDIA)
+        if parsed.path == LEGACY_RAW and path in ("/media-denied", "/media-unauth", "/media-error", "/media-big", "/media-network"):
             Handler.raw_forbidden += 1
         if path == "/media-network":
             self.close_connection = True
@@ -46,7 +53,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/media-error":
             status = 500 if media else 200
         if path == "/normalized-scope":
-            status = 200 if "session_id" not in parse_qs(parsed.query) and media else 409
+            session_fields = parse_qs(parsed.query, keep_blank_values=True)
+            expected_scope = ("session_id" not in session_fields and media if GATEWAY_ONLY
+                              else session_fields.get("session_id") == ["scope-current"])
+            status = 200 if expected_scope else 409
         if path.startswith("/fallback-"):
             status = int(path.rsplit("-", 1)[-1]) if media else 200
         if path == "/external-redirect":
