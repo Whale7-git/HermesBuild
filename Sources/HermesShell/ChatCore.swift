@@ -377,7 +377,7 @@ enum HermesErrorPresentation {
     private static let serverSecretPatterns: [(String, String)] = [
         (#"(?i)\b(authorization)\b\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"#,
          "$1: [已隐藏]"),
-        (#"(?i)\b(cookie|set-cookie)\b\s*[:=]\s*[^\s]+(?:\s*;\s*[^\s]+)*"#,
+        (#"(?i)\b(cookie|set-cookie)\b\s*[:=]\s*[^\s;]+(?:\s*;\s*[^\s]+)*"#,
          "$1: [已隐藏]"),
         (#"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer [已隐藏]"),
         (#"(?i)([?&](?:token|api[_-]?key|key|secret|password|passwd|access[_-]?token|refresh[_-]?token|sig|signature)=)[^&#\s]+"#,

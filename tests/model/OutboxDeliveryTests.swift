@@ -761,7 +761,8 @@ extension ModelTests {
             composerText: turn.composerText, historyEnd: 0, knownIDs: [],
             createdAt: 1, origin: .userInput, queuedTurnID: turn.id,
             submissionKey: key)
-        precondition(store.savePending(try JSONEncoder().encode(pending)).succeeded)
+        let pendingData = try JSONEncoder().encode(pending)
+        precondition(store.savePending(pendingData).succeeded)
 
         let originalService = DeliveryPolicyService()
         let model = NativeChatModel(
@@ -798,7 +799,7 @@ extension ModelTests {
             model.queueClearRefusal == nil &&
             !model.buffer.messages.contains(where: { $0.id == pending.id }) &&
             store.loadPending().value == nil &&
-            store.loadQueued().value == nil,
+            store.loadQueued() == nil,
             "explicit removal must retire the matching local PendingSend and placeholder atomically")
         precondition(originalService.startRequests.isEmpty,
                      "deleting the uncertain local evidence must not send the old POST")
@@ -858,7 +859,8 @@ extension ModelTests {
             composerText: turn.composerText, historyEnd: 0, knownIDs: [],
             createdAt: 1, origin: .userInput, queuedTurnID: turn.id,
             submissionKey: key)
-        precondition(store.savePending(try JSONEncoder().encode(pending)).succeeded)
+        let pendingData = try JSONEncoder().encode(pending)
+        precondition(store.savePending(pendingData).succeeded)
 
         let originalService = DeliveryPolicyService()
         let model = NativeChatModel(
@@ -877,7 +879,7 @@ extension ModelTests {
             model.pendingSend == pending &&
             !model.canSend &&
             model.outboxStorageHealth != .ok &&
-            store.loadQueued().value == nil &&
+            store.loadQueued() == nil &&
             store.loadPending().value.flatMap {
                 try? JSONDecoder().decode(NativeChatModel.PendingSend.self, from: $0)
             } == pending,
