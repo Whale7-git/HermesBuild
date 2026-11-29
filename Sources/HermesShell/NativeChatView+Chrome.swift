@@ -136,7 +136,7 @@ extension NativeChatView {
                               systemImage: isPinned ? "pin.slash" : "pin")
                     }
                     .disabled(app.sessionActionBusy)
-                    if app.api.capabilities.canArchive {
+                    if objects.gateway.capabilities.canArchive {
                         Button {
                             Task {
                                 await app.archive(sessionID: sessionID)
