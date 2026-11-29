@@ -367,7 +367,15 @@ extension ModelTests {
             let queueFiles = LocalDataFileStore(instanceID: "queue-fault", accountScope: "account",
                 sessionID: "test", rootDirectory: queueRoot,
                 destinationReadBackVerifier: { url, data in
-                    if url.lastPathComponent.hasPrefix("queue-"), writes.next() >= 3 { return false }
+                    // The queue writes are: seed two waiting rows, reserve
+                    // the first, publish `.submitting`, then retire it after
+                    // the accepted receipt is durable. Only that fourth write
+                    // fails. Do not reject `.submitting`: its recovery retry
+                    // must still be able to commit the same durable boundary.
+                    if url.lastPathComponent.hasPrefix("queue-"),
+                       ChatSendQueueCodec.decode(data) != nil, writes.next() >= 4 {
+                        return false
+                    }
                     return (try? Data(contentsOf: url)) == data
                 })
             let queueStore = ChatDraftStore(instanceID: "queue-fault", accountScope: "account",
@@ -445,7 +453,7 @@ extension ModelTests {
             let queued = MessageOutbox.restore(from: retryStore).entries!.first!
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
                 from: retryStore.loadPending().value!)
-            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .submitting &&
+            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .waiting &&
                          pending.queuedTurnID == queued.id && pending.id == queued.localMessageID &&
                          queued.attachments == [attachment], "legacy retry uses durable Outbox before network mutation")
         }
@@ -964,7 +972,7 @@ extension ModelTests {
                 knownIDs: ["old"], text: "earlier", attachmentPaths: [], terminalStatus: .completed)
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
-            model.activeTurnRecovery = receipt
+            model.restoreAcceptedReceiptForTesting(receipt)
             model.observedRun.observe(.settled(runID: "previous", outcome: .completed))
             model.pauseQueueForRecovery()
             model.draft = "queued while resolving"
@@ -999,7 +1007,7 @@ extension ModelTests {
                 knownIDs: ["old"], text: "first", attachmentPaths: [], terminalStatus: .completed)
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
-            model.activeTurnRecovery = receipt
+            model.restoreAcceptedReceiptForTesting(receipt)
             model.observedRun.observe(.settled(runID: "verified", outcome: .completed))
             service.terminalReplyOutput = "final without history"
             service.failHistory = true
@@ -1031,7 +1039,7 @@ extension ModelTests {
                 knownIDs: ["old"], text: "original", attachmentPaths: [])
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
-            model.activeTurnRecovery = receipt
+            model.restoreAcceptedReceiptForTesting(receipt)
             model.streamID = receipt.runID
             model.streamActivity = .stopping
             model.stopAcknowledged = true
@@ -1086,7 +1094,7 @@ extension ModelTests {
                 knownIDs: ["old"], text: "original", attachmentPaths: [])
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
-            model.activeTurnRecovery = receipt
+            model.restoreAcceptedReceiptForTesting(receipt)
             model.unavailableRunStatusID = receipt.runID
             model.observedRun.observe(.unknown(runID: receipt.runID))
             model.buffer.messages.append(ChatMessage(id: "streaming:missing", role: "assistant",
@@ -1499,7 +1507,7 @@ extension ModelTests {
             service.rows.append(["id": "answer", "role": "assistant", "content": "complete streamed answer"])
             service.failOlderPageOnce = true
             let model = NativeChatModel(sessionID: "test", api: service)
-            model.activeTurnRecovery = ActiveTurnRecovery(runID: "long-terminal", historyEnd: 0,
+            model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "long-terminal", historyEnd: 0,
                 knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed)
             model.streamID = "long-terminal"
             model.buffer.messages = [ChatMessage(id: "streaming:long-terminal", role: "assistant",
@@ -1537,7 +1545,7 @@ extension ModelTests {
             service.rows += [["id": "other-user", "role": "user", "content": "other"],
                              ["id": "other-reply", "role": "assistant", "content": "other answer"]]
             let model = NativeChatModel(sessionID: "test", api: service)
-            model.activeTurnRecovery = ActiveTurnRecovery(runID: "multi-page", historyEnd: 0,
+            model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "multi-page", historyEnd: 0,
                 knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed)
             model.recoveryPagesPerPass = 1
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
@@ -1561,7 +1569,7 @@ extension ModelTests {
             service.rows = [["id": "sent", "role": "user", "content": "original"],
                             ["id": "reply", "role": "assistant", "content": "answer"]]
             let model = NativeChatModel(sessionID: "test", api: service)
-            model.activeTurnRecovery = ActiveTurnRecovery(runID: "gateway-exact", historyEnd: 0,
+            model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "gateway-exact", historyEnd: 0,
                 knownIDs: [], text: "original", attachmentPaths: [])
             await model.load()
             if let probe = model.activeRunProbeTask { await probe.value }

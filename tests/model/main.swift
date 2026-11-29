@@ -144,7 +144,7 @@ var transcriptPublications = 0
             "matching Run and receipt can finalize the streamed reply")
         let model = NativeChatModel(sessionID: "test", api: FakeChatService())
         model.streamID = "run-1"
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         model.buffer.messages = [ChatMessage(id: "streaming:run-1", role: "assistant",
                                             content: "visible streamed reply")]
         model.buffer.terminal = true
@@ -174,7 +174,7 @@ var transcriptPublications = 0
             runID: "test-stream", historyEnd: 1,
             knownIDs: ["retained-user"], text: "accepted POST",
             attachmentPaths: [])
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         model.streamID = receipt.runID
         model.lastEventID = "sse-event-12"
         model.streamActivity = .reconnecting
@@ -229,6 +229,7 @@ var transcriptPublications = 0
         runQueuePresentationTests()
         await runSendModeTests()
         try await runSendSafetyTests()
+        try await testCanonicalFIFOInterruptedAdmission()
         try await testRetiredPostCompletions()
         try await phaseTransitionTests()
         let foregroundService = FakeChatService()

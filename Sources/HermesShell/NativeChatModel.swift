@@ -575,8 +575,11 @@ final class NativeChatModel: ObservableObject {
     }
     /// Boundary captured BEFORE the latest POST. Build166 restores it from
     /// ActiveTurnRecovery on relaunch; missing evidence remains inconclusive.
-    var activeTurnHistoryBoundary: Int?
-    var activeTurnRecovery: ActiveTurnRecovery?
+    var activeTurnHistoryBoundary: Int? { activeTurnRecovery?.historyEnd }
+    private(set) var activeTurnRecovery: ActiveTurnRecovery? {
+        get { outboxDeliveryLedger.acceptedReceipt }
+        set { outboxDeliveryLedger.restoreAccepted(newValue) }
+    }
     /// Completed Run content is display-only and never a source of admission.
     /// Each record has its own protected storage lifetime.
     var archivedRunReplies: [RunReplyArchive] { conversationStore.archives }
@@ -696,6 +699,7 @@ final class NativeChatModel: ObservableObject {
     /// Complete turns waiting behind the active response. A bounded list keeps
     /// follow-up work visible without allowing unbounded local memory growth.
     @Published private(set) var messageOutbox = MessageOutbox()
+    var outboxDeliveryLedger = MessageOutbox.DeliveryLedger()
     @Published private(set) var latestAdmittedMessageID: String?
     func noteAdmittedMessage(_ turn: ChatQueuedTurn) {
         latestSubmissionFocus = ChatTurnFocusProof(localID: turn.localMessageID,
@@ -846,8 +850,6 @@ final class NativeChatModel: ObservableObject {
     }
     @Published var pendingRecoveryUnreadable = false
     @Published private(set) var queueRecoveryUnreadable = false
-    private var restoringRecoveryRecords = false
-
     var recoveryRecordsUnreadable: Bool {
         pendingRecoveryUnreadable || activeRecoveryUnreadable || queueRecoveryUnreadable
     }
@@ -859,15 +861,13 @@ final class NativeChatModel: ObservableObject {
         guard recoveryRecordsUnreadable else { return true }
         guard !runtimeRetired, !submitting, !loading, !syncing, !running,
               !reconciling, let store = draftStore else { return false }
-        restoringRecoveryRecords = true
-        defer { restoringRecoveryRecords = false }
         if pendingRecoveryUnreadable, pendingSend == nil {
             let result = store.loadPending()
             if result.result.succeeded {
                 if let data = result.value {
                     if let record = try? JSONDecoder().decode(PendingSend.self, from: data) {
                         pendingRecoveryUnreadable = false
-                        pendingSend = record
+                        outboxDeliveryLedger.restorePending(record)
                     }
                 } else { pendingRecoveryUnreadable = false }
             }
@@ -879,7 +879,6 @@ final class NativeChatModel: ObservableObject {
                     if let record = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
                         activeRecoveryUnreadable = false
                         activeTurnRecovery = record
-                        activeTurnHistoryBoundary = record.historyEnd
                     }
                 } else { activeRecoveryUnreadable = false }
             }
@@ -953,29 +952,43 @@ final class NativeChatModel: ObservableObject {
         let result = draftStore?.savePending(nil) ?? .ok
         guard result.succeeded else { recordLocalWrite(result, record: .pendingSend); return }
         pendingRecoveryUnreadable = false
-        recordSuccessfulLocalWrite(record: .pendingSend)
+        if pendingSend == nil { recordSuccessfulLocalWrite(record: .pendingSend) }
         // 本地证据已被销毁，但 POST 可能已经到达服务端：仍按「结果未知」处理。
         submissionDisposition = .awaitingDecision
         notice = "已放弃损坏的本地记录，请同步消息后再发送。"
     }
 
     var pendingSend: PendingSend? {
-        didSet {
-            // Persist before POST and clear only when resolved or explicitly abandoned.
-            if !restoringRecoveryRecords {
-                _ = persistPendingSend()
-            }
-        }
+        outboxDeliveryLedger.pendingSend
     }
+
+    #if !canImport(SwiftUI)
+    func restoreAcceptedReceiptForTesting(_ receipt: ActiveTurnRecovery) {
+        outboxDeliveryLedger.restoreAccepted(receipt)
+    }
+
+    func restorePendingSendForTesting(_ pending: PendingSend) {
+        outboxDeliveryLedger.restorePending(pending)
+    }
+    #endif
 
     /// Submission has a single verified commit boundary, rather than a
     /// property observer write followed by a second identical disk write.
     @discardableResult
     func preparePendingSubmission(_ pending: PendingSend) -> LocalStoreWriteResult {
-        restoringRecoveryRecords = true
-        pendingSend = pending
-        restoringRecoveryRecords = false
-        return persistPendingSend()
+        guard !runtimeRetired, !pendingRecoveryUnreadable else {
+            return .failed(pendingRecoveryUnreadable ? .corruptFile : .diskWrite)
+        }
+        let result = outboxDeliveryLedger.commitPending(pending, in: draftStore)
+        recordPendingWrite(result)
+        return result
+    }
+
+    func replaceAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> LocalStoreWriteResult {
+        let result = outboxDeliveryLedger.replaceAccepted(receipt, in: draftStore)
+        if result.succeeded { recordSuccessfulLocalWrite(record: .activeRun) }
+        else { recordLocalWrite(result, record: .activeRun) }
+        return result
     }
 
     @discardableResult
@@ -983,15 +996,14 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired else { return .failed(.diskWrite) }
         guard !pendingRecoveryUnreadable else { return .failed(.corruptFile) }
         guard let draftStore else { return .ok }
-        let result: LocalStoreWriteResult
-        if let pendingSend {
-            if let data = try? JSONEncoder().encode(pendingSend) {
-                result = draftStore.savePending(data)
-            } else { result = .failed(.encoding) }
-        } else { result = draftStore.savePending(nil) }
+        let result = outboxDeliveryLedger.persistPending(in: draftStore)
+        recordPendingWrite(result)
+        return result
+    }
+
+    private func recordPendingWrite(_ result: LocalStoreWriteResult) {
         if result.succeeded { recordSuccessfulLocalWrite(record: .pendingSend) }
         else { recordLocalWrite(result, record: .pendingSend) }
-        return result
     }
 
     /// Retire pending evidence only after durable removal succeeds. No
@@ -1000,7 +1012,7 @@ final class NativeChatModel: ObservableObject {
     func clearPendingSend(expectedID: String) -> Bool {
         guard !runtimeRetired, !pendingRecoveryUnreadable,
               pendingSend?.id == expectedID else { return false }
-        let result = draftStore?.savePending(nil) ?? .ok
+        let result = outboxDeliveryLedger.clearPending(expectedID: expectedID, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .pendingSend)
             outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
@@ -1008,9 +1020,6 @@ final class NativeChatModel: ObservableObject {
             return false
         }
         recordSuccessfulLocalWrite(record: .pendingSend)
-        restoringRecoveryRecords = true
-        pendingSend = nil
-        restoringRecoveryRecords = false
         pendingHistoryWalk = nil
         pendingAbsent = false
         return true
@@ -1021,19 +1030,18 @@ final class NativeChatModel: ObservableObject {
     @discardableResult
     func settleAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> Bool {
         guard !runtimeRetired, activeTurnRecovery == receipt else { return false }
-        // Validate both identities before mutating either record. A stale
-        // accepted receipt must not consume another attempt of the same row.
-        if let pending = pendingSend, pending.id == receipt.pendingSendID,
-           pending.submissionKey != receipt.submissionKey { return false }
-        // The accepted Run receipt already owns execution evidence. Retire
-        // PendingSend first so a queue-write failure remains retryable after
-        // restart without discarding the attachment references.
-        if let pending = pendingSend, pending.id == receipt.pendingSendID {
-            guard clearPendingSend(expectedID: pending.id) else { return false }
+        let settlement = outboxDeliveryLedger.settleAccepted(receipt, in: draftStore)
+        guard settlement.result.succeeded else {
+            if let failedRecord = settlement.failedRecord { recordLocalWrite(settlement.result, record: failedRecord) }
+            outboxStorageHealth = .degraded(reason: settlement.result.failure?.rawValue ?? "diskWrite")
+            pauseQueueForRecovery()
+            return false
         }
-        if let id = receipt.queuedTurnID,
-           !retireAcceptedQueueTurn(id: id, nextRunID: receipt.runID,
-                                    submissionKey: receipt.submissionKey) { return false }
+        outboxAttachmentDelivery.retainReceipts(for: queuedTurns)
+        recordSuccessfulLocalWrite(record: .pendingSend)
+        if receipt.queuedTurnID != nil { recordSuccessfulLocalWrite(record: .queuedTurns) }
+        pendingHistoryWalk = nil
+        pendingAbsent = false
         return true
     }
 
@@ -1044,29 +1052,14 @@ final class NativeChatModel: ObservableObject {
                               attachments: [ChatAttachmentPayload],
                               knownIDs: Set<String>) -> Bool {
         guard !runtimeRetired else { return false }
-        var receipt = ActiveTurnRecovery(
-            runID: runID, historyEnd: activeTurnHistoryBoundary,
-            knownIDs: knownIDs, text: text,
-            attachmentPaths: Set(attachments.map(\.path)),
-            pendingSendID: pendingSend?.id, queuedTurnID: pendingSend?.queuedTurnID,
-            submissionKey: pendingSend?.submissionKey, submittedAt: pendingSend?.createdAt)
-        if let command = pendingSlashCommand, attachments.isEmpty {
-            switch command.kind {
-            case .compress, .reset: receipt.commandAllowsEmptyReply = true
-            case .other: break
-            }
-        }
-        guard let data = try? JSONEncoder().encode(receipt) else {
-            recordLocalWrite(.failed(.encoding), record: .activeRun)
-            return false
-        }
-        let result = draftStore?.saveActiveRun(data) ?? .ok
+        let receipt = outboxDeliveryLedger.acceptedReceipt(runID: runID, historyEnd: activeTurnHistoryBoundary,
+            knownIDs: knownIDs, text: text, attachments: attachments, command: pendingSlashCommand)
+        let result = outboxDeliveryLedger.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             return false
         }
         recordSuccessfulLocalWrite(record: .activeRun)
-        activeTurnRecovery = receipt
         return true
     }
 
@@ -1084,17 +1077,12 @@ final class NativeChatModel: ObservableObject {
         }
         receipt.terminalStatus = outcome
         if outcome == .completed && explicitlyEmptyReply { receipt.terminalAllowsEmptyReply = true }
-        guard let data = try? JSONEncoder().encode(receipt) else {
-            recordLocalWrite(.failed(.encoding), record: .activeRun)
-            return false
-        }
-        let result = draftStore?.saveActiveRun(data) ?? .ok
+        let result = outboxDeliveryLedger.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             return false
         }
         recordSuccessfulLocalWrite(record: .activeRun)
-        activeTurnRecovery = receipt
         return true
     }
 
@@ -1177,17 +1165,15 @@ final class NativeChatModel: ObservableObject {
         activeRunProbeTask = nil
         activeRunProbeRunID = nil
         activeRunProbeTicket = nil
-        let result = draftStore?.saveActiveRun(nil) ?? .ok
+        let result = outboxDeliveryLedger.clearAccepted(expected: receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             return false
         }
         recordSuccessfulLocalWrite(record: .activeRun)
-        activeTurnRecovery = nil
         acceptedHistoryWalk = nil
         _ = draftStore?.saveCheckpoint(nil)
-        activeTurnHistoryBoundary = nil
         return true
     }
 
@@ -1595,7 +1581,6 @@ final class NativeChatModel: ObservableObject {
         if let data = restoredActive?.value {
             if let receipt = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
                 activeTurnRecovery = receipt
-                activeTurnHistoryBoundary = receipt.historyEnd
                 if let outcome = receipt.terminalStatus {
                     observedRun.observe(.settled(runID: receipt.runID, outcome: outcome))
                 } else {

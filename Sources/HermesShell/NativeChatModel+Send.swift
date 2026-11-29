@@ -306,15 +306,12 @@ extension NativeChatModel {
             case .other: break
             }
         }
-        guard let data = try? JSONEncoder().encode(receipt) else { return false }
-        let saved = store.saveActiveRun(data)
+        let saved = replaceAcceptedReceipt(receipt)
         guard saved.succeeded else {
             recordLocalWrite(saved, record: .activeRun)
             pauseQueueForRecovery()
             return false
         }
-        recordSuccessfulLocalWrite(record: .activeRun)
-        activeTurnRecovery = receipt
         guard api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: run) else {
             outboxStorageHealth = .degraded(reason: "queued Run index not saved")
             pauseQueueForRecovery()
@@ -327,7 +324,6 @@ extension NativeChatModel {
         }
         cancelArchiveBackfill()
         confirmedHistoryEnd = nil
-        activeTurnHistoryBoundary = nil
         pendingSlashCommand = command
         lastEventID = nil
         var turn = ChatTranscript()
@@ -637,19 +633,15 @@ extension NativeChatModel {
                     pauseQueueForRecovery()
                 }
             }
-            if let index = queuedTurns.firstIndex(where: { $0.id == queued.id }) {
-                queuedTurns[index].delivery = .uncertain
-                // 服务端已受理（result.accepted），这一行只是删不掉。置回 `.waiting`
-                // 会让 `ChatQueueDispatchPlan` 直接再 dispatch 同一条消息。
+            if queuedTurns.contains(where: { $0.id == queued.id }) {
+                // The accepted receipt remains the authority when the queue
+                // write fails. Never publish an in-memory-only transition.
                 submissionDisposition = .acceptedUnretired
-                queuedTurns[index].automaticAfterStreamID = nil
-                persistQueue()
+                _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation)
                 pauseQueueForRecovery()
             }
-        } else if let index = queuedTurns.firstIndex(where: { $0.id == queued.id }) {
-            queuedTurns[index].delivery = .uncertain
-            queuedTurns[index].automaticAfterStreamID = nil
-            persistQueue()
+        } else if queuedTurns.contains(where: { $0.id == queued.id }) {
+            _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation)
         }
         return result.accepted
     }
@@ -843,32 +835,11 @@ extension NativeChatModel {
     /// bubble is settled, so a later "retry" cannot replay the same turn.
     @discardableResult
     func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
-        guard let id = pending.queuedTurnID else { return true }
         guard !queueRecoveryUnreadable else { return false }
-        guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return true }
-        guard queuedTurns[index].needsReconcile,
-              queuedTurns[index].submissionKey == pending.submissionKey else { return false }
-        var next = queuedTurns
-        next.remove(at: index)
-        return commitQueueMutation(next)
-    }
-
-    /// The accepted receipt survives a failed queue write or process death.
-    /// Remove exactly its in-flight row, never a waiting sibling.
-    @discardableResult
-    func retireAcceptedQueueTurn(id: String, nextRunID: String, submissionKey: String? = nil) -> Bool {
-        guard !queueRecoveryUnreadable else { return false }
-        guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return true }
-        guard queuedTurns[index].submissionKey == submissionKey,
-              queuedTurns[index].needsReconcile ||
-                (queuedTurns[index].delivery == .accepted && queuedTurns[index].acceptedRunID == nextRunID)
-              else { return false }
-        var next = queuedTurns
-        next.remove(at: index)
-        if index == 0, !next.isEmpty, next[0].delivery == .waiting {
-            next[0].automaticAfterStreamID = nextRunID
-        }
-        return commitQueueMutation(next)
+        let result = outboxDeliveryLedger.acknowledgeDelivered(pending, in: draftStore)
+        if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: queuedTurns) }
+        else { recordLocalWrite(result, record: .queuedTurns) }
+        return result.succeeded
     }
 
     /// Publish a queue mutation only after the new complete snapshot is durable.
@@ -1012,8 +983,9 @@ extension NativeChatModel {
                 // automatic dispatch during the active reply, bind the next
                 // turn to that exact stream so it runs only after completion.
                 if queuedTurns[0].automaticAfterStreamID == nil {
-                    queuedTurns[0].automaticAfterStreamID = active
-                    persistQueue()
+                    var next = queuedTurns
+                    next[0].automaticAfterStreamID = active
+                    _ = commitQueueMutation(next)
                 }
             } else if !running, !queuedTurns.isEmpty {
                 // Enabling the switch is explicit user intent. Dispatch the
@@ -1058,20 +1030,9 @@ extension NativeChatModel {
         guard queueEditingTurnID == nil else { return }
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
         guard queuedTurns[index].delivery == .waiting else { return }
-        queuedTurns[index].automaticAfterStreamID = nil
-        persistQueue()
-    }
-
-    @discardableResult
-    private func persistQueue() -> Bool {
-        guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
-        let result = MessageOutbox.persist(queuedTurns, to: draftStore)
-        queueSaveFailed = !result.succeeded
-        // Routine queue mutations do not prove that an earlier failed write was
-        // explicitly retried. Only the recovery center clears that sticky issue
-        // after its own successful read-back.
-        if !result.succeeded { recordLocalWrite(result, kind: .queue) }
-        return result.succeeded
+        var next = queuedTurns
+        next[index].automaticAfterStreamID = nil
+        _ = commitQueueMutation(next)
     }
 
     /// Re-run the same verified persistence path without changing queue order,
@@ -1194,7 +1155,6 @@ extension NativeChatModel {
         let knownIDs = Set(buffer.messages.map(\.id))
         // A disconnected stream may be declared finished only if a new user
         // row AND an assistant answer appear after this immutable boundary.
-        activeTurnHistoryBoundary = confirmedHistoryEnd
         let pending = PendingSend(id:pendingID, text:text, attachments:attachments,
                                   composerText:composerText, historyEnd:confirmedHistoryEnd,
                                   knownIDs:knownIDs, createdAt:startedAt, origin:origin,
@@ -1608,7 +1568,7 @@ extension NativeChatModel {
         if stillUncertain {
             var retained = pending
             retained.hiddenFromTranscript = true
-            pendingSend = retained
+            _ = persistPendingSend()
         }
         // 原文回填只填空输入框，不覆盖等待期间的新输入；附件占位不是用户文本。
         if restoreDraft, pending.queuedTurnID == nil,
