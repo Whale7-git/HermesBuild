@@ -50,6 +50,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     func remove(identifier: String) async { removed.append(identifier) }
 }
 typealias GatewayBackend = HermesAPI
+// Keep the marker shared by the historical W3/W4 standalone fixture extractor.
+typealias HermesBackend = NativeChatService
 
 @MainActor final class HermesAPI {
     static var lastCreatedModel: String?
@@ -1399,7 +1401,7 @@ typealias GatewayBackend = HermesAPI
 }
 
 // AppState tests compile against this Gateway fixture and control each network result.
-extension HermesAPI: NativeChatService {
+extension HermesAPI: HermesBackend {
     /// 替身模拟本地 WebUI：能力表给完整能力，测试不关心网关分支。
     var capabilities: BackendCapabilities { Self.capabilitiesOverride ?? .webUI }
     var gatewayBaseURL: URL { URL(string: baseURL)! }

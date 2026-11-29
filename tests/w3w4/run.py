@@ -33,7 +33,7 @@ def main():
         # Reuse existing transport/UI fixtures, not another AppState implementation.
         appstate_test = (ROOT / 'tests/appstate/main.swift').read_text()
         fixtures = (appstate_test.split('@main struct AppStateTests')[0]
-                    + appstate_test[appstate_test.index('extension HermesAPI: NativeChatService'):])
+                    + appstate_test[appstate_test.index('extension HermesAPI: HermesBackend'):])
         race = (ROOT / 'tests/w3w4/main.swift').read_text()
         service = race[race.index('@MainActor final class RaceService'):race.index('enum RaceFailure')]
         view = (ROOT / 'Sources/HermesShell/NativeChatView.swift').read_text()
