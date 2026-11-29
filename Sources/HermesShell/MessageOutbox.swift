@@ -8,7 +8,7 @@ extension ChatQueuedTurn {
 
     /// A new message durably accepted locally but never attempted remotely.
     var isUnsubmittedAdmission: Bool {
-        admittedAt != nil && isWaiting && submittedAt == nil && steerRunID == nil
+        admission.isAdmitted && isWaiting && submittedAt == nil && steerRunID == nil
     }
 }
 
@@ -259,7 +259,7 @@ struct MessageOutbox: Equatable {
     func preparingSubmission(id: String, historyEnd: Int?, knownIDs: Set<String>,
                              carriesSubmissionKey: Bool, reserveOnly: Bool = false,
                              at date: Date = Date()) -> Submission? {
-        guard let index = entries.firstIndex(where: { $0.id == id && $0.isWaiting }),
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
               entries[index].stagedAttachments.isEmpty, entries[index].steerRunID == nil else { return nil }
         var next = entries
         next[index].historyEnd = historyEnd

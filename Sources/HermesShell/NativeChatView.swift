@@ -463,6 +463,20 @@ struct NativeChatView: View {
         }
     }
 
+    private func receiveModelDraft(_ value: String) {
+        guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
+              value != syncedDraft else { return }
+        let previous = syncedDraft
+        syncedDraft = value
+        let onlyIfCurrent = value.isEmpty ? previous : nil
+        let nextToken = draftSync.token &+ 1
+        draftSync = ChatComposerDraftSync(
+            token: nextToken,
+            text: value,
+            onlyIfCurrent: onlyIfCurrent,
+            onlyIfEmpty: !value.isEmpty)
+    }
+
     private var observationContent: some View {
         lifecycleContent
         .onChange(of: model.error) { _, _ in noticeBarDismissed = false }
@@ -472,16 +486,7 @@ struct NativeChatView: View {
         //   回填 → 仅当输入框已经空了（`if draft.isEmpty`）
         // 用 onReceive 而不是 onChange(of: model.draft)：后者让 body 依赖草稿字段，
         // 等于把「按键不失效」还回去；这里只消费模型主动改写的推送。
-        .onReceive(objects.draftChanges) { value in
-            guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-                  value != syncedDraft else { return }
-            let previous = syncedDraft
-            syncedDraft = value
-            draftSync = ChatComposerDraftSync(
-                token: draftSync.token &+ 1, text: value,
-                onlyIfCurrent: value.isEmpty ? previous : nil,
-                onlyIfEmpty: !value.isEmpty)
-        }
+        .onReceive(objects.draftChanges) { value in receiveModelDraft(value) }
         .onChange(of: model.uncertain) { _, value in
             if value {
                 noticeBarDismissed = false

@@ -1049,7 +1049,7 @@ enum CacheTestError: Error { case unauthorized }
         await model.load()
         let queued = ChatQueuedTurn(id: "queued-late", text: "pending",
             attachments: [], composerText: "pending", origin: .userInput,
-            automaticAfterStreamID: nil)
+            automaticAfterStreamID: nil, admittedAt: 1)
         model.setQueuedTurns([queued])
         let dispatch = Task { await model.flushQueuedIfNeeded() }
         try await ModelTests.eventually { service.pending != nil }

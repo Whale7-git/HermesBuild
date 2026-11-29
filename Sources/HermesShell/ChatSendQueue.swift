@@ -19,6 +19,19 @@ struct OutboxAttachmentReference: Equatable, Codable, Sendable {
     let name: String
 }
 
+/// Queue delivery may start only from a durable local admission. Records from
+/// builds that predate admission remain readable, but require an explicit
+/// atomic migration before they can create a PendingSend or POST.
+enum ChatQueuedAdmission: Equatable {
+    case admitted(at: Double, reasoningEffort: String?)
+    case legacyRestored
+
+    var isAdmitted: Bool {
+        if case .admitted = self { return true }
+        return false
+    }
+}
+
 struct ChatQueuedTurn: Identifiable, Equatable {
     static let maximumCount = 20
     /// Only IDs newer than the saved history boundary matter for recovery.
@@ -88,6 +101,14 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     }
 
     var isWaiting: Bool { delivery == .waiting }
+    var admission: ChatQueuedAdmission {
+        guard let admittedAt else { return .legacyRestored }
+        return .admitted(at: admittedAt, reasoningEffort: admittedReasoningEffort)
+    }
+    var requiresAdmissionMigration: Bool {
+        isWaiting && !admission.isAdmitted && submittedAt == nil &&
+            steerRunID == nil && acceptedRunID == nil
+    }
 
     /// In-place editing retains identity, attachments, ordering and the
     /// original stream gate. No change is allowed to an uncertain POST.
@@ -468,6 +489,7 @@ enum ChatSendQueueCodec {
 /// may start a POST, and only an accepted result removes it.
 enum ChatQueueDispatchPlan: Equatable {
     case blocked
+    case admissionRequired(index: Int)
     case dispatch(index: Int)
     case reconcile(index: Int)
 
@@ -476,6 +498,7 @@ enum ChatQueueDispatchPlan: Equatable {
         guard !editing, let first = turns.first else { return .blocked }
         if first.needsReconcile { return .reconcile(index: 0) }
         guard first.delivery == .waiting else { return .blocked }
+        guard first.isUnsubmittedAdmission else { return .admissionRequired(index: 0) }
         if completedStreamID != nil && paused { return .blocked }
         if let completedStreamID,
            first.automaticAfterStreamID != completedStreamID { return .blocked }

@@ -28,6 +28,8 @@ import Foundation
     var admittedSteerResult: AdmittedSteerResult = .accepted
     var failAdmittedSteer = false
     var admittedSteers: [(String, String, String)] = []
+    var admittedStartCalls = 0
+    var beforeAdmittedStart: (() -> Void)?
     var onAdmittedSteer: (() -> Void)?
     var pendingApproval: CheckedContinuation<String?, Error>?
     var holdApproval = true
@@ -144,6 +146,16 @@ import Foundation
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
         return try await startNativeTurn(sessionID: sessionID, text: text, attachments: attachments)
+    }
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+                                 attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+                                 submissionKey: String?,
+                                 isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        admittedStartCalls += 1
+        beforeAdmittedStart?()
+        return try await startNativeTurn(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
     }
     func stopNativeTurn(streamID: String) async throws {
         stopCalls += 1
@@ -1408,23 +1420,38 @@ import Foundation
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ChatDraftStore(instanceID: "instance", accountScope: "account",
                                    sessionID: "queue-evidence-absent", defaults: defaults)
-        let turn = ChatQueuedTurn(
-            id: "restart-absent", text: "send once", attachments: [],
-            composerText: "send once", origin: .userInput,
-            automaticAfterStreamID: nil, delivery: .submitting,
-            historyEnd: 1, knownIDs: ["older"], submittedAt: 1_700_000_000)
-        store.saveQueued(ChatSendQueueCodec.encode([turn]))
+        let turnData = try JSONSerialization.data(withJSONObject: [
+            "version": 4,
+            "items": [[
+                "id": "restart-absent", "text": "send once",
+                "composer_text": "send once", "attachments": [],
+                "system_placeholder": false, "automatic_after_stream_id": NSNull(),
+                "delivery": "waiting", "history_end": 1, "known_ids": ["older"],
+                "submitted_at": 1_700_000_000
+            ]]
+        ])
+        precondition(store.saveQueued(turnData).succeeded)
         let service = SendSafetyService()
+        service.canonicalFIFO = true
         service.historyRows = [
             ["id": "older", "role": "user", "content": "previous"]
         ]
         let model = NativeChatModel(sessionID: "queue-evidence-absent",
                                     api: service, draftStore: store)
+        precondition(model.queuedTurns.first?.delivery == .uncertain &&
+                     model.queuedTurns.first?.admission == .legacyRestored,
+                     "a pre-admission reservation restores as uncertain instead of a ready row")
         let ready = await model.prepareQueuedTurnForRetry(id: "restart-absent")
-        precondition(ready && model.queuedTurns.first?.delivery == .waiting)
+        precondition(ready && model.queuedTurns.first?.delivery == .waiting &&
+                     model.queuedTurns.first?.admission.isAdmitted == true &&
+                     model.queuedTurns.first?.submittedAt == nil &&
+                     model.queuedTurns.first?.historyEnd == nil &&
+                     model.queuedTurns.first?.knownIDs.isEmpty == true,
+                     "proven absence atomically creates a fresh admitted request")
         precondition(service.startCalls == 0, "reconciliation itself never POSTs")
         let sent = await model.flushQueuedIfNeeded()
-        precondition(sent && service.startCalls == 1 && service.sent.last?.0 == "send once")
+        precondition(sent && service.startCalls == 1 && service.admittedStartCalls == 1 &&
+                     service.sent.last?.0 == "send once")
         precondition(model.queuedTurns.isEmpty)
         model.disconnect()
     }
@@ -1496,6 +1523,10 @@ import Foundation
         precondition(service.historyCalls == 0 && service.startCalls == 0,
                      "a legacy record without boundary evidence stays fail-closed")
         precondition(model.error?.contains("旧版本") == true)
+        let dispatched = await model.dispatchSelectedQueuedTurn(id: "legacy")
+        precondition(!dispatched && service.startCalls == 0 &&
+                     model.queuedTurns.first?.admission == .legacyRestored,
+                     "an evidence-free legacy POST cannot be migrated into a new request")
         let edited = model.updateQueuedTurn(id: "legacy", text: "edited around the check")
         precondition(!edited && model.queuedTurns.first?.text == "old",
                      "an uncertain legacy turn cannot be edited around reconciliation")
@@ -1635,15 +1666,107 @@ import Foundation
         restored.disconnect()
     }
 
+    // A waiting row persisted before request admission stays readable but
+    // cannot create a PendingSend or POST until an explicit action atomically
+    // migrates it to the current admission contract.
+    do {
+        let legacyData = try JSONSerialization.data(withJSONObject: [
+            "version": 4,
+            "items": [[
+                "id": "legacy-waiting", "text": "old queued message",
+                "composer_text": "old queued message", "attachments": [],
+                "system_placeholder": false, "automatic_after_stream_id": NSNull(),
+                "delivery": "waiting", "history_end": 0, "known_ids": [],
+                "submitted_at": NSNull()
+            ]]
+        ])
+        let successRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesLegacyAdmission-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: successRoot) }
+        let successFiles = LocalDataFileStore(
+            instanceID: "legacy-admission", accountScope: "account",
+            sessionID: "legacy-admission", rootDirectory: successRoot)
+        let successStore = ChatDraftStore(
+            instanceID: "legacy-admission", accountScope: "account",
+            sessionID: "legacy-admission", fileStore: successFiles)
+        precondition(successStore.saveQueued(legacyData).succeeded)
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.beforeAdmittedStart = {
+            let persisted = MessageOutbox.restore(from: successStore).entries?.first
+            let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
+                from: successStore.loadPending().value!)
+            let key = pending.submissionKey
+            precondition(persisted?.admission.isAdmitted == true &&
+                         persisted?.delivery == .submitting &&
+                         persisted?.submittedAt == pending.createdAt &&
+                         persisted?.submissionKey == pending.submissionKey &&
+                         key != nil && RunSubmissionIdentity.valid(key!),
+                         "legacy migration is durable before the admitted POST")
+        }
+        let model = NativeChatModel(sessionID: "legacy-admission",
+                                    api: service, draftStore: successStore)
+        await model.load()
+        precondition(model.queuedTurns.first?.admission == .legacyRestored &&
+                     model.queueAutomaticDispatchPaused)
+        precondition(ChatQueueDispatchPlan.make(
+            turns: model.queuedTurns, completedStreamID: nil,
+            paused: model.queueAutomaticDispatchPaused) == .admissionRequired(index: 0))
+        let blockedFlush = await model.flushQueuedIfNeeded()
+        precondition(!blockedFlush && service.startCalls == 0 && model.pendingSend == nil,
+                     "ordinary queue dispatch fails closed before legacy admission")
+        let migrated = await model.dispatchSelectedQueuedTurn(id: "legacy-waiting")
+        precondition(migrated && service.admittedStartCalls == 1 && service.startCalls == 1 &&
+                     !model.queueRecoveryPaused &&
+                     model.queuedTurns.isEmpty && model.pendingSend == nil,
+                     "explicit legacy admission uses only the admitted POST owner")
+        service.beforeAdmittedStart = nil
+        model.disconnect()
+
+        let failureRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesLegacyAdmissionFailure-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: failureRoot) }
+        let failQueueWrite = failureRoot.appendingPathComponent("fail-queue-write")
+        let failureFiles = LocalDataFileStore(
+            instanceID: "legacy-admission-failure", accountScope: "account",
+            sessionID: "legacy-admission-failure", rootDirectory: failureRoot,
+            destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("queue-"),
+                   FileManager.default.fileExists(atPath: failQueueWrite.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let failureStore = ChatDraftStore(
+            instanceID: "legacy-admission-failure", accountScope: "account",
+            sessionID: "legacy-admission-failure", fileStore: failureFiles)
+        precondition(failureStore.saveQueued(legacyData).succeeded)
+        try Data().write(to: failQueueWrite)
+        let failureService = SendSafetyService()
+        let failedModel = NativeChatModel(sessionID: "legacy-admission-failure",
+                                          api: failureService, draftStore: failureStore)
+        await failedModel.load()
+        let failedMigration = await failedModel.dispatchSelectedQueuedTurn(id: "legacy-waiting")
+        let durableLegacy = MessageOutbox.restore(from: failureStore).entries?.first
+        precondition(!failedMigration && failureService.startCalls == 0 &&
+                     failedModel.pendingSend == nil &&
+                     failedModel.queuedTurns.first?.admission == .legacyRestored &&
+                     durableLegacy?.admission == .legacyRestored &&
+                     durableLegacy?.submittedAt == nil &&
+                     failureStore.loadPending().value == nil,
+                     "failed admission migration preserves the legacy row and sends nothing")
+        failedModel.disconnect()
+    }
+
     // Explicit manual queue actions must never dispatch a stale row's sibling.
     do {
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "queue-exact-selection", api: service)
         await model.load()
         let first = ChatQueuedTurn(id: "first", text: "first", attachments: [],
-            composerText: "first", origin: .userInput, automaticAfterStreamID: nil)
+            composerText: "first", origin: .userInput, automaticAfterStreamID: nil,
+            admittedAt: 1)
         let second = ChatQueuedTurn(id: "second", text: "second", attachments: [],
-            composerText: "second", origin: .userInput, automaticAfterStreamID: nil)
+            composerText: "second", origin: .userInput, automaticAfterStreamID: nil,
+            admittedAt: 2)
         model.setQueuedTurns([first, second])
         let stale = await model.dispatchSelectedQueuedTurn(id: "removed")
         let wrongFirst = await model.flushQueuedIfNeeded(expectedTurnID: "second")
@@ -2030,7 +2153,7 @@ import Foundation
         let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
         await model.load()
         model.setQueuedTurns([ChatQueuedTurn(id: "keyed-queue", text: "queued", attachments: [],
-            composerText: "queued", origin: .userInput, automaticAfterStreamID: nil)])
+            composerText: "queued", origin: .userInput, automaticAfterStreamID: nil, admittedAt: 1)])
         service.beforeStart = {
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self, from: store.loadPending().value!)
             let queue = ChatSendQueueCodec.decode(store.loadQueuedResult().value!)!

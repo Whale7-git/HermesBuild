@@ -196,6 +196,13 @@ struct ChatQueueManager: View {
                     .foregroundStyle(.secondary)
                     .padding(.leading, 42)
             }
+            if turn.requiresAdmissionMigration {
+                Label("旧版队列消息，发送前会保存当前请求设置。",
+                      systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 42)
+            }
             if turn.delivery != .waiting {
                 Label(turn.delivery == .accepted ? "已提交，等待回复" : turn.steerRunID != nil
                       ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
@@ -232,13 +239,18 @@ struct ChatQueueManager: View {
                     } label: {
                         Label(recoveringID == turn.id
                               ? "正在同步…"
-                              : (turn.delivery == .uncertain ? "确认后重试" : "立即发送"),
+                              : (turn.delivery == .uncertain
+                                    ? "确认后重试"
+                                    : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")),
                               systemImage: turn.delivery == .uncertain
                                   ? "arrow.clockwise" : "paperplane")
                     }
                     .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
                               || !model.canDispatchSelectedQueuedTurn(id: turn.id)
                               || (turn.delivery == .waiting && !model.canSend))
+                    .accessibilityHint(turn.requiresAdmissionMigration
+                        ? "先把当前会话设置保存到这条旧版消息，再按正常队列流程发送"
+                        : "")
                     if model.canSteerQueuedTurn(id: turn.id) {
                         Button {
                             Task { await model.steerQueuedTurn(id: turn.id) }

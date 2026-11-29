@@ -974,7 +974,7 @@ final class NativeChatModel: ObservableObject {
             // and boundary instead of reducing the saved message to a
             // text-only row after a crash between those two writes.
             if turn.delivery == .submitting ||
-                (turn.delivery == .waiting && turn.admittedAt != nil && turn.submittedAt != nil) {
+                (turn.delivery == .waiting && turn.submittedAt != nil) {
                 turn.delivery = .uncertain
                 turn.automaticAfterStreamID = nil
             }

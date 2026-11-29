@@ -33,7 +33,7 @@ extension NativeChatModel {
         }
         let accepted = enqueue(text: text, attachments: attachments,
             composerText: original, origin: origin,
-            notice: "消息已保存，等待发送。", freezeRequest: true,
+            notice: "消息已保存，等待发送。",
             admissionID: id, steerRunID: steer, stagedAttachments: staged)
         guard accepted else {
             if localBatch != nil, let store = draftStore {
@@ -427,7 +427,6 @@ extension NativeChatModel {
 
     private func enqueue(text: String, attachments: [ChatAttachmentPayload], composerText: String,
                          origin: ChatSendOrigin, notice: String,
-                         freezeRequest: Bool = false,
                          admissionID: String = "queued-" + UUID().uuidString,
                          steerRunID: String? = nil,
                          stagedAttachments: [OutboxAttachmentReference] = []) -> Bool {
@@ -441,10 +440,10 @@ extension NativeChatModel {
                                   delivery: steerRunID == nil ? .waiting : .submitting,
                                   historyEnd: confirmedHistoryEnd,
                                   knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                                  submissionKey: freezeRequest && steerRunID == nil && api.carriesRunSubmissionIdentity
+                                  submissionKey: steerRunID == nil && api.carriesRunSubmissionIdentity
                                       ? RunSubmissionIdentity.make() : nil,
-                                  admittedAt: freezeRequest ? Date().timeIntervalSince1970 : nil,
-                                  admittedReasoningEffort: freezeRequest && api.supportsReasoningEffort
+                                  admittedAt: Date().timeIntervalSince1970,
+                                  admittedReasoningEffort: api.supportsReasoningEffort
                                       ? requestedReasoningEffort : nil,
                                   steerRunID: steerRunID, stagedAttachments: stagedAttachments)
         // Publish and consume the draft only after the complete queue write
@@ -459,7 +458,7 @@ extension NativeChatModel {
         clearOriginalDraft(composerText)
         self.notice = notice
         error = nil
-        if freezeRequest {
+        if steerRunID == nil {
             noteAdmittedMessage(turn)
             settleAcceptedAttachments(attachments.map(\.path))
         }
@@ -597,6 +596,10 @@ extension NativeChatModel {
             paused: queueAutomaticDispatchPaused, editing: queueEditingTurnID != nil) {
         case .blocked:
             return false
+        case .admissionRequired:
+            pauseQueueForRecovery()
+            error = "这条旧版队列消息需要先确认发送设置；尚未向服务器提交。"
+            return false
         case .reconcile:
             error = "队列首条消息的发送结果尚未确认。请先重试、跳过或删除，避免重复提交。"
             return false
@@ -657,8 +660,17 @@ extension NativeChatModel {
         var next = queuedTurns
         next[index].delivery = .waiting
         next[index].automaticAfterStreamID = nil
-        next[index].submissionKey = nil
-        return commitQueueMutation(next)
+        next[index].historyEnd = nil
+        next[index].knownIDs = []
+        next[index].submittedAt = nil
+        next[index].admittedAt = Date().timeIntervalSince1970
+        next[index].admittedReasoningEffort = api.supportsReasoningEffort
+            ? requestedReasoningEffort : nil
+        next[index].submissionKey = api.carriesRunSubmissionIdentity
+            ? RunSubmissionIdentity.make() : nil
+        guard commitQueueMutation(next) else { return false }
+        clearRecoveryPauseAfterQueueProof()
+        return true
     }
 
     /// Recover an uncertain queued turn without guessing whether its failed
@@ -899,6 +911,32 @@ extension NativeChatModel {
         return commitQueueMutation(next)
     }
 
+    /// Restored legacy and uncertain rows can create a recovery pause even
+    /// when every other recovery record is healthy. Explicit migration or a
+    /// positive proven-absent result retires that cause only after every
+    /// independent recovery fact is clear.
+    private func clearRecoveryPauseAfterQueueProof() {
+        guard queueRecoveryPaused,
+              !recoveryOnly,
+              !recoveryRecordsUnreadable,
+              historyFresh,
+              !uncertain,
+              pendingSend == nil,
+              activeTurnRecovery == nil,
+              outboxStorageHealth == .ok,
+              !messageOutbox.stageCleanupFailed,
+              !messageOutbox.attachmentOwnershipUnverified,
+              localRecordIssues[.pendingSend] == nil,
+              localRecordIssues[.activeRun] == nil,
+              localRecordIssues[.queuedTurns] == nil,
+              localRecordIssues[.queuePause] == nil,
+              !queuedTurns.contains(where: {
+                  $0.delivery == .submitting || $0.delivery == .uncertain ||
+                      ($0.delivery == .waiting && !$0.isUnsubmittedAdmission)
+              }) else { return }
+        queueRecoveryPaused = false
+    }
+
     /// Recovery only inspects user rows newer than the saved boundary, so IDs
     /// already at or below that boundary are redundant. Keep a bounded recent
     /// suffix so one durable queue record never grows with the whole transcript.
@@ -1000,25 +1038,50 @@ extension NativeChatModel {
     func dispatchSelectedQueuedTurn(id: String) async -> Bool {
         guard canDispatchSelectedQueuedTurn(id: id),
               let selected = queuedTurns.first(where: { $0.id == id }) else { return false }
-        if let first = queuedTurns.first, first.id != id {
-            moveQueuedTurn(id: id, before: first.id)
-        }
-        guard queuedTurns.first?.id == id else { return false }
         if selected.delivery == .uncertain {
             guard await prepareQueuedTurnForRetry(id: id) else { return false }
-        } else {
-            markQueuedTurnForManualDispatch(id: id)
         }
+        guard markQueuedTurnForManualDispatch(id: id) else { return false }
         return await flushQueuedIfNeeded(expectedTurnID: id)
     }
 
-    func markQueuedTurnForManualDispatch(id: String) {
-        guard queueEditingTurnID == nil else { return }
-        guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
-        guard queuedTurns[index].delivery == .waiting else { return }
+    /// An explicit send action is the only migration boundary for a row saved
+    /// before request admission existed. The new admission, selected order and
+    /// dependency release become durable in one verified queue write.
+    @discardableResult
+    func markQueuedTurnForManualDispatch(id: String) -> Bool {
+        guard queueEditingTurnID == nil,
+              let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return false }
+        guard queuedTurns[index].delivery == .waiting,
+              queuedTurns[index].steerRunID == nil else { return false }
         var next = queuedTurns
-        next[index].automaticAfterStreamID = nil
-        _ = commitQueueMutation(next)
+        if index != 0 {
+            let selected = next.remove(at: index)
+            next.insert(selected, at: 0)
+        }
+        // An unresolved or accepted row keeps ownership of the head.
+        next = ChatQueueOrdering.prioritize(next)
+        guard next.first?.id == id else {
+            error = "前面还有一条发送状态未确认的消息，当前消息不能越过它提交。"
+            return false
+        }
+        if !next[0].admission.isAdmitted {
+            guard next[0].submittedAt == nil else {
+                error = "旧版队列记录含有未结算的提交证据，请先在恢复中心核对。"
+                return false
+            }
+            next[0].admittedAt = Date().timeIntervalSince1970
+            next[0].admittedReasoningEffort = api.supportsReasoningEffort
+                ? requestedReasoningEffort : nil
+        }
+        if api.carriesRunSubmissionIdentity, next[0].submissionKey == nil {
+            next[0].submissionKey = RunSubmissionIdentity.make()
+        }
+        next[0].automaticAfterStreamID = nil
+        guard next != queuedTurns else { return true }
+        guard commitQueueMutation(next) else { return false }
+        clearRecoveryPauseAfterQueueProof()
+        return true
     }
 
     /// Re-run the same verified persistence path without changing queue order,
@@ -1090,6 +1153,26 @@ extension NativeChatModel {
                                slashCommand: ChatSlashCommand.Match?, queuedTurnID: String? = nil) async -> SubmitResult {
         guard !runtimeRetired, !recoveryOnly else { return SubmitResult(accepted: false, completed: false) }
         let originalDraft: String? = consumeDraft ? draft : nil
+        let queuedRequest = queuedTurnID.flatMap { id in
+            queuedTurns.first(where: { $0.id == id })
+        }
+        let startedAt: Double
+        let pendingID: String
+        if let queuedTurnID {
+            guard let queuedRequest,
+                  case .admitted = queuedRequest.admission,
+                  queuedRequest.submittedAt != nil else {
+                outboxStorageHealth = .degraded(reason: "queue-admission-missing")
+                pauseQueueForRecovery()
+                error = "旧版队列记录尚未完成发送设置迁移，本次未发送。"
+                return SubmitResult(accepted: false, completed: false)
+            }
+            startedAt = queuedRequest.submittedAt!
+            pendingID = queuedRequest.localMessageID
+        } else {
+            startedAt = Date().timeIntervalSince1970
+            pendingID = "local-" + UUID().uuidString
+        }
         cancelArchiveBackfill()
         publishTask?.cancel()
         publishTask = nil
@@ -1098,10 +1181,6 @@ extension NativeChatModel {
         // A queued dispatch already persisted its exact reservation boundary
         // in MessageOutbox. Reuse that timestamp instead of creating a second
         // transaction identity at the PendingSend write.
-        let queuedRequest = queuedTurnID.flatMap { id in
-            queuedTurns.first(where: { $0.id == id })
-        }
-        let startedAt = queuedRequest?.submittedAt ?? Date().timeIntervalSince1970
         // POST 在途 + 本轮已开始：`.submitting` 同时表达这两件事，
         // 这正是「18 个布尔能组合出非法状态」的典型例子。
         submitting = true
@@ -1126,13 +1205,10 @@ extension NativeChatModel {
         // 并在失败时凭同一行切换成「结果待核对」。
         // 新建 ChatTranscript 保持原有「新回合从干净累加器开始」的语义
         // （terminal/seenEventIDs 必须归零，否则新流的帧会被 terminal 吞掉）。
-        let pendingID = queuedTurnID.flatMap { id in
-            queuedTurns.first(where: { $0.id == id && $0.admittedAt != nil })?.localMessageID
-        } ?? ("local-" + UUID().uuidString)
         let submissionKey: String?
         if api.carriesRunSubmissionIdentity {
             if let queuedTurnID {
-                guard let key = queuedTurns.first(where: { $0.id == queuedTurnID })?.submissionKey,
+                guard let key = queuedRequest?.submissionKey,
                       RunSubmissionIdentity.valid(key) else {
                     submitting = false
                     // 什么都没发出去：POST 根本没离开设备。锁必须落在「本地记录
@@ -1146,7 +1222,7 @@ extension NativeChatModel {
             } else { submissionKey = RunSubmissionIdentity.make() }
         } else { submissionKey = nil }
         let effort = api.supportsReasoningEffort
-            ? (queuedRequest?.admittedAt != nil ? queuedRequest?.admittedReasoningEffort : requestedReasoningEffort)
+            ? (queuedTurnID == nil ? requestedReasoningEffort : queuedRequest?.admittedReasoningEffort)
             : nil
         // 记下这次 POST 的完整快照：失败后视图才有东西可核对、可重发、可放弃。
         settledAttachmentPaths = []
@@ -1216,7 +1292,7 @@ extension NativeChatModel {
             // 事实：POST 即将离开设备。key 为空表示这个后端不携带幂等身份
             // （`submissionKey` 为 nil），此类发送本来就没有可重放的身份。
             let active: String
-            if queuedRequest?.admittedAt != nil {
+            if queuedTurnID != nil {
                 active = try await api.startAdmittedNativeTurn(sessionID: sessionID, text: text,
                     attachments: attachments, reasoningEffort: effort, submissionKey: submissionKey,
                     isCurrent: { [weak self] in

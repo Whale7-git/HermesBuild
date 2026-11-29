@@ -394,9 +394,9 @@ extension ModelTests {
             // instead of a deletion, which uses a different storage path.
             model.setQueuedTurns([
                 ChatQueuedTurn(id: "first", text: "first", attachments: [], composerText: "first",
-                    origin: .userInput, automaticAfterStreamID: nil),
+                    origin: .userInput, automaticAfterStreamID: nil, admittedAt: 1),
                 ChatQueuedTurn(id: "sibling", text: "sibling", attachments: [], composerText: "sibling",
-                    origin: .userInput, automaticAfterStreamID: nil)
+                    origin: .userInput, automaticAfterStreamID: nil, admittedAt: 2)
             ])
             _ = await model.flushQueuedIfNeeded()
             precondition(service.startCalls == 1, "queue retirement fault sends exactly once")
@@ -477,7 +477,9 @@ extension ModelTests {
             let queued = MessageOutbox.restore(from: retryStore).entries!.first!
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
                 from: retryStore.loadPending().value!)
-            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .waiting &&
+            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .submitting &&
+                         queued.admission.isAdmitted && queued.submittedAt == pending.createdAt &&
+                         queued.submissionKey == pending.submissionKey &&
                          pending.queuedTurnID == queued.id && pending.id == queued.localMessageID &&
                          queued.attachments == [attachment], "legacy retry uses durable Outbox before network mutation")
         }
