@@ -118,6 +118,8 @@ enum TranscriptExporter {
         }
         switch message.delivery {
         case .confirmed: break
+        case .queued: lines.append("> 投递状态：已在本机保存，尚未发送。")
+        case .outboxUncertain: lines.append("> 投递状态：发送结果未确认，不会自动重发。")
         case .submitting: lines.append("> 投递状态：提交中，送达尚未确认。")
         case .accepted: lines.append("> 投递状态：服务端已受理，尚未与历史核对。")
         case .unconfirmed: lines.append("> 投递状态：结果待核对，可能尚未送达。")
