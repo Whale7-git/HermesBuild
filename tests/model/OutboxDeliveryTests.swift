@@ -252,7 +252,7 @@ extension ModelTests {
     }
 
     @MainActor private static func outboxEightAttachmentRestartTests() async throws {
-        let fixture = try OutboxAttachmentFixture(sessionID: "outbox-eight", itemCount: 8)
+        let fixture = try await OutboxAttachmentFixture(sessionID: "outbox-eight", itemCount: 8)
         defer { fixture.removeRoot() }
         let stageURL = fixture.files.outboxAttachmentURL(turnID: fixture.turnID)
         let blockedDelete = fixture.root.appendingPathComponent("blocked-stage-delete")
@@ -345,7 +345,7 @@ extension ModelTests {
     }
 
     @MainActor private static func outboxPartialReceiptFailureTests() async throws {
-        let fixture = try OutboxAttachmentFixture(sessionID: "outbox-partial-receipts", itemCount: 3)
+        let fixture = try await OutboxAttachmentFixture(sessionID: "outbox-partial-receipts", itemCount: 3)
         defer { fixture.removeRoot() }
         let failReceiptWrite = fixture.root.appendingPathComponent("reject-second-receipt")
         let files = LocalDataFileStore(instanceID: fixture.sessionID, accountScope: "account",
@@ -420,7 +420,7 @@ private struct OutboxAttachmentFixture {
     let references: [OutboxAttachmentReference]
     let expectedPayloads: [ChatAttachmentPayload]
 
-    @MainActor init(sessionID: String, itemCount: Int) throws {
+    @MainActor init(sessionID: String, itemCount: Int) async throws {
         self.sessionID = sessionID
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let files = LocalDataFileStore(instanceID: sessionID, accountScope: "account",
