@@ -219,6 +219,22 @@ typealias HermesBackend = NativeChatService
                      retired.active.baseURL == legacy.baseURL &&
                      HermesAPI.authCalls == priorAuth && HermesAPI.listCalls == priorLists,
                      "retired connection must preserve metadata without contacting its old origin")
+        let originalMetadata = try JSONSerialization.data(withJSONObject: [[
+            "id": legacy.id.uuidString, "name": legacy.name,
+            "baseURL": legacy.baseURL, "webuiBaseURL": "https://paired-webui.example"
+        ]])
+        defaults.set(originalMetadata, forKey: "hermes.instances")
+        let original = AppState(credentials: storage)
+        let originalAuth = HermesAPI.authCalls
+        let originalLists = HermesAPI.listCalls
+        precondition(original.active.backend == .webui &&
+                      original.active.webuiBaseURL == "https://paired-webui.example" &&
+                      original.api.baseURL == HermesInstance.invalidPlaceholderBaseURL,
+                      "missing backend and paired address remain metadata, never a Gateway endpoint")
+        await original.refresh()
+        precondition(original.needsInstanceSetup && HermesAPI.authCalls == originalAuth &&
+                      HermesAPI.listCalls == originalLists,
+                      "original WebUI metadata cannot trigger network access")
         defaults.set(Data("broken metadata".utf8), forKey: "hermes.instances")
         let damaged = AppState(credentials: storage)
         let damagedCalls = HermesAPI.authCalls

@@ -51,8 +51,8 @@ protocol NativeChatService:AnyObject {
     /// This is not a claim about the remote deployment's durability.
     var carriesRunSubmissionIdentity: Bool { get }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities?
-    /// True only for a backend whose authenticated execution and content
-    /// reads are genuinely independent. Legacy WebUI keeps its own contract.
+    /// True only when authenticated execution and content reads are genuinely
+    /// independent for the current service.
     var separatesRunAndHistory: Bool { get }
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence
     func history(sessionID:String,before:Int?) async throws -> ChatSnapshot

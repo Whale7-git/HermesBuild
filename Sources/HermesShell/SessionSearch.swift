@@ -34,7 +34,7 @@ struct SessionSearchHit: Identifiable, Decodable {
 enum SessionDiscoveryError: LocalizedError {
     case invalidResponse
     case invalidRequest
-    /// 当前后端没有搜索/归档能力（例如未配置回落 WebUI 的网关实例）。
+    /// 当前 Gateway 没有搜索/归档能力。
     case unsupported
     var errorDescription: String? {
         switch self {
