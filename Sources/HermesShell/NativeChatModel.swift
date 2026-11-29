@@ -713,7 +713,7 @@ final class NativeChatModel: ObservableObject {
     var stageCleanupFailed: Bool { messageOutbox.stageCleanupFailed }
 
     func commitOutboxSnapshot(_ next: [ChatQueuedTurn]) -> LocalStoreWriteResult {
-        let result = messageOutbox.commit(next, to: draftStore)
+        let result = messageOutbox.commit(next, to: draftStore, sessionID: sessionID)
         if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
         return result
     }
@@ -909,6 +909,13 @@ final class NativeChatModel: ObservableObject {
             if result.result.succeeded {
                 if let restored = result.entries { restoreQueueSnapshot(restored) }
                 queueRecoveryUnreadable = false
+            }
+        }
+        if !recoveryRecordsUnreadable, let store = draftStore {
+            let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
+            if !result.succeeded {
+                recordLocalWrite(result, record: .queuedTurns)
+                outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             }
         }
         // An accessible file is not proof of remote absence or completion.
@@ -1641,6 +1648,19 @@ final class NativeChatModel: ObservableObject {
             historyFresh = false
             pauseQueueForRecovery()
             recordLocalWrite(.failed(loadedQueue.result.failure ?? .corruptFile), kind: .queue)
+        }
+        if let store = draftStore {
+            if recoveryRecordsUnreadable {
+                messageOutbox.preserveUnresolvedAttachmentStages(.failed(.corruptFile))
+                pauseQueueForRecovery()
+            } else {
+                let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
+                if !result.succeeded {
+                    recordLocalWrite(result, record: .queuedTurns)
+                    outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+                    pauseQueueForRecovery()
+                }
+            }
         }
     }
 

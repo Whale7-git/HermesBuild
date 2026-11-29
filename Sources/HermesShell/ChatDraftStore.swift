@@ -168,6 +168,15 @@ struct ChatDraftStore {
         return fileStore.loadOutboxAttachment(turnID: turnID)
     }
 
+    func loadOutboxAttachments() -> (values: [String: Data], result: LocalStoreWriteResult) {
+        guard let fileStore else { return ([:], .failed(.diskWrite)) }
+        return fileStore.loadOutboxAttachments()
+    }
+
+    func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
+        fileStore?.isOutboxAttachmentFile(fileName, turnID: turnID) == true
+    }
+
     @discardableResult
     func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
         guard let fileStore else { return .failed(.diskWrite) }

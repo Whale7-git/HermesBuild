@@ -100,6 +100,7 @@ extension NativeChatView {
                 AttachmentComposerBar(model: attachments,
                     isLocked: !model.canAcceptMessage || preparingAttachmentSend,
                     showsItems: false, launchPicker: attachmentPickerTrigger,
+                    onLaunchPickerReset: { attachmentPickerTrigger = 0 },
                     launchPickerIntent: pendingHomeAttachmentIntent,
                     onLaunchPickerPresented: { intent in
                         guard pendingHomeAttachmentIntent?.id == intent.id,
@@ -114,8 +115,7 @@ extension NativeChatView {
                               app.currentSessionID == sessionID else { return }
                         pendingHomeAttachmentIntent = nil
                         consumedHomeAttachmentIntent = intent.id
-                    },
-                    onLaunchPickerReset: { attachmentPickerTrigger = 0 })
+                    })
             ),
             readOnlyMessage: composerStatusMessage,
             // Keep routine history sync quiet while preserving actionable notices.

@@ -60,7 +60,7 @@ extension ModelTests {
         let receipt = NativeChatModel.PendingSend(id: "local-pending", text: "pending",
             attachments: [], composerText: "pending", historyEnd: 0,
             knownIDs: [], createdAt: 1, origin: .userInput)
-        policy.pendingSend = receipt
+        policy.restorePendingSendForTesting(receipt)
         policy.pendingAbsent = true
         policy.submissionDisposition = .absent
         for fixture in operationFixtures() {

@@ -385,6 +385,36 @@ struct LocalDataFileStore: Sendable {
         return save(value, to: url, maxBytes: Self.maxAttachmentDraftBytes)
     }
 
+    func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
+        !turnID.isEmpty && outboxAttachmentURL(turnID: turnID).lastPathComponent == fileName
+    }
+
+    /// Enumerate only this exact instance, account and session. Recovery must
+    /// inspect every candidate before deleting any stage: one unreadable file
+    /// keeps the whole reconciliation conservative.
+    func loadOutboxAttachments() -> (values: [String: Data], result: LocalStoreWriteResult) {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        } catch {
+            return Self.isMissingFile(error) ? ([:], .ok) : ([:], .failed(.diskWrite))
+        }
+        var values: [String: Data] = [:]
+        for name in names where name.hasPrefix(outboxAttachmentPrefix) &&
+            name.hasSuffix("-" + scopeHash + ".json") {
+            let url = root.appendingPathComponent(name)
+            switch loadData(url, maxBytes: Self.maxAttachmentDraftBytes) {
+            case .value(let data):
+                values[url.lastPathComponent] = data
+            case .missing:
+                continue
+            case .invalid:
+                return ([:], .failed(.corruptFile))
+            }
+        }
+        return (values, .ok)
+    }
+
     var attachmentDraftURL: URL {
         root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
     }

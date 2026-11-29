@@ -71,7 +71,8 @@ struct MessageOutbox: Equatable {
     var clearRefusal: String?
     var storageHealth: OutboxStorageHealth = .ok
     private(set) var staleStageTurnIDs: Set<String> = []
-    var stageCleanupFailed: Bool { !staleStageTurnIDs.isEmpty }
+    private(set) var unresolvedStageFiles: Set<String> = []
+    var stageCleanupFailed: Bool { !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty }
 
     func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
         userPaused || recoveryPaused || pausePersistenceFailed
@@ -95,27 +96,16 @@ struct MessageOutbox: Equatable {
 
     /// Publish the snapshot only after the verified write. The durable queue
     /// drops its stage reference before the bytes become eligible for removal.
-    mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
+    mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?,
+                         sessionID: String) -> LocalStoreWriteResult {
         let result = Self.persist(next, to: store)
         guard result.succeeded else { return result }
-        let retained = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
-        let released = entries.filter { !$0.stagedAttachments.isEmpty && !retained.contains($0.id) }
+        let previousStages = Set(entries.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
+        let nextStages = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
+        let released = previousStages.subtracting(nextStages)
         entries = next
-        staleStageTurnIDs.formUnion(released.map(\.id))
-        var cleanupResult = LocalStoreWriteResult.ok
-        for turnID in staleStageTurnIDs.sorted() {
-            let result = store?.saveOutboxAttachment(turnID: turnID, value: nil) ?? .failed(.diskWrite)
-            if !result.succeeded {
-                // Accepted payloads live in the committed queue snapshot. A
-                // stale stage can be retired later, but its failed deletion
-                // must remain visible to the model's storage diagnostics.
-                storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-                cleanupResult = result
-            } else {
-                staleStageTurnIDs.remove(turnID)
-            }
-        }
-        return cleanupResult
+        guard let store else { return released.isEmpty ? .ok : .failed(.diskWrite) }
+        return reconcileAttachmentStages(sessionID: sessionID, to: store, releasedTurnIDs: released)
     }
 
     /// Queue entries and delivery receipts share one transactional owner.
@@ -299,6 +289,71 @@ struct MessageOutbox: Equatable {
             return (nil, .failed(.corruptFile))
         }
         return (snapshot, .ok)
+    }
+
+    /// Reconstruct cleanup ownership from the complete durable state. A stage
+    /// still referenced by its queue row is live. Once its exact uploaded
+    /// payload is in the queue, PendingSend or accepted receipt, its bytes are
+    /// redundant and may be removed. Anything else remains untouched.
+    @discardableResult
+    mutating func reconcileAttachmentStages(sessionID: String, to store: ChatDraftStore,
+                                            releasedTurnIDs: Set<String> = []) -> LocalStoreWriteResult {
+        let loaded = store.loadOutboxAttachments()
+        guard loaded.result.succeeded else {
+            storageHealth = .degraded(reason: loaded.result.failure?.rawValue ?? "diskWrite")
+            return loaded.result
+        }
+        staleStageTurnIDs = releasedTurnIDs
+        unresolvedStageFiles = []
+        for (fileName, bytes) in loaded.values.sorted(by: { $0.key < $1.key }) {
+            guard let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
+                  store.isOutboxAttachmentFile(fileName, turnID: stage.turnID),
+                  (try? stage.validated(sessionID: sessionID)) != nil else {
+                unresolvedStageFiles.insert(fileName)
+                continue
+            }
+            if let row = entries.first(where: { $0.id == stage.turnID }),
+               row.stagedAttachments.map(\.id) == stage.batch.items.map(\.id) {
+                continue
+            }
+            let payloads = stage.batch.items.compactMap { item -> ChatAttachmentPayload? in
+                guard case .ready(let uploaded) = item.state else { return nil }
+                return ChatAttachmentPayload(uploaded: uploaded)
+            }
+            let fullyUploaded = payloads.count == stage.batch.items.count
+            let queueOwnsPayload = entries.contains {
+                $0.id == stage.turnID && $0.stagedAttachments.isEmpty && $0.attachments == payloads
+            }
+            let pendingOwnsPayload = pendingSend?.queuedTurnID == stage.turnID &&
+                pendingSend?.attachments == payloads
+            let acceptedOwnsPayload = acceptedReceipt?.queuedTurnID == stage.turnID &&
+                acceptedReceipt?.attachmentPaths == Set(payloads.map(\.path))
+            if fullyUploaded && (queueOwnsPayload || pendingOwnsPayload || acceptedOwnsPayload) {
+                staleStageTurnIDs.insert(stage.turnID)
+            } else if !releasedTurnIDs.contains(stage.turnID) {
+                unresolvedStageFiles.insert(fileName)
+            }
+        }
+        var result = LocalStoreWriteResult.ok
+        for turnID in staleStageTurnIDs.sorted() {
+            let deleted = store.saveOutboxAttachment(turnID: turnID, value: nil)
+            if deleted.succeeded {
+                staleStageTurnIDs.remove(turnID)
+            } else {
+                storageHealth = .degraded(reason: deleted.failure?.rawValue ?? "diskWrite")
+                result = deleted
+            }
+        }
+        if !unresolvedStageFiles.isEmpty {
+            storageHealth = .degraded(reason: LocalStoreWriteFailure.corruptFile.rawValue)
+            return .failed(.corruptFile)
+        }
+        return result
+    }
+
+    mutating func preserveUnresolvedAttachmentStages(_ result: LocalStoreWriteResult) {
+        unresolvedStageFiles.insert("recovery-unreadable")
+        storageHealth = .degraded(reason: result.failure?.rawValue ?? "corruptFile")
     }
 }
 
