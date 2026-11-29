@@ -375,6 +375,17 @@ private func absoluteOffset(total: Int, before: Int?, limit: Int, returned: Int)
 // MARK: - JSON 解码
 
 private func gatewayDecodeTests() throws {
+    expect(GatewayDecodeError.missingArray("会话消息 data").localizedDescription.contains("数组字段"),
+           "raw decode diagnostics retain their internal detail")
+    expect(HermesErrorPresentation.userMessage(
+        for: GatewayDecodeError.missingArray("会话消息 data")) == HermesErrorPresentation.unreadableServerData,
+           "wire-format detail never reaches the presentation boundary")
+    expect(HermesErrorPresentation.userMessage(for: GatewayDecodeError.server("请稍后重试")) == "请稍后重试",
+           "server-provided user messages remain available")
+    expect(GatewayDecodeError.malformed("session_id=private").diagnosticCategory
+        == "gateway-decode:malformed",
+        "gateway diagnostic categories do not retain protocol payloads")
+
     // 会话列表：字段名与 SessionSummary 不同，且要过滤子代理/隐藏会话
     let sessionsJSON = """
     {"object":"list","data":[

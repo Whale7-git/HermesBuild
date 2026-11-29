@@ -38,16 +38,13 @@ func test(_ name: String, _ body: () throws -> Void) {
 }
 
 test("error_presentation") {
-    expect(GatewayDecodeError.missingArray("会话消息 data").localizedDescription.contains("数组字段"),
-           "raw decode diagnostics retain their internal detail")
-    expect(HermesErrorPresentation.userMessage(
-        for: GatewayDecodeError.missingArray("会话消息 data")) == HermesErrorPresentation.unreadableServerData,
-           "wire-format detail never reaches the presentation boundary")
     expect(HermesErrorPresentation.userMessage(
         for: ChatCoreError.malformed("session_id mismatch")) == HermesErrorPresentation.unreadableServerData,
            "protocol failures use one actionable user message")
-    expect(HermesErrorPresentation.userMessage(for: GatewayDecodeError.server("请稍后重试")) == "请稍后重试",
+    expect(HermesErrorPresentation.userMessage(for: ChatCoreError.server("请稍后重试")) == "请稍后重试",
            "server-provided user messages remain available")
+    expect(ChatCoreError.malformed("session_id=private").diagnosticCategory == "chat-core:malformed",
+           "diagnostic categories do not retain protocol payloads")
 }
 
 test("sse_basic") {

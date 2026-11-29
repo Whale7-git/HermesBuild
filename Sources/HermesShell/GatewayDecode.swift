@@ -28,6 +28,27 @@ enum GatewayDecodeError: Error, LocalizedError, Equatable {
     }
 }
 
+extension GatewayDecodeError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        switch self {
+        case .server(let detail):
+            return detail
+        default:
+            return HermesErrorPresentation.unreadableServerData
+        }
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .notObject: return "gateway-decode:not-object"
+        case .missingArray: return "gateway-decode:missing-array"
+        case .malformed: return "gateway-decode:malformed"
+        case .missingSessionID: return "gateway-decode:missing-session-id"
+        case .server: return "gateway-decode:server"
+        }
+    }
+}
+
 /// 网关（hermes-agent HTTP API）→ App 现有模型的唯一转换层。
 ///
 /// 网关的字段名和 WebUI 不同（`id` / `last_active` / `started_at` vs

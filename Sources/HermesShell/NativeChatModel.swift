@@ -543,13 +543,8 @@ final class NativeChatModel: ObservableObject {
     static func runtimeErrorCategory(_ error: Error) -> String {
         if let urlError = error as? URLError { return "url:\(urlError.code.rawValue)" }
         if error is CancellationError { return "cancelled" }
-        if let decode = error as? GatewayDecodeError {
-            if case .server = decode { return "gateway-decode:server" }
-            return "gateway-decode:\(String(reflecting: decode))"
-        }
-        if let core = error as? ChatCoreError {
-            if case .server = core { return "chat-core:server" }
-            return "chat-core:\(String(reflecting: core))"
+        if let presented = error as? HermesErrorPresentationProviding {
+            return presented.diagnosticCategory
         }
         return String(describing: type(of: error))
     }

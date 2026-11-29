@@ -280,6 +280,11 @@ enum ChatStreamingTailProof {
     }
 }
 
+protocol HermesErrorPresentationProviding: Error {
+    var userFacingMessage: String { get }
+    var diagnosticCategory: String { get }
+}
+
 enum ChatCoreError: Error, LocalizedError {
     case malformed(String)
     case server(String)
@@ -291,25 +296,32 @@ enum ChatCoreError: Error, LocalizedError {
     }
 }
 
+extension ChatCoreError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        switch self {
+        case .malformed:
+            return HermesErrorPresentation.unreadableServerData
+        case .server(let detail):
+            return detail
+        }
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .malformed: return "chat-core:malformed"
+        case .server: return "chat-core:server"
+        }
+    }
+}
+
 /// Errors keep their protocol detail for diagnostics, while the presentation
 /// boundary gives every user the same actionable recovery path.
 enum HermesErrorPresentation {
     static let unreadableServerData = "服务返回的数据无法读取，请刷新后重试。"
 
     static func userMessage(for error: Error) -> String {
-        if let decode = error as? GatewayDecodeError {
-            if case .server(let detail) = decode { return detail }
-            return unreadableServerData
-        }
-        if let core = error as? ChatCoreError {
-            switch core {
-            case .malformed:
-                return unreadableServerData
-            case .server(let detail):
-                return detail
-            }
-        }
-        return error.localizedDescription
+        (error as? HermesErrorPresentationProviding)?.userFacingMessage
+            ?? error.localizedDescription
     }
 }
 
