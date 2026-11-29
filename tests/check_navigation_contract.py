@@ -12,7 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 S = ROOT / "Sources/HermesShell"
 
 
-def violations(contents: dict[str, str]) -> list[str]:
+def violations(contents: dict[str, str], *, message_first: bool) -> list[str]:
+    queue_entry = ("ChatQueueManager(model: model, onNewConversation:" if message_first
+                   else "ChatQueueManager(model: model, onRecovery:")
+    recovery_action = ("OutboxDeliveryDetails(model: model" if message_first else "onRecovery()")
     required = {
         "RootView.swift": (
             "@StateObject private var unifiedCenter = UnifiedSessionModel()",
@@ -149,7 +152,7 @@ def violations(contents: dict[str, str]) -> list[str]:
         "NativeChatView+Panels.swift": (
             "dismissPanel(then: .locateMessage(id))",
             "dismissPanel(then: .latestMessage)",
-            "ChatQueueManager(model: model, onRecovery:",
+            queue_entry,
         ),
         "NativeChatModel+Send.swift": (
             "editing: queueEditingTurnID != nil",
@@ -424,7 +427,8 @@ def violations(contents: dict[str, str]) -> list[str]:
         failures.append("Chrome: external browser action was reintroduced")
     if "self.webURL =" in chat or "let webURL: URL" in chat:
         failures.append("NativeChatView: stale external URL initialization returned")
-    if "legacyBaseURL: api.webConsoleBaseURL.absoluteString" not in chat:
+    legacy_base_urls = ("gatewayBaseURL", "webConsoleBaseURL") if message_first else ("webConsoleBaseURL",)
+    if not any(f"legacyBaseURL: api.{name}.absoluteString" in chat for name in legacy_base_urls):
         failures.append("NativeChatView: attachment legacy base URL must survive")
     if ".onTapGesture { onSelect(session) }" not in contents.get("SessionTaskCenterView.swift", ""):
         failures.append("Task center: owner must handle a single dismissal before navigation")
@@ -433,10 +437,12 @@ def violations(contents: dict[str, str]) -> list[str]:
     if ".overlay {\n                if filtered.isEmpty" in contents.get("ChatNavigation.swift", ""):
         failures.append("Navigation: full-screen empty overlay intercepts actions")
     queue = contents.get("ChatQueueManager.swift", "")
+    if message_first and "case .recovery:" in contents.get("NativeChatView+Panels.swift", ""):
+        failures.append("Queue: duplicate recovery sheet returned")
     notice = contents.get("ChatMessageViews.swift", "")
     disclosure = notice.split("private var internalNoticeBubble: some View {")[-1].split("private var userBubble: some View {")[0]
     for token in ("model.queueClearRefusal", "hasSubmittingTurn",
-                  "model.queueRecoveryPaused", "onRecovery()",
+                  "model.queueRecoveryPaused", recovery_action,
                   "interactiveDismissDisabled(editingID != nil)",
                   "QueueEditorExitPolicy.needsDiscardConfirmation(",
                   ".alert(\"未保存队列修改\""):
@@ -473,7 +479,8 @@ def main() -> int:
         "NativeChatView+Notices.swift",
     )
     contents = {name: (S / name).read_text(encoding="utf-8") for name in names}
-    baseline_errors = violations(contents)
+    message_first = (S / "MessageOutbox.swift").is_file()
+    baseline_errors = violations(contents, message_first=message_first)
     if baseline_errors:
         print("NAVIGATION_CONTRACT_FAILED:")
         print("\n".join(baseline_errors))
@@ -541,13 +548,16 @@ def main() -> int:
         ("in-place queue editor", "ChatQueueManager.swift",
          "model.commitQueuedTurnEdit("),
     )
+    if message_first:
+        cases += (("single outbox recovery details", "ChatQueueManager.swift",
+                   "OutboxDeliveryDetails(model: model"),)
     for description, filename, fragment in cases:
         if fragment not in contents[filename]:
             raise AssertionError(f"fixture missing for {description}")
         altered = dict(contents)
         # Remove every matching binding: some routes have multiple valid entry points.
         altered[filename] = altered[filename].replace(fragment, "")
-        if not violations(altered):
+        if not violations(altered, message_first=message_first):
             raise AssertionError(f"gate failed to detect removed {description}")
 
     print("NAVIGATION_CONTRACT_PASS build198 routes, cross-instance tasks, "
