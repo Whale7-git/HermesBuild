@@ -123,6 +123,8 @@ enum TranscriptExporter {
         case .submitting: lines.append("> 投递状态：提交中，送达尚未确认。")
         case .accepted: lines.append("> 投递状态：服务端已受理，尚未与历史核对。")
         case .unconfirmed: lines.append("> 投递状态：结果待核对，可能尚未送达。")
+        case .queued: lines.append("> 投递状态：已保存在本机，等待提交。")
+        case .outboxUncertain: lines.append("> 投递状态：已保存在本机，尚不能确认是否送达。")
         }
         if generating { lines.append("> 回答状态：生成中，以下内容尚未完成。") }
         lines.append("")

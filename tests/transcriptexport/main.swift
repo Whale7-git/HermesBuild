@@ -301,7 +301,7 @@ test(15, "导出明确限定范围与缓存状态") {
     check(doc.markdown.contains("导出时仍在生成"), "生成中的导出是快照")
 }
 test(16, "投递状态与新附件引用不会丢失") {
-    for state in [ChatDeliveryState.submitting, .accepted, .unconfirmed] {
+    for state in [ChatDeliveryState.submitting, .accepted, .unconfirmed, .queued, .outboxUncertain] {
         var message = userMessage
         message.delivery = state
         message.attachmentPaths = ["/attachments/报告.pdf", "https://example.com/raw/photo.HEIC?token=not-a-mime"]
