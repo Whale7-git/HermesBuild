@@ -254,11 +254,18 @@ class SimulatorPlanTests(unittest.TestCase):
         self.assertIn(marker, add_instance)
         gateway_field = add_instance.split(marker, 1)[1].split(
             '// No WebUI fallback', 1)[0]
+        product_outbox = (root / "Sources" / "HermesShell" /
+                          "MessageOutbox.swift").is_file()
+        if product_outbox:
+            self.assertIn('"Gateway 访问密钥"', gateway_field)
+            self.assertIn('"新访问密钥（留空不变）"', gateway_field)
+        else:
+            self.assertIn("API_SERVER_KEY", gateway_field)
         self.assertIn(".textContentType(nil)", gateway_field)
         self.assertNotIn(".textContentType(.password)", gateway_field)
         login_settings = (root / "Sources" / "HermesShell" /
                           "LoginSettings.swift").read_text()
-        if (root / "Sources/HermesShell/MessageOutbox.swift").is_file():
+        if product_outbox:
             self.assertIn('SecureField("网关 API 密钥"', login_settings)
             self.assertIn(".textContentType(nil)", login_settings)
             self.assertNotIn(".textContentType(.password)", login_settings)
