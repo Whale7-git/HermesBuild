@@ -93,7 +93,7 @@ enum HomeAttachmentIntentPolicy {
     static func shouldOpen(_ intent: HomeAttachmentIntent,
                            available: Bool, presenting: Bool, readOnly: Bool,
                            recovering: Bool, importing: Bool) -> Bool {
-        var state = HomeAttachmentIntentState(pending: intent)
+        let state = HomeAttachmentIntentState(pending: intent)
         return state.shouldOpen(available: available, presenting: presenting,
                                 readOnly: readOnly, recovering: recovering, importing: importing)
     }

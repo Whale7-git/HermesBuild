@@ -21,6 +21,7 @@ final class ChatSessionObjects: ObservableObject {
     let presentation: UUID
     let registry: ConversationRuntimeRegistry
     let timeline: ChatTimelineProjection
+    let queueEditor = QueueEditorPresentationState()
     /// 与模型同一作用域键的草稿存储：输入框用它做防抖落盘。
     let draftStore: ChatDraftStore
     /// 进入会话时取一次的比例快照，整个会话（含宿主重建）都用这一份。
@@ -408,7 +409,7 @@ struct NativeChatView: View {
         .onChange(of: preparingAttachmentSend) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: model.canAcceptMessage) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: model.draftRecoveryUnreadable) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: activePanel) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: activePanel?.id) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: showAttachInfo) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: showRename) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: attachments.isImporting) { _, _ in presentHomeAttachmentIntentIfReady() }
@@ -451,7 +452,6 @@ struct NativeChatView: View {
               intent.owns(instanceID: app.historyInstanceID, accountScope: app.historyAccountScope,
                           sessionID: sessionID) else { return }
         if HomeAttachmentIntentPolicy.shouldOpen(intent,
-                consumed: consumedHomeAttachmentIntent,
                 available: objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
                 presenting: activePanel != nil || showAttachInfo || showRename,
                 readOnly: !model.canAcceptMessage || preparingAttachmentSend,

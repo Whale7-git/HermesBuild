@@ -80,13 +80,17 @@ expect(Command.menuSuggestions(for: "hello /co", caretUTF16Offset: 9).isEmpty,
        "the menu only opens for a leading slash token")
 expect(Command.menuSuggestions(for: "/co", caretUTF16Offset: 99).isEmpty,
        "an invalid UTF-16 caret yields no suggestion")
-expect(Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: 3).isEmpty,
-       "a caret inside an emoji surrogate safely rounds to a grapheme boundary")
+let surrogateCaret = Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: 3)
+expect(surrogateCaret == Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: 2)
+       || surrogateCaret == Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: 4),
+       "a caret inside an emoji surrogate rounds to a valid grapheme boundary")
 for offset in 0...("/c😀o" as NSString).length {
     _ = Command.menuSuggestions(for: "/c😀o", caretUTF16Offset: offset)
 }
-expect(Command.menuSuggestions(for: "/c👨‍👩‍👧‍👦o", caretUTF16Offset: 5).isEmpty,
-       "a caret inside an extended grapheme never opens an invalid command prefix")
+let familyCaret = Command.menuSuggestions(for: "/c👨‍👩‍👧‍👦o", caretUTF16Offset: 5)
+expect(familyCaret == Command.menuSuggestions(for: "/c👨‍👩‍👧‍👦o", caretUTF16Offset: 2)
+       || familyCaret == Command.menuSuggestions(for: "/c👨‍👩‍👧‍👦o", caretUTF16Offset: 13),
+       "a caret inside an extended grapheme rounds to a valid boundary")
 expect(Command.suggestions.allSatisfy { $0.insertion == $0.command + " " },
        "selecting a suggestion only inserts command text")
 

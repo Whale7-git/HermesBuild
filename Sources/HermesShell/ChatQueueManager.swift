@@ -4,10 +4,20 @@ import SwiftUI
 /// this view only supplies a complete, bounded surface for all queued turns.
 struct ChatQueueManager: View {
     @ObservedObject var model: NativeChatModel
+    @ObservedObject var editor: QueueEditorPresentationState
     var onNewConversation: (() -> Void)? = nil
-    @State private var editingID: String?
-    @State private var editingText = ""
-    @State private var editingOriginalText = ""
+    private var editingID: String? {
+        get { editor.editingID }
+        nonmutating set { editor.editingID = newValue }
+    }
+    private var editingText: String {
+        get { editor.editingText }
+        nonmutating set { editor.editingText = newValue }
+    }
+    private var editingOriginalText: String {
+        get { editor.editingOriginalText }
+        nonmutating set { editor.editingOriginalText = newValue }
+    }
     @State private var confirmDiscardEdit = false
     @State private var editingError = false
     @State private var confirmingClear = false
@@ -144,12 +154,8 @@ struct ChatQueueManager: View {
             // Empty/uncertain states are List rows. They must not cover
             // the auto-dispatch switch, toolbar, or queue action buttons.
             .interactiveDismissDisabled(editingID != nil)
-            .onDisappear {
-                // onDisappear can follow an already cancelled edit. Only the
-                // matching lease is released, without altering queued content
-                // or either independent source of automatic-dispatch pause.
-                if let id = editingID { model.cancelQueuedTurnEdit(id: id) }
-            }
+            // Closing the sheet detaches only its presentation. The session's
+            // editor lease and unsaved text remain intact for the next open.
             .alert("未保存队列修改", isPresented: $confirmDiscardEdit) {
                 Button("继续编辑", role: .cancel) {}
                 Button("放弃修改", role: .destructive) {
@@ -335,4 +341,13 @@ struct ChatQueueManager: View {
         }
         model.setQueuedTurns(next)
     }
+}
+
+/// Session-scoped presentation state. Dismissing the queue sheet cannot
+/// discard the editor lease or the user's uncommitted text.
+@MainActor
+final class QueueEditorPresentationState: ObservableObject {
+    @Published var editingID: String?
+    @Published var editingText = ""
+    @Published var editingOriginalText = ""
 }

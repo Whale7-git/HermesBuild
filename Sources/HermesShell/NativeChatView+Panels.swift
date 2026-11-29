@@ -201,7 +201,8 @@ extension NativeChatView {
         case .usage:
             ContextUsageView(usage: model.transcript.usage, contextStatus: model.transcript.contextStatus)
         case .queue:
-            ChatQueueManager(model: model, onNewConversation: { dismissPanel(then: .newSession) })
+            ChatQueueManager(model: model, editor: objects.queueEditor,
+                             onNewConversation: { dismissPanel(then: .newSession) })
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         case .navigation:
