@@ -197,7 +197,7 @@ struct ChatNavigationView: View {
                 } header: {
                     Text("导航范围")
                 } footer: {
-                    Text("列出已加载的问题、最终回答、工具过程和异常终态；加载更早消息后会继续出现。")
+                    Text("在已加载的消息中查找问题、回答、工具过程和回复中断提示。")
                 }
             }
             .searchable(text: $query, prompt: "查找问题")

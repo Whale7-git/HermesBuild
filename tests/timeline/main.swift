@@ -179,7 +179,7 @@ check(ChatToolSummary.statusLine(syntheticTools, allowsRunning: true)
       == "178 成功 · 1 失败 · 1 执行中",
       "long running tool timeline shows precise success/failure/pending counts")
 check(ChatToolSummary.statusLine(syntheticTools, allowsRunning: false)
-      == "178 成功 · 1 失败 · 1 待核对",
+      == "178 成功 · 1 失败 · 1 结果未确认",
       "a disconnected 180-tool timeline never labels old unfinished calls as active")
 check(ChatExecutionPresentation.title(messageCount: 3, toolItems: syntheticTools,
                                       allowsRunning: false).contains("失败"),
@@ -189,9 +189,9 @@ let unresolvedProcess = [
     ChatToolSummary.Item(name: "waiting_tool", done: false, isError: false)
 ]
 check(ChatExecutionPresentation.title(messageCount: 1, toolItems: unresolvedProcess,
-                                      allowsRunning: false).contains("待核对"),
+                                      allowsRunning: false).contains("结果未确认"),
       "unconfirmed historical tool status is never displayed as completed")
-check(ChatToolSummary.title(unresolvedProcess, allowsRunning: false).contains("待核对"),
+check(ChatToolSummary.title(unresolvedProcess, allowsRunning: false).contains("结果未确认"),
       "tool group alone also refuses a false success status")
 var anchorProbe = ChatTranscript()
 anchorProbe.messages = [ChatMessage(id: "u1", role: "user", content: "问题", timestamp: 1)]

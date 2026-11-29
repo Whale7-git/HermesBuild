@@ -147,6 +147,6 @@ func runQueuePresentationTests() {
     precondition(ChatQueuedDelivery.waiting.statusLabel == nil, "waiting queue is quiet")
     precondition(ChatQueuedDelivery.submitting.statusLabel == "正在提交",
                  "submitting queue state is visible")
-    precondition(ChatQueuedDelivery.uncertain.statusLabel == "结果待核对",
+    precondition(ChatQueuedDelivery.uncertain.statusLabel == "发送结果未确认",
                  "uncertain queue state asks for attention")
 }

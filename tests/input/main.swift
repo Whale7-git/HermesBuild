@@ -54,6 +54,12 @@ expect(!ChatComposerActionPolicy.showsStop(running: false),
 expect(!ChatComposerActionPolicy.showsSend(running: true, sendEnabled: false,
                                            hasReadyAttachments: false),
        "empty running composer hides send")
+expect(ChatComposerActionPolicy.showsActionRail(readOnly: true, running: true),
+       "Unreadable local draft or Outbox must leave the active reply's Stop action visible")
+expect(!ChatComposerActionPolicy.showsActionRail(readOnly: true, running: false),
+       "Read-only idle composer has no available rail actions")
+expect(ChatComposerActionPolicy.showsActionRail(readOnly: false, running: false),
+       "Writable idle composer keeps the draft action rail")
 expect(ChatComposerActionPolicy.showsStop(running: true),
        "empty running composer always exposes stop, even before a stream id")
 expect(ChatComposerActionPolicy.showsSend(running: true, sendEnabled: true,

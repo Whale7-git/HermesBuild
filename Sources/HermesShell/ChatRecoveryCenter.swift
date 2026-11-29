@@ -33,7 +33,7 @@ struct OutboxDeliveryDetails: View {
                                 }
                                 resultText = restored
                                     ? "已重新读取本地记录，请查看同步结果。"
-                                    : "仍有恢复记录不可读；原文件与安全锁已保留。"
+                                    : "仍有本地记录无法读取。原文件已保留，请稍后重试。"
                             }
                         } label: {
                             Label("重新读取并同步", systemImage: "arrow.clockwise")
@@ -48,7 +48,7 @@ struct OutboxDeliveryDetails: View {
                 }
                 if model.pendingRecoveryUnreadable {
                     Section("发送恢复记录不可读") {
-                        Text("为避免重复发送，当前暂停提交。请先查看服务端历史；放弃记录不会停止或撤销服务端任务。")
+                        Text("请先同步消息，确认旧消息是否已送达。放弃本地记录不会停止正在进行的回复。")
                             .font(.subheadline).foregroundStyle(.secondary)
                         Button("已确认消息状态，放弃本地记录", role: .destructive) {
                             confirmAbandonUnreadable = true
@@ -62,7 +62,7 @@ struct OutboxDeliveryDetails: View {
                                 (model.hasPendingSend ? "上一条消息的发送结果尚未确认" : "没有待确认的消息"),
                               detail: model.hasPendingSend
                                 ? "同步仅查看历史；在确认之前不会重复发送。"
-                                : "普通发送没有留下未决记录。")
+                                : "需要确认是否送达的消息会显示在这里。")
                     if model.hasPendingSend {
                         Button {
                             reconcile()
@@ -150,7 +150,7 @@ struct OutboxDeliveryDetails: View {
                               title: model.cachedHistoryDate == nil ? "历史缓存正常" : "正在使用本地历史",
                               detail: model.cachedHistoryDate == nil
                                 ? "打开会话时先显示本地历史，再同步最新内容。"
-                                : "正在同步最新内容，完成后可继续发送。")
+                                : "正在显示本地历史，可以继续保存新消息。")
                     if model.unknownResolutionRunID != nil {
                         Button("检查能否恢复原会话") {
                             Task {
@@ -297,7 +297,7 @@ struct OutboxDeliveryDetails: View {
                     Task {
                         let settled = await model.confirmUnknownRunResolution(offer)
                         resultText = settled ? "任务状态已恢复，消息已同步。" :
-                            "暂时无法确认恢复结果，原消息和发送限制已保留。"
+                            "暂时无法确认恢复结果，原消息已保留，自动发送仍暂停。"
                     }
                 }
                 Button("取消", role: .cancel) { unknownResolutionOffer = nil }
@@ -351,7 +351,7 @@ struct OutboxDeliveryDetails: View {
             reconciling = false
             switch result {
             case .delivered: resultText = "已在历史中找到消息，不会重复发送。"
-            case .absent: resultText = "服务端历史中没有找到这条发送；返回会话后可选择重发或放弃。"
+            case .absent: resultText = "已确认这条消息未送达。返回会话可重试或隐藏这条记录。"
             case .failed: resultText = model.pendingDeliveryIsVerified
                 ? "消息已送达，尚未确认任务结束。可按服务端实际状态处理。"
                 : "暂时无法确认发送结果。未重复发送，请稍后再试。"
