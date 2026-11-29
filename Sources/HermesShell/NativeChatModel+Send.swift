@@ -292,7 +292,6 @@ extension NativeChatModel {
         streamID = run
         flush()
         attach(streamID: run)
-        requestOutboxDispatch()
         return true
     }
 

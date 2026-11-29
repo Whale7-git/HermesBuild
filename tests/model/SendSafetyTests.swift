@@ -35,6 +35,8 @@ import Foundation
     var canonicalFIFO = false
     var carriesRunSubmissionIdentity: Bool { canonicalFIFO }
     var separatesRunAndHistory: Bool { canonicalFIFO }
+    var holdCanonicalStart = false
+    var pendingCanonicalStart: CheckedContinuation<Void, Never>?
     var canonicalSubmissionKeys: [String] = []
     var acceptedFIFO: [String] = []
     var adoptedFIFO: [String] = []
@@ -105,6 +107,9 @@ import Foundation
                 throw NativeChatServiceError.submissionIdentityUnsupported
             }
             canonicalSubmissionKeys.append(key)
+            if holdCanonicalStart {
+                await withCheckedContinuation { pendingCanonicalStart = $0 }
+            }
         } else if submissionKey != nil {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
@@ -507,17 +512,27 @@ import Foundation
             sessionID: "s", defaults: defaults, fileStore: files)
         let service = SendSafetyService()
         service.canonicalFIFO = true
+        service.holdCanonicalStart = true
         let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
         await model.load()
         model.draft = "first"
         let firstAccepted = await model.acceptMessage()
         precondition(firstAccepted)
+        try await ModelTests.eventually { service.pendingCanonicalStart != nil }
+        model.draft = "second"
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted && service.startCalls == 0 &&
+                     model.queuedTurns.map(\.text) == ["first", "second"],
+                     "local acceptance must not wait for the first POST receipt")
+        service.holdCanonicalStart = false
+        let continuation = service.pendingCanonicalStart
+        service.pendingCanonicalStart = nil
+        continuation?.resume()
         try await ModelTests.eventually { model.streamID == "run-1" && model.running }
-        for text in ["second", "third"] {
-            model.draft = text
-            let accepted = await model.acceptMessage()
-            precondition(accepted)
-        }
+        try await ModelTests.eventually { model.queuedTurns.map(\.acceptedRunID) == ["run-2"] }
+        model.draft = "third"
+        let thirdAccepted = await model.acceptMessage()
+        precondition(thirdAccepted)
         try await ModelTests.eventually { model.queuedTurns.map(\.acceptedRunID) == ["run-2", "run-3"] }
         precondition(service.active == "run-1" && model.activeTurnRecovery?.runID == "run-1" &&
                      service.startCalls == 3 && service.canonicalSubmissionKeys.count == 3 &&

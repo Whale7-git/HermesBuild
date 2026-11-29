@@ -2057,6 +2057,11 @@ extension NativeChatModel {
                 }
             }
         }
+        // Messages admitted while the initial POST was awaiting its receipt
+        // (or while disconnected) must not need another tap to reach FIFO.
+        // The dispatcher still checks the exact Run, pause, receipt and
+        // authenticated canonical capabilities before any network mutation.
+        requestOutboxDispatch()
     }
 
 

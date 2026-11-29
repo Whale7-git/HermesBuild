@@ -13,7 +13,7 @@ This is a personal iOS repository. Read the live `main` HEAD, `release.json`, co
 
 - Bundle ID stays `com.whale7.hermes`; preserve per-instance/account Keychain boundaries.
 - Never ship credentials, private logs, auth headers, real messages, signing keys, SDKs, IPA binaries or generated build directories in Git.
-- Preserve at-most-once original POST, accepted Run/Session identity, user-owned queue pause, safe STOP semantics, message scroll anchors, attachment isolation and non-replay on uncertainty.
+- Preserve at-most-once **execution**, accepted Run/Session identity, user-owned queue pause, safe STOP semantics, message scroll anchors and attachment isolation. Never automatically repeat a non-idempotent or ambiguous original POST. A durable Outbox admission may retry an identical request only when the authenticated deployment explicitly proves durable idempotency, the reservation is still within its retention window with a conservative timeout margin, and origin, credential scope, session, submission key and entire request payload are unchanged. Reconfirm capability and current ownership before retrying; bound attempts and never fall back to an unkeyed request. After process restart, do not retry unless a durable exact-request and scope contract has been implemented and verified.
 - On high-risk changes, write focused deterministic regressions and independently review side effects. Report results honestly; a successful compile is not proof of runtime correctness.
 
 ## Nonblocking diagnostics
