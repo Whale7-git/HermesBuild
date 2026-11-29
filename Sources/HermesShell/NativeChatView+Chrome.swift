@@ -165,7 +165,7 @@ extension NativeChatView {
                 Divider()
                 Button {
                     composerFocused = false
-                    showRecoveryCenter = true
+                    showQueueManager = true
                 } label: {
                     Label(recoveryMenuTitle, systemImage: "lifepreserver")
                 }
@@ -253,7 +253,7 @@ extension NativeChatView {
             || model.localPersistenceIssue != nil {
             return "恢复与本地数据"
         }
-        return "恢复中心"
+        return "待发送消息与本地数据"
     }
 
     /// 标题以 AppState 的会话表为准：改名成功后立即回显，不必等页面重建。

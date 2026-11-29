@@ -3,9 +3,8 @@ import SwiftUI
 /// One place for all recoverable local state. It deliberately exposes actions
 /// that already exist in the chat model instead of introducing a second send
 /// or reconciliation path.
-struct ChatRecoveryCenter: View {
+struct OutboxDeliveryDetails: View {
     @ObservedObject var model: NativeChatModel
-    var onManageQueue: () -> Void
     var onNewConversation: (() -> Void)? = nil
     @State private var confirmNewConversation = false
     @State private var unknownResolutionOffer: UnknownRunResolutionOffer?
@@ -17,14 +16,11 @@ struct ChatRecoveryCenter: View {
     @State private var confirmPendingEnded = false
     @State private var confirmAbandonCorruptActive = false
     @State private var reconciling = false
-    @State private var queueRecoveryID: String?
     @State private var resultText: String?
     @State private var remoteRecoveryCapabilities: RunRecoveryCapabilities?
-    private var queueStatus: ChatQueueStatus { ChatQueueStatus(turns: model.queuedTurns) }
 
     var body: some View {
-        NavigationStack {
-            List {
+        List {
                 if model.recoveryRecordsUnreadable {
                     Section("重新读取恢复记录") {
                         Text("本地记录暂不可读。请先尝试恢复，再同步会话；不要重复发送。")
@@ -89,47 +85,8 @@ struct ChatRecoveryCenter: View {
                     }
                 }
 
-                Section("消息队列") {
-                    statusRow(icon: model.queuedTurns.isEmpty ? "tray" : "text.line.first.and.arrowtriangle.forward",
-                              color: model.queuePersistenceFailed || queueStatus.needsAttention
-                                ? AppTheme.warning : AppTheme.accent,
-                              title: model.queueRecoveryUnreadable ? "队列记录不可读" :
-                                (model.queuedTurns.isEmpty ? "消息队列为空" : queueStatus.summary),
-                              detail: model.queueRecoveryUnreadable
-                                ? "已保留原队列文件；重新读取成功前不能修改。"
-                                : model.queuePersistenceFailed
-                                ? "排队消息尚未确认保存；当前打开的会话仍保留它们。"
-                                : (model.queuedTurns.isEmpty
-                                   ? "没有跨会话遗留的排队消息。"
-                                   : (queueStatus.needsAttention
-                                      ? "队首消息尚未确认送达；不会自动重发。"
-                                      : "重试前会先确认是否已送达，避免重复发送。")))
-                    if let turn = model.queuedTurns.first {
-                        Button {
-                            recoverQueue(turn)
-                        } label: {
-                            HStack {
-                                Label(queueRecoveryID == turn.id ? "正在同步…"
-                                      : (turn.delivery == .uncertain ? "确认后重试首条" : "发送首条"),
-                                      systemImage: "arrow.clockwise")
-                                Spacer()
-                                if queueRecoveryID == turn.id {
-                                    ProgressView().controlSize(.small)
-                                }
-                            }
-                            .frame(minHeight: 44)
-                        }
-                        .disabled(queueRecoveryID != nil || turn.delivery == .submitting
-                                  || (turn.delivery != .uncertain && !model.canSend))
-                    }
-                    Button {
-                        dismiss()
-                        onManageQueue()
-                    } label: {
-                        Label("打开消息队列", systemImage: "list.bullet.rectangle")
-                            .frame(minHeight: 44)
-                    }
-                    if model.queuePersistenceFailed && !model.queueRecoveryUnreadable {
+                if model.queuePersistenceFailed && !model.queueRecoveryUnreadable {
+                    Section("消息保存") {
                         Button {
                             Task {
                                 let result = model.retryQueuePersistence()
@@ -353,7 +310,7 @@ struct ChatRecoveryCenter: View {
             } message: {
                 Text("旧任务是否结束仍不确定。新会话不会重发旧消息，也不会清除旧会话的记录。")
             }
-            .navigationTitle("恢复中心")
+            .navigationTitle("发送与本地数据")
             .navigationBarTitleDisplayMode(.inline)
             .task {
                 // Read-only capability discovery on the exact backend object.
@@ -366,7 +323,6 @@ struct ChatRecoveryCenter: View {
                     Button("完成") { dismiss() }
                 }
             }
-        }
     }
 
     private func statusRow(icon: String, color: Color, title: String, detail: String) -> some View {
@@ -400,22 +356,6 @@ struct ChatRecoveryCenter: View {
                 ? "消息已送达，尚未确认任务结束。可按服务端实际状态处理。"
                 : "暂时无法确认发送结果。未重复发送，请稍后再试。"
             }
-        }
-    }
-
-    private func recoverQueue(_ turn: ChatQueuedTurn) {
-        queueRecoveryID = turn.id
-        resultText = nil
-        Task {
-            let accepted = await model.dispatchSelectedQueuedTurn(id: turn.id)
-            if accepted {
-                resultText = "服务端已接收所选消息，队列已更新。"
-            } else {
-                resultText = model.queuedTurns.contains(where: { $0.id == turn.id })
-                    ? "所选消息仍在队列中，未确认送达，也没有自动重复发送。"
-                    : "所选消息记录已变化；未再次提交，请查看会话状态。"
-            }
-            queueRecoveryID = nil
         }
     }
 

@@ -373,7 +373,7 @@ extension NativeChatView {
     private func performNoticeAction(_ action: ChatNoticeAction) {
         if action == .details {
             composerFocused = false
-            showRecoveryCenter = true
+            showQueueManager = true
             return
         }
         guard !noticeChecking else { return }

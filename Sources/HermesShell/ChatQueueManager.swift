@@ -4,7 +4,7 @@ import SwiftUI
 /// this view only supplies a complete, bounded surface for all queued turns.
 struct ChatQueueManager: View {
     @ObservedObject var model: NativeChatModel
-    var onRecovery: (() -> Void)? = nil
+    var onNewConversation: (() -> Void)? = nil
     @State private var editingID: String?
     @State private var editingText = ""
     @State private var editingOriginalText = ""
@@ -46,7 +46,7 @@ struct ChatQueueManager: View {
                             Text(editingID != nil
                                  ? "保存或取消不会自动发送这条消息。"
                                  : (recoveryLocked
-                                    ? "上一条回复或发送结果尚未确认。队列已暂停，你的手动暂停设置不会改变。"
+                                    ? "上一条消息的结果还未确认，新消息仍会保存在设备。"
                                     : (model.queueAutomaticDispatchPaused
                                         ? "已按你的设置手动暂停自动续发。"
                                         : "当前回复结束后，将按顺序自动发送。")))
@@ -63,14 +63,13 @@ struct ChatQueueManager: View {
                                 ? "请先同步发送状态，确认后才能继续队列"
                                 : (editingID != nil ? "请先保存或取消队列编辑" : ""))
                     }
-                    if recoveryLocked, let onRecovery {
-                        Button("查看恢复状态", systemImage: "checkmark.shield") {
-                            onRecovery()
-                        }
-                        .disabled(editingID != nil)
-                        .frame(minHeight: 44, alignment: .leading)
-                        .accessibilityHint("打开恢复中心查看发送状态，不会自动重发消息")
+                    NavigationLink {
+                        OutboxDeliveryDetails(model: model, onNewConversation: onNewConversation)
+                    } label: {
+                        Label("发送与本地数据", systemImage: "checkmark.shield")
                     }
+                    .disabled(editingID != nil)
+                    .accessibilityHint("查看消息送达情况和本地保存问题，不会自动重发消息")
                     if let refusal = model.queueClearRefusal {
                         Label(refusal, systemImage: "exclamationmark.triangle")
                             .font(.caption)
@@ -211,7 +210,7 @@ struct ChatQueueManager: View {
                 } label: {
                     Label("编辑", systemImage: "square.and.pencil")
                 }
-                .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil)
+                .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil)
                 .accessibilityHint(turn.delivery == .uncertain
                     ? "发送结果未确认；确认未送达后才能编辑"
                     : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
@@ -230,7 +229,7 @@ struct ChatQueueManager: View {
                               ? "arrow.clockwise" : "paperplane")
                 }
                 .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
-                          || (turn.delivery != .uncertain && !canDispatch))
+                          || model.attachmentPreparationID != nil || (turn.delivery != .uncertain && !canDispatch))
             }
             .font(.caption)
             .buttonStyle(.borderless)

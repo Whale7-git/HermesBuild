@@ -27,10 +27,6 @@ extension NativeChatView {
         get { activePanel?.id == "queue" }
         nonmutating set { setPanel(.queue, shown: newValue) }
     }
-    var showRecoveryCenter: Bool {
-        get { activePanel?.id == "recovery" }
-        nonmutating set { setPanel(.recovery, shown: newValue) }
-    }
     var showMessageNavigation: Bool {
         get { activePanel?.id == "navigation" }
         nonmutating set { setPanel(.navigation, shown: newValue) }
@@ -205,12 +201,7 @@ extension NativeChatView {
         case .usage:
             ContextUsageView(usage: model.transcript.usage, contextStatus: model.transcript.contextStatus)
         case .queue:
-            ChatQueueManager(model: model, onRecovery: { showPanel(.recovery) })
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        case .recovery:
-            ChatRecoveryCenter(model: model, onManageQueue: { showPanel(.queue) },
-                onNewConversation: { dismissPanel(then: .newSession) })
+            ChatQueueManager(model: model, onNewConversation: { dismissPanel(then: .newSession) })
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         case .navigation:
@@ -238,7 +229,6 @@ extension NativeChatView {
             ShareSheet(items: [file.url], lifetime: file.lifetime) { setPanel(.share(file), shown: false) }
         case .task:
             ChatTaskPanel(model: model, onQueue: { showPanel(.queue) },
-                          onRecovery: { showPanel(.recovery) },
                           onLocateTool: { dismissPanel(then: .locateTool($0)) })
                 .presentationDetents([.medium, .large])
         case .info:
