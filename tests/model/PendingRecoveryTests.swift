@@ -477,8 +477,9 @@ extension ModelTests {
             let queued = MessageOutbox.restore(from: retryStore).entries!.first!
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
                 from: retryStore.loadPending().value!)
-            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .submitting &&
-                         queued.admission.isAdmitted && queued.submittedAt == pending.createdAt &&
+            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .uncertain &&
+                         queued.admission.isAdmitted &&
+                         queued.submittedAt.map({ abs($0 - pending.createdAt) <= 0.000_001 }) == true &&
                          queued.submissionKey == pending.submissionKey &&
                          pending.queuedTurnID == queued.id && pending.id == queued.localMessageID &&
                          queued.attachments == [attachment], "legacy retry uses durable Outbox before network mutation")

@@ -767,6 +767,7 @@ final class NativeChatModel: ObservableObject {
         if stageCleanupFailed {
             error = "已确认消息送达；本地附件暂存尚未清理，请重新验证队列写入。"
         }
+        clearRecoveryPauseAfterQueueProof()
         return true
     }
 
@@ -1035,6 +1036,7 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .pendingSend)
         pendingHistoryWalk = nil
         pendingAbsent = false
+        clearRecoveryPauseAfterQueueProof()
         return true
     }
 
