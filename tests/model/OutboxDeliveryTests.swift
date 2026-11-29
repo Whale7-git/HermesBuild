@@ -269,10 +269,16 @@ extension ModelTests {
             recovered.attachments == reserved.attachments &&
             recovered.composerText == reserved.composerText,
             "cold recovery preserves the exact request content and attachments")
-        precondition(recovered.historyEnd == reserved.historyEnd &&
-            recovered.knownIDs == reserved.knownIDs &&
-            recovered.createdAt == reserved.submittedAt,
-            "cold recovery preserves the exact delivery evidence and timestamp")
+        precondition(recovered.historyEnd == reserved.historyEnd,
+            "cold recovery preserves the exact history boundary " +
+                "recovered=\(String(describing: recovered.historyEnd)) " +
+                "reserved=\(String(describing: reserved.historyEnd))")
+        precondition(recovered.knownIDs == reserved.knownIDs,
+            "cold recovery preserves the exact known IDs " +
+                "recovered=\(recovered.knownIDs.sorted()) reserved=\(reserved.knownIDs.sorted())")
+        precondition(recovered.createdAt == reserved.submittedAt,
+            "cold recovery preserves the exact submission timestamp " +
+                "recovered=\(recovered.createdAt) reserved=\(String(describing: reserved.submittedAt))")
         let replay = await reopened.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
             store.loadOutboxAttachment(turnID: original.id).value != nil &&
