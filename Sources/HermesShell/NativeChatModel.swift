@@ -993,7 +993,7 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable,
               pendingSend == nil, activeTurnRecovery == nil,
               let turn = queuedTurns.first, turn.delivery == .uncertain, turn.steerRunID == nil,
-              let key = turn.submissionKey, turn.hasRecoveryEvidence,
+              let key = turn.submissionKey,
               RunSubmissionIdentity.valid(key), let submittedAt = turn.submittedAt else { return }
         let pending = PendingSend(id: turn.admittedAt == nil ? "local-recovered-" + turn.id : turn.localMessageID, text: turn.text,
             attachments: turn.attachments, composerText: turn.composerText,
