@@ -1332,6 +1332,21 @@ typealias HermesBackend = NativeChatService
         } catch {
             precondition("\(error)".contains("x"),"server error text preserved")
         }
+        do {
+            _ = try ModelCatalog(data: Data(
+                #"{"error":"模型目录失败\nAuthorization: Bearer secret-token"}"#.utf8))
+            precondition(false, "dirty error payload must still throw")
+        } catch let error as ModelCatalogError {
+            precondition("\(error)".contains("secret-token"),
+                         "model catalog diagnostics retain the raw server detail")
+            let presented = HermesErrorPresentation.userMessage(for: error)
+            precondition(!presented.contains("secret-token") &&
+                !presented.contains("\n") && presented.contains("[已隐藏]") &&
+                error.diagnosticCategory == "model-catalog:server",
+                         "model catalog server errors use the sanitized display boundary")
+        } catch {
+            precondition(false, "model catalog error type must survive")
+        }
         // ---- A01: rename 在途时切实例，旧结果不得写回新实例的列表 ----
         HermesAPI.holdRenames = true
         let raceA = HermesInstance(name:"Race A",baseURL:"https://race-a.example", backend: .gateway, apiKey: "test-fixture")

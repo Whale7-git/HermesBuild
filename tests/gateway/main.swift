@@ -73,6 +73,18 @@ func gatewayModelCatalogTests() throws {
     expectThrows("missing providers throws") {
         _ = try GatewayModelCatalog.options(Data(#"{"model":"m"}"#.utf8))
     }
+    do {
+        _ = try GatewayModelCatalog.options(
+            Data(#"{"error":"目录读取失败\nAuthorization: Bearer secret-token"}"#.utf8))
+        expect(false, "dirty catalog error throws")
+    } catch {
+        expect(error.localizedDescription.contains("secret-token"),
+               "catalog diagnostics retain the raw server detail")
+        let presented = HermesErrorPresentation.userMessage(for: error)
+        expect(!presented.contains("secret-token") && !presented.contains("\n") &&
+            presented.contains("[已隐藏]"),
+               "catalog server errors are sanitized at the display boundary")
+    }
 }
 
 // MARK: - 会话本地过滤
@@ -385,6 +397,30 @@ private func gatewayDecodeTests() throws {
     expect(GatewayDecodeError.malformed("session_id=private").diagnosticCategory
         == "gateway-decode:malformed",
         "gateway diagnostic categories do not retain protocol payloads")
+    do {
+        _ = try GatewayDecode.sessions(Data(#"{"error":"list failed\nCookie: session=abc"}"#.utf8))
+        expect(false, "dirty session-list error throws")
+    } catch {
+        expect(error.localizedDescription.contains("Cookie: session=abc"),
+               "session-list diagnostics retain the raw server detail")
+        let presented = HermesErrorPresentation.userMessage(for: error)
+        expect(!presented.contains("session=abc") && !presented.contains("\n") &&
+            presented.contains("[已隐藏]"),
+               "session-list server errors are sanitized at the display boundary")
+    }
+    do {
+        _ = try GatewayDecode.snapshot(
+            Data(#"{"error":"history failed\nAuthorization: Bearer secret-token"}"#.utf8),
+            offset: 0)
+        expect(false, "dirty history error throws")
+    } catch {
+        expect(error.localizedDescription.contains("secret-token"),
+               "history diagnostics retain the raw server detail")
+        let presented = HermesErrorPresentation.userMessage(for: error)
+        expect(!presented.contains("secret-token") && !presented.contains("\n") &&
+            presented.contains("[已隐藏]"),
+               "history server errors are sanitized at the display boundary")
+    }
 
     // 会话列表：字段名与 SessionSummary 不同，且要过滤子代理/隐藏会话
     let sessionsJSON = """

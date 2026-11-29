@@ -45,6 +45,61 @@ test("error_presentation") {
            "server-provided user messages remain available")
     expect(ChatCoreError.malformed("session_id=private").diagnosticCategory == "chat-core:malformed",
            "diagnostic categories do not retain protocol payloads")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        "第一行\n第二行\t结束\u{0}") == "第一行 第二行 结束",
+        "server notices collapse line breaks and drop control characters")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        "\u{202E}token: abc\u{200B}") == "token: [已隐藏]",
+        "bidi and zero-width controls are removed before value redaction")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        "Authorization: Bearer secret-token") == "Authorization: [已隐藏]",
+        "authorization headers never reach the display boundary")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        "Cookie: session=abc; theme=dark") == "Cookie: [已隐藏]",
+        "cookie values never reach the display boundary")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        "https://example.test/path?token=abc&x=1")
+        == "https://example.test/path?token=[已隐藏]&x=1",
+        "URL query credentials are redacted")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        "https://example.test/path?key=abc&x=1")
+        == "https://example.test/path?key=[已隐藏]&x=1",
+        "generic URL key query credentials are redacted")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        #"{"token":"abc","password":"def","api_key":"ghi"}"#)
+        == #"{"token":"[已隐藏]","password":"[已隐藏]","api_key":"[已隐藏]"}"#,
+        "quoted JSON credential values are redacted")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        #"{"access_token":"a","refresh_token":"b","client_secret":"c","session_key":"d","key":"e"}"#)
+        == #"{"access_token":"[已隐藏]","refresh_token":"[已隐藏]","client_secret":"[已隐藏]","session_key":"[已隐藏]","key":"[已隐藏]"}"#,
+        "every quoted credential key uses the same fail-closed JSON rule")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        #"{"message":"token count is three","author":"tokenization"}"#)
+        == #"{"message":"token count is three","author":"tokenization"}"#,
+        "credential redaction does not rewrite ordinary words or keys")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        #"{"authorization":"Bearer abc","message":"ok"}"#)
+        == #"{"authorization":"[已隐藏]","message":"ok"}"#,
+        "quoted authorization values are redacted without dropping surrounding JSON")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        #"{"Authorization":"custom-scheme abc","Cookie":"a=1","Set-Cookie":"b=2"}"#)
+        == #"{"Authorization":"[已隐藏]","Cookie":"[已隐藏]","Set-Cookie":"[已隐藏]"}"#,
+        "authorization and cookie JSON keys are redacted case-insensitively")
+    expect(HermesErrorPresentation.sanitizedServerMessage(
+        #"{"authorization":"custom \"quoted\" secret","message":"ok"}"#)
+        == #"{"authorization":"[已隐藏]","message":"ok"}"#,
+        "escaped JSON string values are redacted without leaking their suffix")
+    expect(HermesErrorPresentation.sanitizedServerMessage("\n\t\u{202E}\u{200B}")
+        == HermesErrorPresentation.serverFailure,
+        "empty server notices use the fixed actionable fallback")
+    let longServerMessage = String(repeating: "中", count: 200)
+    let truncated = HermesErrorPresentation.sanitizedServerMessage(longServerMessage)
+    expect(truncated.utf8.count <= 240 && truncated.hasSuffix("…"),
+           "long server notices are truncated at a character boundary")
+    expect(HermesErrorPresentation.sanitizedServerMessage(truncated) == truncated,
+           "server notice sanitization is idempotent")
+    expect(HermesErrorPresentation.sanitizedServerMessage("请稍后重试") == "请稍后重试",
+           "clean actionable server text remains unchanged")
 }
 
 test("sse_basic") {
@@ -155,10 +210,16 @@ test("snapshot_errors") {
         expect(threw, "malformed envelope \(index) throws")
     }
     do {
-        _ = try snapshot(#"{"error":"Unauthorized","status":401}"#)
+        _ = try snapshot(#"{"error":"Unauthorized\nAuthorization: Bearer secret-token","status":401}"#)
         expect(false, "401 error throws")
     } catch {
         expect(error.localizedDescription.contains("Unauthorized"), "401 reason preserved")
+        expect(error.localizedDescription.contains("Authorization: Bearer secret-token"),
+               "raw server diagnostic remains available to logs")
+        let presented = HermesErrorPresentation.userMessage(for: error)
+        expect(presented.contains("[已隐藏]") && !presented.contains("secret-token") &&
+            !presented.contains("\n"),
+               "history server errors are sanitized at the display boundary")
     }
 }
 
@@ -430,7 +491,19 @@ test("transcript_terminal") {
     expect(nested.terminal && nested.failure?.contains("Denied") == true, "nested error message")
     var empty = ChatTranscript()
     try empty.apply(frame("apperror", ""))
-    expect(empty.terminal && !(empty.failure ?? "").isEmpty, "empty error never silently succeeds")
+    expect(empty.terminal && empty.failure == "回复失败，请稍后重试。",
+           "empty error uses one actionable fallback")
+    var dirty = ChatTranscript()
+    try dirty.apply(frame("apperror",
+        #"{"label":"Gateway\nfailed","message":"Authorization: Bearer secret-token","hint":"token=abc"}"#,
+        "dirty"))
+    let dirtyFailure = dirty.failure ?? ""
+    expect(dirty.terminal && !dirtyFailure.contains("\n") &&
+        !dirtyFailure.contains("secret-token") && !dirtyFailure.contains("token=abc") &&
+        dirtyFailure.contains("[已隐藏]"),
+           "SSE errors pass through the same sanitized display boundary")
+    expect(dirty.notices.last?.message == dirtyFailure,
+           "the failure notice carries the same sanitized value")
     var failedEnd = ChatTranscript()
     try failedEnd.apply(frame("stream_end", #"{"status":"failed"}"#))
     expect(failedEnd.terminal && failedEnd.failure?.contains("failed") == true, "failed stream_end is not success")

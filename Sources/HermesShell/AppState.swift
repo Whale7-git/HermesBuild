@@ -2609,3 +2609,24 @@ struct DormantRuntimeAdmission {
         }
     }
 }
+
+/// Model catalog errors originate in a server response, but `Models.swift`
+/// remains independently compilable for storage-only test targets. Attach the
+/// shared presentation contract where both types are available.
+extension ModelCatalogError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        switch self {
+        case .malformed:
+            return "模型目录格式无法识别"
+        case .server(let detail):
+            return HermesErrorPresentation.sanitizedServerMessage(detail)
+        }
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .malformed: return "model-catalog:malformed"
+        case .server: return "model-catalog:server"
+        }
+    }
+}

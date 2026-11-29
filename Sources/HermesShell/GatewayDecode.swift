@@ -32,7 +32,7 @@ extension GatewayDecodeError: HermesErrorPresentationProviding {
     var userFacingMessage: String {
         switch self {
         case .server(let detail):
-            return detail
+            return HermesErrorPresentation.sanitizedServerMessage(detail)
         default:
             return HermesErrorPresentation.unreadableServerData
         }

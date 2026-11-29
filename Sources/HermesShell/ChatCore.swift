@@ -302,7 +302,7 @@ extension ChatCoreError: HermesErrorPresentationProviding {
         case .malformed:
             return HermesErrorPresentation.unreadableServerData
         case .server(let detail):
-            return detail
+            return HermesErrorPresentation.sanitizedServerMessage(detail)
         }
     }
 
@@ -318,11 +318,76 @@ extension ChatCoreError: HermesErrorPresentationProviding {
 /// boundary gives every user the same actionable recovery path.
 enum HermesErrorPresentation {
     static let unreadableServerData = "服务返回的数据无法读取，请刷新后重试。"
+    static let serverFailure = "服务返回错误，请稍后重试。"
+    static let maxServerMessageUTF8Bytes = 240
 
     static func userMessage(for error: Error) -> String {
-        (error as? HermesErrorPresentationProviding)?.userFacingMessage
-            ?? error.localizedDescription
+        if let presented = error as? HermesErrorPresentationProviding {
+            return presented.userFacingMessage
+        }
+        return sanitizedServerMessage(error.localizedDescription)
     }
+
+    /// A single display boundary for text that may originate at the server.
+    /// Diagnostics keep the original string. This value is safe for one short,
+    /// accessible notice: no line breaks, control characters, credentials or
+    /// unbounded payloads.
+    static func sanitizedServerMessage(
+        _ raw: String,
+        fallback: String = serverFailure
+    ) -> String {
+        var normalized = ""
+        normalized.reserveCapacity(raw.count)
+        var pendingSpace = false
+        for scalar in raw.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            if scalar.properties.isWhitespace || category == .lineSeparator ||
+                category == .paragraphSeparator {
+                if !normalized.isEmpty { pendingSpace = true }
+                continue
+            }
+            if category == .control || category == .format { continue }
+            if pendingSpace {
+                normalized.unicodeScalars.append(" ")
+                pendingSpace = false
+            }
+            normalized.unicodeScalars.append(scalar)
+        }
+        for (pattern, replacement) in serverSecretPatterns {
+            normalized = normalized.replacingOccurrences(
+                of: pattern, with: replacement, options: .regularExpression)
+        }
+        normalized = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return fallback }
+        guard normalized.utf8.count > maxServerMessageUTF8Bytes else { return normalized }
+
+        let budget = maxServerMessageUTF8Bytes - "…".utf8.count
+        var result = ""
+        var used = 0
+        for character in normalized {
+            let width = String(character).utf8.count
+            guard used + width <= budget else { break }
+            result.append(character)
+            used += width
+        }
+        while result.last == " " { result.removeLast() }
+        return result.isEmpty ? fallback : result + "…"
+    }
+
+    private static let serverSecretPatterns: [(String, String)] = [
+        (#"(?i)\b(authorization)\b\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"#,
+         "$1: [已隐藏]"),
+        (#"(?i)\b(cookie|set-cookie)\b\s*[:=]\s*[^\s]+(?:\s*;\s*[^\s]+)*"#,
+         "$1: [已隐藏]"),
+        (#"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer [已隐藏]"),
+        (#"(?i)([?&](?:token|api[_-]?key|key|secret|password|passwd|access[_-]?token|refresh[_-]?token|sig|signature)=)[^&#\s]+"#,
+         "$1[已隐藏]"),
+        (#"(?i)\b(token|api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|session[_-]?key)\b("?\s*[:=]\s*"?)[^\s,;&#"]+"#,
+         "$1$2[已隐藏]"),
+        (#"(?i)("(?:authorization|proxy-authorization|cookie|set-cookie|token|api[_-]?key|key|secret|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|session[_-]?key)"\s*:\s*)"(?:\\.|[^"\\])*""#,
+         "$1\"[已隐藏]\""),
+        (#"(?i)(https?://[^/\s:@]+:)[^@\s/]+@"#, "$1[已隐藏]@")
+    ]
 }
 
 private func contentText(_ value: Any?) -> String {
@@ -964,16 +1029,18 @@ enum ChatFinalHistoryGate {
 }
 
 private func streamErrorDescription(_ data: String) -> String {
-    guard let payload = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] else {
-        return data.isEmpty ? "Stream error" : data
+    var raw = data
+    if let payload = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] {
+        let nested = payload["error"] as? [String: Any]
+        var parts: [String] = []
+        for value in [payload["label"], payload["message"], payload["error"] as? String,
+                      nested?["message"], payload["hint"]] {
+            if let text = value as? String, !text.isEmpty, !parts.contains(text) { parts.append(text) }
+        }
+        raw = parts.joined(separator: " ")
     }
-    let nested = payload["error"] as? [String: Any]
-    var parts: [String] = []
-    for value in [payload["label"], payload["message"], payload["error"] as? String,
-                  nested?["message"], payload["hint"]] {
-        if let text = value as? String, !text.isEmpty, !parts.contains(text) { parts.append(text) }
-    }
-    return parts.isEmpty ? "Stream error" : parts.joined(separator: "\n")
+    return HermesErrorPresentation.sanitizedServerMessage(
+        raw, fallback: "回复失败，请稍后重试。")
 }
 
 /// A value represents exactly one stream. Create a fresh value for a new turn;
