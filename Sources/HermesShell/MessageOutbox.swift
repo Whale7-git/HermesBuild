@@ -48,8 +48,7 @@ struct MessageOutbox: Equatable {
 
     static func persist(_ snapshot: [ChatQueuedTurn],
                         to store: ChatDraftStore?) -> LocalStoreWriteResult {
-        guard Set(snapshot.map(\.id)).count == snapshot.count,
-              let encoded = ChatSendQueueCodec.encode(snapshot) else {
+        guard let encoded = ChatSendQueueCodec.encode(snapshot) else {
             return .failed(.encoding)
         }
         return store?.saveQueued(snapshot.isEmpty ? nil : encoded) ?? .ok

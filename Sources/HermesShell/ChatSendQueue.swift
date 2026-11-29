@@ -259,8 +259,19 @@ struct ChatQueueStatus: Equatable {
 enum ChatSendQueueCodec {
     static let storageVersion = 4
 
+    /// An Outbox row, submission key, and accepted Run each identify one
+    /// distinct message. Reject collisions before saving or restoring; do not
+    /// silently select one row or permit a second adoption of the same Run.
+    private static func hasUniqueIdentities(_ turns: [ChatQueuedTurn]) -> Bool {
+        let keys = turns.compactMap(\.submissionKey)
+        let runs = turns.compactMap(\.acceptedRunID)
+        return Set(turns.map(\.id)).count == turns.count &&
+            Set(keys).count == keys.count && Set(runs).count == runs.count
+    }
+
     static func encode(_ turns: [ChatQueuedTurn]) -> Data? {
-        guard turns.count <= ChatQueuedTurn.maximumCount else { return nil }
+        guard turns.count <= ChatQueuedTurn.maximumCount,
+              hasUniqueIdentities(turns) else { return nil }
         let records = turns.map(record)
         guard JSONSerialization.isValidJSONObject(records) else { return nil }
         let root: [String: Any] = ["version": storageVersion, "items": records]
@@ -279,9 +290,7 @@ enum ChatSendQueueCodec {
             let version = rawVersion.intValue
             let decoded = rawItems.compactMap { decodeTurn($0, version: version) }
             guard decoded.count == rawItems.count else { return nil }
-            // SwiftUI identifies rows by id. Reject duplicate ids instead of
-            // silently binding controls to the wrong queued turn.
-            guard Set(decoded.map(\.id)).count == decoded.count else { return nil }
+            guard hasUniqueIdentities(decoded) else { return nil }
             return decoded
         }
         // build117 persisted one turn without a version wrapper.

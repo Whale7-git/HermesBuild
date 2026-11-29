@@ -549,6 +549,28 @@ import Foundation
         precondition(MessageOutbox.restore(from: store).entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
         model.setQueueAutomaticDispatchPaused(true)
         let protected = model.queuedTurns
+        // Colliding durable identities must never survive an Outbox write
+        // or a cold restore, even when the UI row IDs are distinct.
+        for field in ["submission_key", "accepted_run_id"] {
+            var colliding = protected
+            if field == "submission_key" {
+                colliding[1].submissionKey = colliding[0].submissionKey
+            } else {
+                colliding[1].acceptedRunID = colliding[0].acceptedRunID
+            }
+            precondition(ChatSendQueueCodec.encode(colliding) == nil)
+            precondition(!MessageOutbox.persist(colliding, to: store).succeeded)
+            precondition(MessageOutbox.restore(from: store).entries == protected,
+                         "invalid mutation must preserve the last durable queue")
+            // Bypass the checked writer to simulate a corrupt on-disk snapshot.
+            let valid = ChatSendQueueCodec.encode(protected)!
+            var object = try JSONSerialization.jsonObject(with: valid) as! [String: Any]
+            var rows = object["items"] as! [[String: Any]]
+            rows[1][field] = rows[0][field]
+            object["items"] = rows
+            let corrupted = try JSONSerialization.data(withJSONObject: object)
+            precondition(ChatSendQueueCodec.decode(corrupted) == nil)
+        }
         model.removeQueuedTurn(id: protected[0].id)
         model.setQueuedTurns([])
         precondition(model.queuedTurns == protected, "locally deleting a server admission cannot cancel it")
