@@ -423,6 +423,7 @@ final class NativeChatModel: ObservableObject {
     @Published var lastFinalizedRecord: RunFinalizedRecord?
     var lastFinalizedOutcome: RunTerminalStatus? { lastFinalizedRecord?.outcome }
 
+    #if !canImport(SwiftUI)
     func saveFinalizedOutcome(runID: String, outcome: RunTerminalStatus, history: ChatSnapshot) -> Bool {
         let record = RunFinalizedRecord(scope: displayScope, sessionID: sessionID, runID: runID,
             outcome: outcome, historyEnd: history.rawMessageEndIndex, headID: history.messages.last?.id)
@@ -439,6 +440,7 @@ final class NativeChatModel: ObservableObject {
         lastFinalizedRecord = record
         return true
     }
+    #endif
     var recoveryOwnerKey: RecoveryScheduler.OwnerKey {
         .init(scope: displayScope.isEmpty ? String(describing: ObjectIdentifier(api)) : displayScope,
               session: sessionID)
@@ -1097,49 +1099,16 @@ final class NativeChatModel: ObservableObject {
         let outcome = receipt.terminalStatus
         guard outcome != nil || (userConfirmedEnded &&
             api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID)) else { return false }
-        // On a crash after the archive write but before receipt retirement,
-        // reuse the immutable exact record rather than overwrite its content.
-        if let existing = archivedRunReplies.first(where: { $0.runID == receipt.runID }) {
-            return existing.receipt == receipt && existing.valid(scope: displayScope,
-                sessionID: sessionID, runID: receipt.runID)
-        }
-        var projections: [ChatTranscript] = []
-        // The checkpoint's receipt predates terminal evidence. Compare all
-        // immutable submission fields, ignoring only the terminal additions.
-        let checkpointRead = store.loadCheckpoint()
-        guard checkpointRead.result.succeeded else {
-            recordLocalWrite(checkpointRead.result, record: .runArchive)
-            return false
-        }
-        if let bytes = checkpointRead.value {
-            guard let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
-                  checkpoint.version == 1, checkpoint.scope == displayScope,
-                  checkpoint.sessionID == sessionID else {
-                recordLocalWrite(.failed(.corruptFile), record: .runArchive)
-                return false
-            }
-            var preTerminal = receipt
-            preTerminal.terminalStatus = checkpoint.receipt.terminalStatus
-            preTerminal.terminalAllowsEmptyReply = checkpoint.receipt.terminalAllowsEmptyReply
-            if checkpoint.receipt == preTerminal { projections.append(checkpoint.projection) }
-        }
-        projections.append(buffer)
-        let record = RunReplyArchive.capture(scope: displayScope, sessionID: sessionID,
-            receipt: receipt, outcome: outcome, projections: projections,
-            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
-            userConfirmedEnded: userConfirmedEnded)
-        let result = conversationStore.persistArchive(record, to: store)
+        let result = conversationStore.persistTerminalReply(for: receipt, scope: displayScope,
+            sessionID: sessionID, output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
+            userConfirmedEnded: userConfirmedEnded, to: store)
         guard result.succeeded else {
             recordLocalWrite(result, record: .runArchive)
             return false
         }
         // A successful new sibling must not acknowledge a corrupt older one.
-        let verified = store.loadRunArchives()
-        if verified.result.succeeded &&
-            verified.value.allSatisfy({ saved in
-                (try? JSONDecoder().decode(RunReplyArchive.self, from: saved.payload))?
-                    .valid(scope: displayScope, sessionID: sessionID, runID: saved.runID) == true
-            }) {
+        if localRecordIssues[.runArchive] != nil &&
+            conversationStore.archivesAreReadable(from: store, scope: displayScope, sessionID: sessionID) {
             recordSuccessfulLocalWrite(record: .runArchive)
         }
         return true
@@ -1150,14 +1119,9 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired, activeTurnRecovery == nil, pendingSend == nil,
               streamID == runID, observedRun == .settled(runID: runID, outcome: outcome),
               let store = draftStore else { return false }
-        if let existing = archivedRunReplies.first(where: { $0.runID == runID }) {
-            return existing.receipt == nil && existing.outcome == outcome &&
-                existing.valid(scope: displayScope, sessionID: sessionID, runID: runID)
-        }
-        let record = RunReplyArchive.captureObserved(scope: displayScope, sessionID: sessionID,
-            runID: runID, outcome: outcome, projection: buffer,
-            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID))
-        let result = conversationStore.persistArchive(record, to: store)
+        let result = conversationStore.persistObservedTerminalReply(runID: runID, outcome: outcome,
+            scope: displayScope, sessionID: sessionID,
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID), to: store)
         if !result.succeeded { recordLocalWrite(result, record: .runArchive) }
         return result.succeeded
     }

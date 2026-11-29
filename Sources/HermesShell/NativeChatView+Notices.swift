@@ -400,10 +400,7 @@ extension NativeChatView {
                 await model.refresh(silent: true, preserveLoadedOlder: true)
                 // Accepted-run recovery may schedule a separate bounded probe.
                 if let probe = model.activeRunProbeTask { await probe.value }
-                let longHistoryVerified = await model.reconcileLongAcceptedRun()
-                if longHistoryVerified {
-                    showToast("回复已完整同步")
-                } else if model.error != nil {
+                if model.error != nil {
                     showToast(model.canAcceptMessage ? "历史暂未更新，新消息仍可保存" : "暂未同步，请重试")
                 } else if hadAcceptedRun && model.activeTurnRecovery == nil && !model.uncertain && !model.running {
                     showToast("已确认回复结束")
