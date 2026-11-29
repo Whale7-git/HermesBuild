@@ -346,6 +346,23 @@ struct NativeChatView: View {
             guard !Task.isCancelled, visible, app.active.id == instance,
                   app.historyAccountScope == account, app.activeChangeToken == changeToken,
                   app.currentSessionID == sessionID else { return }
+            if let firstText = app.consumeHomeTurn(for: sessionID) {
+                // Claim once, then save to Outbox before waiting on history.
+                // The runtime still owns authority to make a POST.
+                if model.canAcceptMessage && model.draft == firstText {
+                    syncedDraft = firstText
+                    userIDBeforeSend = model.latestSubmissionFocus?.localID
+                    pendingUserTurnFocus = true
+                    let accepted = await model.acceptMessage()
+                    if !accepted { pendingUserTurnFocus = false }
+                } else {
+                    pendingUserTurnFocus = false
+                    model.notice = "新会话已创建，首条消息仍在草稿中。请打开草稿继续。"
+                }
+            }
+            guard !Task.isCancelled, visible, app.active.id == instance,
+                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
+                  app.currentSessionID == sessionID else { return }
             if model.suspended { await model.resumeForeground() }
             else { await model.load(silent: !model.transcript.messages.isEmpty, preserveLoadedOlder: true) }
             // The initial disk restore may already contain an unresolved
@@ -359,22 +376,6 @@ struct NativeChatView: View {
                 // source chooser in the destination Session; it NEVER posts.
                 attachmentPickerTrigger &+= 1
             }
-            if let firstText = app.consumeHomeTurn(for: sessionID) {
-                // Claim BEFORE send. A failed/unknown POST cannot be replayed.
-                if model.canAcceptMessage && model.draft == firstText {
-                    syncedDraft = firstText
-                    userIDBeforeSend = model.latestSubmissionFocus?.localID
-                    pendingUserTurnFocus = true
-                    let submitted = await model.acceptMessage()
-                    if !submitted { pendingUserTurnFocus = false }
-                } else {
-                    pendingUserTurnFocus = false
-                    model.notice = "新会话已创建，首条消息仍在草稿中。请打开草稿继续。"
-                }
-            }
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
             restoreCollapsedCells()
             prepareResumeHint()
             await restoreReadingPosition()
