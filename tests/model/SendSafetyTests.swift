@@ -72,10 +72,12 @@ import Foundation
               !canonicalSubmissionKeys.contains(submissionKey) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
-        canonicalFIFORequests.append((sessionID, submissionKey))
         if holdCanonicalFIFO {
             defer { canonicalFIFOCompletion?() }
-            return try await withCheckedThrowingContinuation { pendingCanonicalFIFO = $0 }
+            return try await withCheckedThrowingContinuation {
+                pendingCanonicalFIFO = $0
+                canonicalFIFORequests.append((sessionID, submissionKey))
+            }
         }
         canonicalSubmissionKeys.append(submissionKey)
         startCalls += 1
@@ -287,6 +289,7 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
+            print("FIFO_DISCONNECT_STAGE stream=\(model.streamID ?? "-") queue=\(model.queuedTurns.map(\.delivery.rawValue))")
             // A suspended transport may either report refusal before its POST
             // or return a receipt which the old runtime persists without
             // adopting. Both are valid; the reopened model is the durable
@@ -334,6 +337,7 @@ import Foundation
             service.pendingCanonicalFIFO?.resume(returning: "run-2")
             service.pendingCanonicalFIFO = nil
             try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
+            print("FIFO_RETIRE_STAGE oldQueue=\(model.queuedTurns.map(\.delivery.rawValue)) successor=\(successor?.streamID ?? "-")")
         }
 
         // A resumed foreground, an explicit queue request and a late receipt
