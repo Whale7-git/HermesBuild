@@ -527,7 +527,11 @@ extension ModelTests {
         precondition(hidden.pendingSend?.hiddenFromTranscript == true
                      && hidden.uncertain && !hidden.canSend
                      && hiddenService.startCalls == 1,
-                     "discard must preserve unverified delivery evidence")
+                     "discard must preserve unverified delivery evidence; " +
+                     "hidden=\(hidden.pendingSend?.hiddenFromTranscript == true) " +
+                     "disposition=\(hidden.submissionDisposition.label) " +
+                     "uncertain=\(hidden.uncertain) canSend=\(hidden.canSend) " +
+                     "startCalls=\(hiddenService.startCalls)")
         hidden.disconnect()
         let hiddenRestart = NativeChatModel(sessionID: "test",
             api: PendingRecoveryService(), draftStore: hiddenStore)
