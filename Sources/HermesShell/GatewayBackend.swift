@@ -14,11 +14,9 @@ import FoundationNetworking
 ///   WebUI 的 `/api/session/branch` 只复制进它自己的 sidecar，网关侧是空会话。
 /// - 聊天轮次 → 网关 `/v1/runs` + `/v1/runs/{id}/events`（两段式，与
 ///   `NativeChatService` 的「先拿 id 再订阅」天然对齐，且支持 `Last-Event-ID` 续传）。
-/// - 附件上传 / 模型目录 → 转发到配套 WebUI。网关没有 multipart 上传端点，
-///   `/v1/models` 也只返回一个占位条目，这两项只能回落。
+/// - 附件使用网关 Files API；模型目录使用网关的模型选项。
 @MainActor
-final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
-                            SessionDiscoveryService {
+final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscoveryService {
     let gatewayBaseURL: URL
     private let apiKey: String
     private let transport: GatewayTransport
@@ -74,10 +72,6 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return root["error"] as? String
     }
 
-    func performNative(_ request: URLRequest) async throws -> Data {
-        try await perform(request)
-    }
-
     // MARK: - 认证
 
     /// 网关只用 API key，没有登录态概念。这里做一次轻量连通性检查：
@@ -103,16 +97,9 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
     }
 
     var attachmentBaseURL: URL { gatewayBaseURL }
-    /// 网关自己提供 OpenAI Files API（`/v1/files`，由 attachments 插件注册）。
-    var attachmentUploadRoute: String { "v1/files" }
     /// 网关只认 `Authorization: Bearer`（`api_server._check_auth` 完全不看 cookie）。
     var attachmentAuthorization: AttachmentAuthorization { .bearer(apiKey) }
-    /// 预览落在哪一边，认证就跟哪一边：指向配套 WebUI 时用 cookie，
-    /// 落到网关地址时用 Bearer。
-    var attachmentPreviewAuthorization: AttachmentAuthorization {
-        // The preview base URL is always Gateway; its authentication must match.
-        .bearer(apiKey)
-    }
+    var attachmentPreviewAuthorization: AttachmentAuthorization { attachmentAuthorization }
 
     /// 附件上传走网关自带的 `/v1/files`。
     ///
@@ -140,7 +127,7 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         let (data, http) = try await transport.uploadData(for: authorized, onProgress: onProgress)
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 404 {
-                throw APIError.http(501, "Gateway 没有 /v1/files；请在服务端启用 Files API 插件，不会回退到 WebUI")
+                throw APIError.http(501, "当前网关不支持上传附件。")
             }
             throw APIError.http(http.statusCode, Self.errorMessage(from: data) ?? "附件上传失败")
         }
@@ -157,17 +144,9 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return try ChatAttachmentPayload(uploaded: UploadedAttachment(data: await uploadAttachment(request, onProgress: nil)))
     }
 
-    /// Gateway identity is never derived from a companion web origin.
-    var webConsoleBaseURL: URL { gatewayBaseURL }
-    var browserSessionURL: URL? { nil }
-
     /// 网关是只读转发层：没有归档列表、不能从指定消息处分支、不搜索正文、
     /// 用 API 密钥而不是密码。整会话复制仍然支持。
     var capabilities: BackendCapabilities { .gateway }
-
-    /// Search scans gateway title/preview pages. Archive is explicitly unavailable
-    /// until the gateway offers a way to list archived rows.
-    var discovery: SessionDiscoveryService? { self }
 
     /// 本轮 run 恢复记录写盘失败（F-55d）。
     ///

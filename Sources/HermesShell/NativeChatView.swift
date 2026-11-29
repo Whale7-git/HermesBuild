@@ -25,6 +25,7 @@ final class ChatSessionObjects: ObservableObject {
     let draftStore: ChatDraftStore
     /// 进入会话时取一次的比例快照，整个会话（含宿主重建）都用这一份。
     let imageRatios: ImageRatioSnapshot
+    let gateway: GatewayBackend
     /// 进入会话时读一次的「上次读到」位置。
     let initialReadingPosition: ChatReadingPosition?
     /// 进入会话时的本地草稿。放在这里而不是每次 body 去读 `model.draft`：
@@ -39,10 +40,11 @@ final class ChatSessionObjects: ObservableObject {
     let draftChanges: AnyPublisher<String, Never>
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(sessionID: String, api: HermesBackend, instanceID: String, accountScope: String,
+    init(sessionID: String, api: GatewayBackend, instanceID: String, accountScope: String,
          readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore,
          registry: ConversationRuntimeRegistry) {
         self.registry = registry
+        self.gateway = api
         let lease = UUID()
         self.presentation = lease
         let key = ConversationRuntimeRegistry.Key(instanceID: instanceID,
@@ -54,7 +56,7 @@ final class ChatSessionObjects: ObservableObject {
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                            sessionID: sessionID)
         let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-            sessionID: sessionID, legacyBaseURL: api.webConsoleBaseURL.absoluteString,
+            sessionID: sessionID, legacyBaseURL: api.gatewayBaseURL.absoluteString,
             fileStore: fileStore)
         let model = registry.claim(key, presentation: lease) {
             NativeChatModel(sessionID: sessionID, api: api, draftStore: store,
@@ -174,7 +176,7 @@ struct NativeChatView: View {
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) var colorScheme
 
-    init(sessionID: String, title: String, api: HermesBackend, instanceID: String, accountScope: String,
+    init(sessionID: String, title: String, api: GatewayBackend, instanceID: String, accountScope: String,
          readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore,
          registry: ConversationRuntimeRegistry,
          onOpenSidebar: @escaping () -> Void = {}) {
@@ -187,7 +189,7 @@ struct NativeChatView: View {
             instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         let attachmentDraftStore = ChatDraftStore(
             instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
-            legacyBaseURL: api.webConsoleBaseURL.absoluteString,
+            legacyBaseURL: api.gatewayBaseURL.absoluteString,
             fileStore: LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                           sessionID: sessionID))
         _attachments = StateObject(wrappedValue: AttachmentComposerModel(
@@ -524,7 +526,6 @@ struct NativeChatView: View {
             focusedUserTurnID = nil
             focusedUserTurnProof = nil
             attachmentSendTask?.cancel(); attachmentSendTask = nil
-            attachments.cancelUploads()
             preparingAttachmentSend = false
             // The old account's attachment state is no longer writable.
             cancelExport()
@@ -596,7 +597,6 @@ struct NativeChatView: View {
                 // contract is unsafe: keep original bytes and require a new
                 // explicit send after foreground return.
                 attachmentSendTask?.cancel(); attachmentSendTask = nil
-                attachments.cancelUploads()
                 preparingAttachmentSend = false
                 cancelExport()
                 foregroundResumeTask?.cancel(); foregroundResumeTask = nil

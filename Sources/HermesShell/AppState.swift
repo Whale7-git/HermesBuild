@@ -63,7 +63,7 @@ struct SessionRefreshTimeout: Error {}
 /// Gateway 的会话列表响应同时提供认证结果；整轮分页受同一个总时限约束。
 @MainActor
 enum SessionRefreshLoader {
-    static func load(api: HermesBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
+    static func load(api: GatewayBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
         let timeoutNanoseconds = UInt64(max(0.001, policy.totalTimeout) * 1_000_000_000)
         return try await withThrowingTaskGroup(of: [SessionSummary].self) { group in
             group.addTask { @MainActor in
@@ -1216,7 +1216,7 @@ final class AppState: ObservableObject {
     }
 
     var active: HermesInstance { instances[activeIndex] }
-    private(set) var api: HermesBackend
+    private(set) var api: GatewayBackend
     private let credentialStorage: any InstanceCredentialStorage
     @Published private(set) var clearingHistory = false
 
@@ -1778,26 +1778,20 @@ final class AppState: ObservableObject {
     /// The only production connection is the authenticated HTTP Gateway.
     /// Preserve retired legacy instance metadata for data recovery, but do
     /// not interpret an old WebUI address or key as a Gateway connection.
-    static func makeBackend(for instance: HermesInstance) -> HermesBackend {
+    static func makeBackend(for instance: HermesInstance) -> GatewayBackend {
         let primary = instance.backend == .gateway
             ? normalizedBaseURL(instance.baseURL) : nil
         let endpoint = primary ?? HermesInstance.invalidPlaceholderBaseURL
-        #if canImport(WebKit)
+        let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
+        let accountScope = ChatHistoryIdentity.accountScope(instanceID: identity)
         return GatewayBackend(gatewayBaseURL: URL(string: endpoint)!,
                               apiKey: primary == nil ? "" : instance.apiKey,
                               gatewayDataPath: instance.gatewayDataPath,
-                              recoveryScope: {
-                                  let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-                                  return identity + "|" + ChatHistoryIdentity.accountScope(instanceID: identity)
-                              }())
-        #else
-        // The appstate offline suite injects its HTTP service fixture here.
-        return HermesAPI(baseURL: endpoint)
-        #endif
+                              recoveryScope: identity + "|" + accountScope)
     }
 
     /// AttachmentPreviewPolicy 以 try! 构造且拒绝 query/fragment/.. 的 baseURL；
-    /// 传给 HermesAPI 的地址必须先过同一约束，否则附件预览会崩溃。
+    /// 传给 GatewayBackend 的地址必须先过同一约束，否则附件预览会崩溃。
     static func normalizedBaseURL(_ raw: String) -> String? {
         var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while u.hasSuffix("/") { u.removeLast() }
@@ -2261,7 +2255,7 @@ final class AppState: ObservableObject {
         refreshTask = nil
     }
 
-    private func fetchSessions(api requestAPI: HermesBackend, scope: ActionScope, generation: UUID) async {
+    private func fetchSessions(api requestAPI: GatewayBackend, scope: ActionScope, generation: UUID) async {
         defer { if refreshGeneration == generation, isCurrent(scope) { loadingSessions = false } }
         do {
             guard isCurrent(scope), refreshGeneration == generation, !Task.isCancelled else { return }
@@ -2426,7 +2420,7 @@ final class AppState: ObservableObject {
                 return false
             }
             let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-                sessionID: sid, legacyBaseURL: requestAPI.webConsoleBaseURL.absoluteString,
+                sessionID: sid, legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString,
                 fileStore: LocalDataFileStore(instanceID: instanceID,
                     accountScope: accountScope, sessionID: sid))
             let saved = store.save(text)
@@ -2523,7 +2517,7 @@ struct DormantRuntimeAdmission {
     struct Candidate {
         let key: Key
         let observation: SessionTaskObservation
-        let api: HermesBackend
+        let api: GatewayBackend
     }
     private var attempted: [Key: TimeInterval] = [:]
     private var admissionOrder: [Key: TimeInterval] = [:]

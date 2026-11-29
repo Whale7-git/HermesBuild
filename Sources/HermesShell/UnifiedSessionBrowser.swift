@@ -79,11 +79,10 @@ struct UnifiedSessionBrowser: View {
                 accountScope: ChatHistoryIdentity.accountScope(instanceID: endpoint))
             let backend = instance.id == app.active.id && instance.baseURL == app.active.baseURL
                 ? app.api : AppState.makeBackend(for: instance)
-            let discovery = (backend as? DiscoveryProviding)?.discovery
             let search: (@MainActor (String) async throws -> [SessionSearchHit])?
-            if backend.capabilities.searchesFullBody, let discovery {
+            if backend.capabilities.searchesFullBody {
                 search = { term in
-                    return try await discovery.searchSessions(query: term).hits
+                    try await backend.searchSessions(query: term).hits
                 }
             } else {
                 search = nil

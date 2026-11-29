@@ -41,7 +41,7 @@ private struct AttachmentPickerFile: Transferable {
     }
 }
 
-/// Adapter only: core chat/service files are deliberately not changed by this feature.
+/// Composes a local attachment draft. Durably admitted files are uploaded by MessageOutbox.
 @MainActor final class AttachmentComposerModel: ObservableObject {
     @Published private(set) var batch: AttachmentBatch
     @Published private(set) var isImporting = false
@@ -53,7 +53,6 @@ private struct AttachmentPickerFile: Transferable {
     /// （非 http(s)、带 userinfo/query、含 `..` 段）。此时禁用图片预览，
     /// 而不是用 `try!` 崩掉整个输入框（F-37）。
     let previewLoader: AttachmentPreviewLoader?
-    private let coordinator: AttachmentUploadCoordinator
     private let draftStore: ChatDraftStore
     private let onPersistenceResult: (LocalStoreWriteResult) -> Void
     private var importTask: Task<Void, Never>?
@@ -61,24 +60,20 @@ private struct AttachmentPickerFile: Transferable {
     var mayPersistDraft: () -> Bool = { true }
 
     /// No stale composer may write after another presentation claims the
-    /// same session. Cancel the import/editor as well as network uploads.
+    /// same session. Cancel the import and editor for the retired presentation.
     func detachPresentation() {
         importGeneration = UUID()
         importTask?.cancel()
         importTask = nil
         isImporting = false
         editingID = nil
-        coordinator.cancelUploads()
     }
 
     func consumeAdmittedIDs(_ ids: Set<UUID>) {
         guard mayPersistDraft(), !ids.isEmpty else { return }
-        let current = batch.persistedValue
-        let remaining = PersistedAttachmentBatch(version: current.version, sessionID: current.sessionID,
-            items: current.items.filter { !ids.contains($0.id) })
-        guard remaining != current else { return }
-        do { try coordinator.restorePersisted(remaining) }
-        catch { errorMessage = "已接收消息，附件草稿清理失败。" }
+        // Outbox already transferred the durable bytes. Update only this presentation.
+        let admitted = batch.items.map(\.id).filter(ids.contains)
+        for id in admitted { batch.remove(id) }
     }
 
     func consumeSettledPaths(_ paths: Set<String>) {
@@ -87,104 +82,34 @@ private struct AttachmentPickerFile: Transferable {
             if case .ready(let uploaded) = item.state, paths.contains(uploaded.path) { return item.id }
             return nil
         }
-        // These files were accepted, not discarded. No orphan-file warning.
-        for id in ids { coordinator.remove(id) }
-        if !ids.isEmpty { errorMessage = nil }
+        guard !ids.isEmpty else { return }
+        for id in ids { batch.remove(id) }
+        persist(batch)
+        errorMessage = nil
     }
 
     deinit { importTask?.cancel() }
 
-    init(api: HermesBackend, sessionID: String, draftStore: ChatDraftStore,
+    init(api: GatewayBackend, sessionID: String, draftStore: ChatDraftStore,
          onPersistenceResult: @escaping (LocalStoreWriteResult) -> Void = { _ in }) {
-        // 上传走 `api.attachmentBaseURL`，路由与认证都由后端声明：
-        // WebUI 是 `api/upload` + cookie，网关是 `v1/files` + Bearer。
-        // （此前这里写着「网关没有 multipart 端点」，是错的——网关的
-        //  `v1/files` 由 attachments 插件提供，实测 POST 返回 201。）
-        let baseURL = api.attachmentBaseURL
-        // AppState 已校验过 API URL；这里仍按可恢复失败处理，不假设上游一定合法。
-        // P1：预览必须带**预览通道**的认证，不是上传通道的。
-        //
-        // 原调用只传 `baseURL`，于是网关实例的预览请求永远不带 Bearer——
-        // 网关的 `_check_auth` 只认 `Authorization: Bearer`，图片预览全部 401。
-        // 其他预览点（`NativeChatView+MessageList` / `Panels`）都正确使用
-        // `attachmentPreviewAuthorization`：WebUI 走 cookie，网关才带 Bearer。
-        // 只有这一处漏了，补上同一个属性。
+        let baseURL = api.gatewayBaseURL
         self.previewLoader = (try? AttachmentPreviewPolicy(baseURL:baseURL,
                                                            authorization:api.attachmentPreviewAuthorization))
             .map { AttachmentPreviewLoader(policy: $0) }
         self.batch = AttachmentBatch(sessionID:sessionID)
         self.draftStore = draftStore
         self.onPersistenceResult = onPersistenceResult
-        // 诊断日志：不再自动上报整段日志；上传失败只做本地留底。
-        self.coordinator = AttachmentUploadCoordinator(sessionID:sessionID) { sessionID, draft, reportProgress in
-            // Bind the scope now: the upload may finish after the user switched
-            // sessions, and its outcome must not land in the newer scope.
-            let logToken = RuntimeLogRecorder.shared.currentToken()
-            let multipart = try await Task.detached(priority:.userInitiated) {
-                try AttachmentMultipart(sessionID:sessionID, filename:draft.name, mime:draft.mime, data:draft.data)
-            }.value
-            try Task.checkCancellation()
-            let request = try multipart.request(baseURL:baseURL, route:api.attachmentUploadRoute,
-                                                authorization: api.attachmentAuthorization)
-            let cookieCount = HTTPCookieStorage.shared.cookies(for: baseURL)?.count ?? 0
-            RuntimeLogRecorder.shared.record(.info, "upload",
-                "start name=\(draft.name) size=\(draft.data.count) mime=\(draft.mime) cookie=\(cookieCount)",
-                token: logToken)
-            do {
-                // Same authenticated URLSession and cookie store as every other native API call.
-                // 进度按整数百分比节流：传输回调可能每几 KB 来一次，
-                // 每次都写 @Published 会让整条 chip 反复重建。
-                let gate = ProgressGate()
-                let attachment = try UploadedAttachment(data: await api.uploadAttachment(request) { progress in
-                    let fraction = progress.fraction ?? 0
-                    guard gate.shouldReport(fraction) else { return }
-                    Task { @MainActor in reportProgress(fraction) }
-                })
-                RuntimeLogRecorder.shared.record(.info, "upload",
-                    "ok name=\(draft.name) path=\(attachment.path) size=\(attachment.size)",
-                    token: logToken)
-                return attachment
-            } catch {
-                RuntimeLogRecorder.shared.record(.error, "upload",
-                    "fail name=\(draft.name) err=\(error.localizedDescription)",
-                    token: logToken)
-                RuntimeLogRecorder.shared.flush(sessionID: sessionID, baseURL: baseURL, token: logToken)
-                throw error
-            }
-        }
-        coordinator.onChange = { [weak self] batch in
-            guard let self else { return }
-            self.batch = batch
-            self.persist(batch)
-        }
-        // An upload percentage does not change the protected draft. Avoid
-        // encoding and rewriting up to 40 MB for every progress callback.
-        coordinator.onProgress = { [weak self] batch in self?.batch = batch }
         restorePersistedDraft()
     }
 
     var isEditing: Bool { editingID != nil }
-    /// Queued local files are sendable: preflight uploads them BEFORE any chat
-    /// POST. Do not require a server reference just to enable the send button.
     var canSend: Bool { !isImporting && !isEditing && !draftRecoveryUnreadable }
-    func prepareForSend(sessionID: String) async throws -> [UploadedAttachment] {
-        guard canSend, mayPersistDraft() else { throw AttachmentError.invalidMetadata }
-        do {
-            let payloads = try await coordinator.prepareForSend(sessionID: sessionID)
-            try Task.checkCancellation()
-            guard !isImporting, !isEditing, batch.sessionID == sessionID, mayPersistDraft() else {
-                throw AttachmentError.invalidMetadata
-            }
-            errorMessage = nil
-            return payloads
-        } catch {
-            if !(error is CancellationError) && mayPersistDraft() {
-                errorMessage = "附件尚未提交：\(error.localizedDescription)。草稿和已完成的附件引用已保留。"
-            }
-            throw error
-        }
+
+    private func addDraft(name: String, mime: String, data: Data) throws {
+        guard mayPersistDraft() else { throw AttachmentError.invalidMetadata }
+        _ = try batch.append(name: name, mime: mime, data: data)
+        persist(batch)
     }
-    func cancelUploads() { coordinator.cancelUploads() }
 
     private func reportPersistence(_ result: LocalStoreWriteResult) {
         lastPersistenceResult = result
@@ -216,7 +141,7 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     private func restorePersistedDraft() {
-        // Freeze writes during restoration, including coordinator callbacks.
+        // Freeze writes until the existing draft has been restored.
         // An unreadable snapshot is not evidence of an empty draft.
         draftRecoveryUnreadable = true
         let loaded = draftStore.loadAttachmentDraft()
@@ -236,13 +161,12 @@ private struct AttachmentPickerFile: Transferable {
             return
         }
         do {
-            try coordinator.restorePersisted(value)
-            batch = coordinator.batch
+            try batch.restorePersisted(value)
             draftRecoveryUnreadable = false
             errorMessage = nil
             persist(batch)
             if batch.restoreSizeMismatches > 0 {
-                errorMessage = "已有附件的服务器大小与原始文件不同，已保留已上传引用；请核对附件内容。"
+                errorMessage = "已有附件的服务器大小与原始文件不同，已保留已上传引用；请检查附件内容。"
             } else if batch.items.contains(where: { if case .ready = $0.state { return true }; return false }) {
                 // No confirmed DELETE contract exists on the deployed gateway.
                 // Never silently imply that an unsubmitted remote file was deleted.
@@ -269,7 +193,7 @@ private struct AttachmentPickerFile: Transferable {
             return
         }
         draftRecoveryUnreadable = false
-        coordinator.reset(sessionID: batch.sessionID)
+        batch.reset(sessionID: batch.sessionID)
         errorMessage = nil
     }
 
@@ -296,7 +220,7 @@ private struct AttachmentPickerFile: Transferable {
                     try Task.checkCancellation()
                     guard let self, self.importGeneration == generation, self.batch.sessionID == sessionID else { return }
                     let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-                    try self.coordinator.add(name: url.lastPathComponent, mime: mime, data: data)
+                    try self.addDraft(name: url.lastPathComponent, mime: mime, data: data)
                 } catch is CancellationError { break }
                 catch {
                     guard let self, self.importGeneration == generation else { return }
@@ -360,7 +284,7 @@ private struct AttachmentPickerFile: Transferable {
                     let mime = type?.preferredMIMEType ?? "application/octet-stream"
                     let ext = type?.preferredFilenameExtension ?? "bin"
                     let name = "photo-\(UUID().uuidString.prefix(8)).\(ext)"
-                    try self.coordinator.add(name: name, mime: mime, data: data)
+                    try self.addDraft(name: name, mime: mime, data: data)
                 } catch is CancellationError { break }
                 catch {
                     guard let self, self.importGeneration == generation else { return }
@@ -373,7 +297,7 @@ private struct AttachmentPickerFile: Transferable {
         }
     }
 
-    /// 相机拍摄结果复用相册导入的校验与上传通路：同样走 coordinator.add，
+    /// 相机拍摄结果复用相册导入的文件校验与草稿保存，
     /// 不新增上传路径。nil 表示取消拍摄，直接丢弃。
     func importCameraImage(_ data: Data?) {
         guard !isImporting, !draftRecoveryUnreadable, let data, !data.isEmpty else { return }
@@ -386,7 +310,7 @@ private struct AttachmentPickerFile: Transferable {
             return
         }
         let name = "photo-\(UUID().uuidString.prefix(8)).jpg"
-        do { try coordinator.add(name: name, mime: "image/jpeg", data: data) }
+        do { try addDraft(name: name, mime: "image/jpeg", data: data) }
         // 超过 20MB 由上传统一的 AttachmentMultipart 上限拦下，文案与相册导入一致。
         catch { errorMessage = error.localizedDescription }
     }
@@ -414,9 +338,14 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     func retry(_ id: UUID) {
-        do { try coordinator.retry(id) } catch { errorMessage = error.localizedDescription }
+        guard mayPersistDraft(), !draftRecoveryUnreadable else { return }
+        do {
+            try batch.requeue(id)
+            persist(batch)
+        } catch { errorMessage = error.localizedDescription }
     }
     func remove(_ id: UUID) {
+        guard mayPersistDraft(), !draftRecoveryUnreadable else { return }
         if let draft = batch.items.first(where: { $0.id == id }) {
             switch draft.state {
             case .ready:
@@ -426,7 +355,8 @@ private struct AttachmentPickerFile: Transferable {
             case .queued, .failed: break
             }
         }
-        coordinator.remove(id)
+        batch.remove(id)
+        persist(batch)
     }
 
     func beginEditing(_ id: UUID) async -> AttachmentEditSelection? {
@@ -480,32 +410,11 @@ private struct AttachmentPickerFile: Transferable {
               mayPersistDraft() else { throw AttachmentError.invalidMetadata }
         let stem = String((selection.name as NSString).deletingPathExtension.prefix(80))
         let name = (stem.isEmpty ? "image" : stem) + "-edited-" + UUID().uuidString.prefix(8) + ".jpg"
-        try coordinator.replace(selection.id, name: name, mime: "image/jpeg", data: data)
+        try batch.replace(selection.id, name: name, mime: "image/jpeg", data: data)
+        persist(batch)
     }
 
     func cancelEditing() { editingID = nil }
-    /// Also call on instance change (recreate this model for a NEW API/base URL).
-    /// Do NOT clear until chat/start acceptance is confirmed; ambiguous sends retain attachments.
-    func reset(sessionID: String) {
-        guard !draftRecoveryUnreadable else { return }
-        importGeneration = UUID()
-        importTask?.cancel()
-        importTask = nil
-        isImporting = false
-        editingID = nil
-        errorMessage = nil
-        if mayPersistDraft() { reportPersistence(draftStore.saveAttachmentDraft(nil)) }
-        coordinator.reset(sessionID:sessionID)
-    }
-
-    /// P1：编辑队列项时，把已上传的附件引用恢复回输入区。
-    ///
-    /// 队列项里存的是服务端引用（`path`），不需要重新上传；只把这些引用
-    /// 恢复成 `.ready` 状态的草稿，让再次发送时附件不丢。
-    func restoreReady(_ payloads: [ChatAttachmentPayload]) {
-        guard !draftRecoveryUnreadable else { return }
-        coordinator.restoreReady(payloads)
-    }
 }
 
 /// Native Files picker supports files AND images. No full-page WebUI / WebView.
@@ -793,25 +702,6 @@ private struct AttachmentChip: View {
                 .disabled(isLocked)
                 .accessibilityLabel("下次发送时重试上传 \(draft.name)")
         }
-    }
-}
-
-/// 上传进度的节流闸：只在整数百分比变化时放行。
-///
-/// 传输回调可能每几 KB 就来一次（3MB 实测 46 次），每次都跳主线程写
-/// `@Published` 会让整条 chip 反复重建。语义与
-/// `AttachmentProgressPresentation.shouldUpdate` 一致，但这里只需要
-/// 「上一次放行的百分比」一个整数。
-private final class ProgressGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var last = -1
-
-    func shouldReport(_ fraction: Double) -> Bool {
-        let percent = Int((fraction * 100).rounded(.down))
-        lock.lock(); defer { lock.unlock() }
-        guard percent != last else { return false }
-        last = percent
-        return true
     }
 }
 

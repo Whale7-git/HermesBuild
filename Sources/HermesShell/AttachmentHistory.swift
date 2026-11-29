@@ -6,8 +6,7 @@ import Foundation
 /// `Authorization: Bearer`（见 `api_server._check_auth`：它完全不看 cookie）。
 /// 附件下载器原先只带 cookie，于是网关实例每次下载都 401。
 ///
-/// 定义在这个文件里是因为它是唯一同时被 `appstate`（带 `HermesBackend`、
-/// 不带附件模型）与 `attachments`（带附件模型、不带 `HermesBackend`）
+/// 定义在这个文件里是因为它是唯一同时被 `appstate`（会话元数据）与 `attachments`（附件模型）
 /// 两个编译清单包含的文件。放到任何一边都会让另一边「cannot find type in scope」。
 struct AttachmentAuthorization: Sendable, Equatable {
     /// Bearer identity must survive a temporarily missing/empty API key.

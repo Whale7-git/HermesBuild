@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 // 与真实错误同形的替身：只提供状态码，不引入整个 API 层。
-// 真实构建里 `APIError` 通过 `HermesAPI.swift` 的 extension 遵循同一协议。
+// 真实构建里 `APIError` 通过 `GatewayError.swift` 的 extension 遵循同一协议。
 struct HistoryClassificationTestFailure: Error, HTTPStatusProviding {
     let code: Int?
     var httpStatusHint: Int? { code }

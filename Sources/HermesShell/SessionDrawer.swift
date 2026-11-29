@@ -60,7 +60,7 @@ struct SessionListPane: View {
     private var discoveryScope: String { "\(app.active.id)-\(app.active.baseURL)-\(app.activeChangeToken)" }
     /// Both backends provide discovery; the supported match fields differ.
     private var discoveryService: SessionDiscoveryService {
-        (app.api as? DiscoveryProviding)?.discovery ?? UnavailableDiscoveryService()
+        app.api
     }
     private var refreshing: Bool {
         if searching { return searchModel.loading }

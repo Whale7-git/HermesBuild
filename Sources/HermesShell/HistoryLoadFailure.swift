@@ -6,7 +6,7 @@ import FoundationNetworking
 
 /// 任何能报告 HTTP 状态码的错误。
 ///
-/// 用协议而不是直接 `as? APIError`：`APIError` 定义在 `HermesAPI.swift`，
+/// 用协议而不是直接 `as? APIError`：`APIError` 定义在 `GatewayError.swift`，
 /// 而本文件要能被只编译模型层的离线套件单独构建。把依赖收成「谁有状态码
 /// 谁遵循这个协议」，两边都不用知道对方的类型。
 protocol HTTPStatusProviding {

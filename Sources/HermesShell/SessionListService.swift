@@ -3,13 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// 具备搜索/归档能力的后端。单独一个协议，避免把 SessionDiscoveryService
-/// 拖进只需要「聊天 + 会话列表」的实现（也让 AppState 的离线测试不必引入它）。
-@MainActor protocol DiscoveryProviding: AnyObject {
-    /// 不支持搜索或归档时为 nil。
-    var discovery: SessionDiscoveryService? { get }
-}
-
 @MainActor protocol SessionDiscoveryService {
     func searchSessions(query: String) async throws -> SessionSearchResponse
     func archivedSessions(offset: Int, limit: Int) async throws -> ArchivedSessionPage

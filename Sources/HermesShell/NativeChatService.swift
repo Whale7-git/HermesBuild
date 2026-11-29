@@ -83,7 +83,7 @@ protocol NativeChatService:AnyObject {
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe
     func startNativeTurn(sessionID:String,text:String) async throws -> String
     /// 带附件发送。必须在协议 requirement 里声明：否则调用按静态类型派发，
-    /// 只会命中 extension 的默认实现（旧实现会忽略附件），HermesAPI 的真实实现
+    /// 只会命中 extension 的默认实现（旧实现会忽略附件），GatewayBackend 的实现
     /// 永远不会被调到（protocol extension 静态派发的经典陷阱）。
     func startNativeTurn(sessionID:String,text:String,attachments:[ChatAttachmentPayload]) async throws -> String
     /// New requirement is dynamically dispatched. Non-Gateway implementations

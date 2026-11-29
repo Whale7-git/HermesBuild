@@ -49,6 +49,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
     func remove(identifier: String) async { removed.append(identifier) }
 }
+typealias GatewayBackend = HermesAPI
+
 @MainActor final class HermesAPI {
     static var lastCreatedModel: String?
     static var createEntered = false
@@ -73,6 +75,10 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     static var listError: Error?
     let baseURL:String
     init(baseURL:String) { self.baseURL = baseURL }
+    convenience init(gatewayBaseURL: URL, apiKey: String,
+                     gatewayDataPath: String, recoveryScope: String) {
+        self.init(baseURL: gatewayBaseURL.absoluteString)
+    }
     /// AppState 在账号退役时按域清 cookie；测试替身只需可调用。
     func clearCookies() {}
     func authStatus() async throws -> AuthStatus {
@@ -1392,16 +1398,11 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 }
 
-// 直连网关改造后 AppState 面对的是 HermesBackend 协议；本测试只验证本地状态迁移，
-// 所以给替身补齐协议要求的最小实现，网络行为仍在各自场景里桩控。
-extension HermesAPI: HermesBackend {
+// AppState tests compile against this Gateway fixture and control each network result.
+extension HermesAPI: NativeChatService {
     /// 替身模拟本地 WebUI：能力表给完整能力，测试不关心网关分支。
     var capabilities: BackendCapabilities { Self.capabilitiesOverride ?? .webUI }
-    var attachmentBaseURL: URL { URL(string: "https://a.example")! }
-    var webConsoleBaseURL: URL { URL(string: "https://a.example")! }
-    func performNative(_ request: URLRequest) async throws -> Data { Data() }
-    func uploadAttachment(_ request: URLRequest,
-                          onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> Data { Data() }
+    var gatewayBaseURL: URL { URL(string: baseURL)! }
     func requiresAuthentication(after error: Error) -> Bool { false }
     func createSession(title: String?, model: String?) async throws -> String {
         Self.lastCreatedModel = model
