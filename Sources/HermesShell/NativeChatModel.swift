@@ -160,15 +160,6 @@ final class NativeChatModel: ObservableObject {
     /// 磁盘历史的时间戳；非 nil 表示当前显示的是本地缓存、尚未联网核对。
     var cachedHistoryDate: Date? { phase.cachedSince }
 
-    /// 正交事实的打包视图，供 `ChatPhase` 的谓词统一消费。
-    var facts: ChatFacts {
-        ChatFacts(readOnly: readOnly, uncertain: uncertain || recoveryRecordsUnreadable
-                  || queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil })
-                  || (activeTurnRecovery != nil && !phase.isRunning), suspended: suspended || runtimeRetired,
-                  reconciling: reconciling, hasPendingSend: pendingSend != nil,
-                  pendingAbsent: pendingAbsent, sendingWhileRunning: sendingWhileRunning)
-    }
-
     /// 迁移到新相位。**所有相位变化都必须走这里**：这是唯一能挂断言的地方。
     /// 用 `assert` 而非 `precondition`：接线错误在 debug/离线测试里炸出来，
     /// release 构建不因为一个断言把用户界面打死。
@@ -1405,21 +1396,38 @@ final class NativeChatModel: ObservableObject {
     }
     var placeholderCandidates: [PlaceholderCandidate] = []
 
-    /// 能发起新的一轮。运行中为 false —— 那时走 `canSendWhileRunning` 的三条追加路径。
-    /// 派生逻辑集中在 `ChatPhase`，这里只负责把正交事实打包传进去。
-    var canSend: Bool { !recoveryOnly && !gate.blocksNewTurn && phase.allowsNewTurn(facts) }
-    /// The composer only needs a writable local destination. Run/transport
-    /// state controls network dispatch, never acceptance of another message.
+    /// Network mutations share one safety check. This never controls local
+    /// message acceptance or the composer: an unresolved receipt is a
+    /// delivery constraint, not a restriction on the next user's input.
+    private var networkMutationSafe: Bool {
+        !readOnly && !runtimeRetired && !suspended && !uncertain &&
+            !recoveryRecordsUnreadable &&
+            !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }) &&
+            (activeTurnRecovery == nil || running)
+    }
+
+    var canSend: Bool {
+        !recoveryOnly && networkMutationSafe && !gate.isRunning &&
+            !reconciling && pendingSend == nil && !sendingWhileRunning && phase == .idle
+    }
+
     var canAcceptMessage: Bool {
         !runtimeRetired && !recoveryOnly && !draftRecoveryUnreadable && !queueRecoveryUnreadable
     }
-    /// 本轮正在跑时，是否还能把这条发出去（steer / queue / interrupt 三条路径之一）。
-    /// `running` 不再直接锁死输入栏：Hermes 支持运行中引导，客户端不该比服务端更保守。
-    /// 但 `.reconnecting` 一律不放行——重连期间服务端没有活跃 agent 可注入。
-    var canSendWhileRunning: Bool { !recoveryOnly && phase.allowsSteer(facts) }
 
-    /// 只有在核对确认后台不存在这条之后才允许重发。
-    var canResendPending: Bool { !gate.isRunning && phase.allowsResend(facts) }
+    var canSendWhileRunning: Bool {
+        guard !recoveryOnly, networkMutationSafe, !reconciling,
+              pendingSend == nil, !sendingWhileRunning else { return false }
+        if case .streaming = phase { return true }
+        return false
+    }
+
+    /// Explicit legacy resend still requires positive absence proof. It
+    /// must not use the local-acceptance predicate as network permission.
+    var canResendPending: Bool {
+        networkMutationSafe && !gate.isRunning && pendingAbsent &&
+            pendingSend != nil && phase == .idle
+    }
 
     var hasPendingSend: Bool { pendingSend != nil }
 

@@ -46,74 +46,60 @@ extension ModelTests {
         expect(cachedIdle.cachedSince == stamp && ChatPhase.idle.cachedSince == nil,
                "only the cached phase carries a disk timestamp")
 
-        // MARK: 本轮修掉的真缺陷：重连期间不可 steer
-
-        let facts = ChatFacts(readOnly: false, uncertain: false, suspended: false,
-                              hasPendingSend: false, pendingAbsent: false,
-                              sendingWhileRunning: false)
-        expect(ChatPhase.reconnecting.allowsSteer(facts) == false,
-               "steering during reconnect must be refused: the server has no live agent")
-        expect(ChatPhase.streaming(connected: true).allowsSteer(facts),
-               "steering an attached stream is allowed")
-        expect(ChatPhase.streaming(connected: false).allowsSteer(facts),
-               "steering before the first frame is still allowed: the run exists server-side")
-
-        // 修复前 canSendWhileRunning 漏了 !reconnecting，这条断言会失败。
-        expect(ChatPhase.reconnecting.allowsNewTurn(facts) == false,
-               "a reconnecting turn is not a new turn either")
-
-        // MARK: canSend 只在 idle 成立
-
+        // Verify the actual production model rather than a second
+        // independently constructed set of state/policy facts.
+        let policy = NativeChatModel(sessionID: "policy", api: PhaseOnlyService())
+        policy.readOnly = false
         for phase in allPhases() {
-            let allowed = phase.allowsNewTurn(facts)
-            expect(allowed == (phase == .idle),
-                   "only idle allows a new turn, got \(phase)")
+            policy.phase = phase
+            expect(policy.canAcceptMessage, "local admission remains available in \(phase)")
+            expect(policy.canSend == (phase == .idle),
+                   "legacy HTTP dispatch needs an idle authorized session, got \(phase)")
+            let steering: Bool
+            if case .streaming = phase { steering = true } else { steering = false }
+            expect(policy.canSendWhileRunning == steering, "steering follows actual stream ownership")
+            expect(!policy.canResendPending, "no pending receipt means no resend")
         }
 
-        // MARK: 正交事实逐个把三个谓词全部关掉
-
-        let blockingFacts: [(String, ChatFacts)] = [
-            ("readOnly", ChatFacts(readOnly: true, uncertain: false, suspended: false,
-                                   hasPendingSend: false, pendingAbsent: false,
-                                   sendingWhileRunning: false)),
-            ("uncertain", ChatFacts(readOnly: false, uncertain: true, suspended: false,
-                                    hasPendingSend: false, pendingAbsent: false,
-                                    sendingWhileRunning: false)),
-            ("suspended", ChatFacts(readOnly: false, uncertain: false, suspended: true,
-                                    hasPendingSend: false, pendingAbsent: false,
-                                    sendingWhileRunning: false)),
-            ("hasPendingSend", ChatFacts(readOnly: false, uncertain: false, suspended: false,
-                                         hasPendingSend: true, pendingAbsent: false,
-                                         sendingWhileRunning: false)),
-            ("sendingWhileRunning", ChatFacts(readOnly: false, uncertain: false, suspended: false,
-                                              hasPendingSend: false, pendingAbsent: false,
-                                              sendingWhileRunning: true)),
+        let blockers: [(String, (NativeChatModel, Bool) -> Void)] = [
+            ("readOnly", { $0.readOnly = $1 }),
+            ("uncertain", { model, blocked in
+                if blocked { model.gate.observeRun(.unknown(runID: "unknown")) }
+                else { model.gate.resetRunForNewTransaction() }
+            }),
+            ("suspended", { $0.suspended = $1 }),
+            ("reconciling", { $0.reconciling = $1 }),
+            ("sendingWhileRunning", { $0.sendingWhileRunning = $1 })
         ]
-        for (name, blocking) in blockingFacts {
+        for (name, set) in blockers {
+            set(policy, true)
             for phase in allPhases() {
-                expect(!phase.allowsNewTurn(blocking), "\(name) must block a new turn in \(phase)")
-                expect(!phase.allowsSteer(blocking), "\(name) must block steering in \(phase)")
+                policy.phase = phase
+                expect(!policy.canSend && !policy.canSendWhileRunning,
+                       "\(name) must prevent network mutation in \(phase)")
+                expect(policy.canAcceptMessage,
+                       "\(name) cannot prevent durable local message admission")
             }
+            set(policy, false)
         }
 
-        // MARK: 重发要求 pendingAbsent 且仅 idle
-
+        let receipt = NativeChatModel.PendingSend(id: "local-pending", text: "pending",
+            attachments: [], composerText: "pending", historyEnd: 0,
+            knownIDs: [], createdAt: 1, origin: .userInput)
+        policy.pendingSend = receipt
+        policy.pendingAbsent = true
+        policy.gate.pending = .absent
         for phase in allPhases() {
-            let resendable = phase.allowsResend(facts)
-            expect(resendable == false, "resend needs pendingAbsent, got \(phase)")
+            policy.phase = phase
+            expect(!policy.canSend && !policy.canSendWhileRunning,
+                   "unretired receipt prevents a new network mutation")
+            expect(policy.canResendPending == (phase == .idle),
+                   "explicit positive absence proof only permits idle resend")
         }
-        var absent = facts
-        absent.pendingAbsent = true
-        absent.hasPendingSend = true
-        expect(ChatPhase.idle.allowsResend(absent), "confirmed-absent send can be resent from idle")
-        expect(!ChatPhase.streaming(connected: true).allowsResend(absent),
-               "never resend while a turn is live")
-        expect(!ChatPhase.reconnecting.allowsResend(absent),
-               "never resend during reconnect: the POST may still land")
-        var noPending = absent
-        noPending.hasPendingSend = false
-        expect(!ChatPhase.idle.allowsResend(noPending),
-               "resend without a snapshot is a no-op and must be refused")
+        policy.pendingAbsent = false
+        policy.phase = .idle
+        expect(!policy.canResendPending, "unknown delivery cannot be replayed")
+        policy.disconnect()
 
         // MARK: activity 优先级（既有断言依赖这个顺序）
 
