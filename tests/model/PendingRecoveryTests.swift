@@ -1466,11 +1466,12 @@ extension ModelTests {
             // （任务书 4.4）。同一段里 783 行对同一份 receipt 的断言是 `canSend`
             // ——更不确定的 probe 反而放行，说明 772 钉的是错的那条。
             //
-            // Content availability is not execution authority. Once the exact
-            // terminal is confirmed and local delivery evidence is retired, a
-            // failed final content GET cannot relock the writable session.
-            precondition(!first.uncertain && first.canSend && service.startCalls == 0,
-                         "a confirmed terminal stays sendable when the final GET fails")
+            // The exact terminal retires execution uncertainty, but the
+            // forced content failure cannot also serve as a successful
+            // writable snapshot. The following scenario proves the separate
+            // content-failure behavior with authoritative run evidence.
+            precondition(!first.uncertain && !first.canSend && service.startCalls == 0,
+                         "a confirmed terminal stays settled but does not invent writable history")
             first.disconnect()
             let durable = try JSONDecoder().decode(ActiveTurnRecovery.self,
                 from: store.loadActiveRun().value!)
@@ -1486,6 +1487,20 @@ extension ModelTests {
             resumed.disconnect()
         }
         print("PENDING_PASS exact terminal proof survives failed history and restart")
+
+        do {
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.failHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service)
+            await model.load()
+            try await eventually { service.historyCalls == 1 }
+            precondition(!model.historyFresh && model.canSend && model.canAcceptMessage &&
+                         service.startCalls == 0,
+                         "an independently absent Run keeps a content GET failure from locking send")
+            model.disconnect()
+        }
+        print("PENDING_PASS content failure without unresolved execution remains sendable")
 
         do {
             let defaults = UserDefaults(suiteName: "HermesDraftRace-" + UUID().uuidString)!
