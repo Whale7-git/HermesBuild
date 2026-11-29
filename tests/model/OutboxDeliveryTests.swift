@@ -276,8 +276,10 @@ extension ModelTests {
         precondition(recovered.knownIDs == reserved.knownIDs,
             "cold recovery preserves the exact known IDs " +
                 "recovered=\(recovered.knownIDs.sorted()) reserved=\(reserved.knownIDs.sorted())")
-        precondition(recovered.createdAt == reserved.submittedAt,
-            "cold recovery preserves the exact submission timestamp " +
+        precondition(reserved.submittedAt.map {
+            abs(recovered.createdAt - $0) <= 0.000_001
+        } == true,
+            "cold recovery preserves the submission timestamp within JSON epoch precision " +
                 "recovered=\(recovered.createdAt) reserved=\(String(describing: reserved.submittedAt))")
         let replay = await reopened.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
