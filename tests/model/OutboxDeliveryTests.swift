@@ -1,6 +1,36 @@
 import Foundation
 
 extension ModelTests {
+    static func outboxTimelineOverlayTests() throws {
+        var outbox = MessageOutbox()
+        let accepted = ChatQueuedTurn(text: "Waiting for its turn", attachments: [],
+            composerText: "Waiting for its turn", origin: .userInput, automaticAfterStreamID: nil,
+            delivery: .accepted, admittedAt: 1, acceptedRunID: "run-next")
+        outbox.adopt([accepted])
+        var transcript = ChatTranscript()
+        transcript.messages = (0..<145).map {
+            ChatMessage(id: "history-\($0)", role: "assistant", content: "Previous tool result")
+        }
+        try transcript.apply(SSEFrame(event: "token", data: #"{"text":"First"}"#, id: nil))
+        var overlay = OutboxTimelineOverlay()
+        let initial = overlay.rows(outbox: outbox, transcript: transcript)
+        precondition(initial.map(\.id) == [accepted.localMessageID])
+        let structure = transcript.transcriptStructureID
+        try transcript.apply(SSEFrame(event: "token", data: #"{"text":" next"}"#, id: nil))
+        precondition(transcript.transcriptStructureID == structure
+                     && overlay.rows(outbox: outbox, transcript: transcript) == initial,
+                     "streaming text keeps the accepted Outbox row stable")
+        transcript.messages.append(ChatMessage(id: accepted.localMessageID,
+            role: "user", content: accepted.text))
+        precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
+                     "canonical ownership removes the duplicate display row")
+        outbox.adopt([])
+        transcript.messages.removeLast()
+        precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
+                     "removing an Outbox entry invalidates its display row")
+        print("OUTBOX_TIMELINE_OVERLAY_PASS")
+    }
+
     @MainActor static func outboxDeliveryTests() {
         let model = NativeChatModel(sessionID: "policy", api: DeliveryPolicyService())
         model.readOnly = false

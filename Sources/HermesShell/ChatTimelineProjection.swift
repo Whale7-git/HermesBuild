@@ -41,6 +41,7 @@ final class ChatTimelineProjection: ObservableObject {
     }
     private var subscription: AnyCancellable?
     private var previousSource: Source?
+    private var outboxOverlay = OutboxTimelineOverlay()
     /// Message ID → rendered row index; refreshed only on a structural
     /// projection rebuild. A streaming token now locates its host in O(1).
     private var itemIndexByID: [String: Int] = [:]
@@ -57,22 +58,20 @@ final class ChatTimelineProjection: ObservableObject {
 
     init(model: NativeChatModel) {
         subscription = model.$transcript.combineLatest(model.timelineRuntimePublisher)
-            .map { transcript, runtime in
-                Source(messages: transcript.messages, tools: transcript.tools,
-                       notices: transcript.notices,
-                       outboxMessages: runtime.outbox.displayMessages(excluding: transcript.messages),
-                       running: runtime.running && !transcript.terminal,
-                       toolsAreLive: runtime.toolsAreLive && !transcript.terminal,
-                       transcriptRevision: transcript.transcriptRevision,
-                       transcriptStructureRevision: transcript.transcriptStructureRevision,
-                       transcriptStructureID: transcript.transcriptStructureID)
-            }
-            .sink { [weak self] source in
+            .sink { [weak self] transcript, runtime in
                 guard let self else { return }
                 let projectionSample = ChatPerformanceRecorder.shared.begin()
                 defer {
                     ChatPerformanceRecorder.shared.finish(.timelineProjection, projectionSample)
                 }
+                let source = Source(messages: transcript.messages, tools: transcript.tools,
+                       notices: transcript.notices,
+                       outboxMessages: self.outboxOverlay.rows(outbox: runtime.outbox, transcript: transcript),
+                       running: runtime.running && !transcript.terminal,
+                       toolsAreLive: runtime.toolsAreLive && !transcript.terminal,
+                       transcriptRevision: transcript.transcriptRevision,
+                       transcriptStructureRevision: transcript.transcriptStructureRevision,
+                       transcriptStructureID: transcript.transcriptStructureID)
                 if let previous = self.previousSource {
                     // Streaming text is the overwhelmingly common update.
                     // Probe the verified tail-only fast path BEFORE running a

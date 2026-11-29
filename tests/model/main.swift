@@ -218,6 +218,7 @@ var transcriptPublications = 0
         historyClassificationTests()
         try runSettlementTests()
         outboxDeliveryTests()
+        try outboxTimelineOverlayTests()
         try await outboxAttachmentReceiptTests()
         officialContractTests()
         try await automaticReconciliationTests()

@@ -41,6 +41,25 @@ enum OutboxStorageHealth: Equatable, Sendable {
     var label: String { self == .ok ? "ok" : "degraded" }
 }
 
+/// Reuse the Outbox display rows while only the text of an existing transcript
+/// row changes. Either a new structure token or changed entries invalidates them.
+struct OutboxTimelineOverlay {
+    private var cachedStructure: UUID?
+    private var cachedEntries: [ChatQueuedTurn] = []
+    private var cachedRows: [ChatMessage] = []
+
+    mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] {
+        let structure = transcript.transcriptStructureID
+        if let structure, structure == cachedStructure, outbox.entries == cachedEntries {
+            return cachedRows
+        }
+        cachedStructure = structure
+        cachedEntries = outbox.entries
+        cachedRows = outbox.displayMessages(excluding: transcript.messages)
+        return cachedRows
+    }
+}
+
 struct MessageOutbox: Equatable {
     private(set) var entries: [ChatQueuedTurn] = []
     var disposition: OutboxDeliveryDisposition = .none
