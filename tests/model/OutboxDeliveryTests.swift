@@ -212,7 +212,8 @@ extension ModelTests {
             composerText: "other", origin: .userInput,
             automaticAfterStreamID: "stream-b", delivery: .submitting,
             admittedAt: 2)
-        failedWriteOutbox.commit([failedSteer, unrelatedSubmission], to: nil)
+        precondition(failedWriteOutbox.commit(
+            [failedSteer, unrelatedSubmission], to: nil).succeeded)
         failedWriteOutbox.failClosedAfterPersistenceFailure(id: failedSteer.id)
         precondition(failedWriteOutbox.entries[0].delivery == .uncertain &&
             failedWriteOutbox.entries[0].automaticAfterStreamID == nil &&
