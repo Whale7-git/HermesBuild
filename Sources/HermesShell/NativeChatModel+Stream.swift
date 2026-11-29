@@ -118,6 +118,15 @@ extension NativeChatModel {
         do {
             let snap: ChatSnapshot
             if api.separatesRunAndHistory {
+                // If saving an observed reply failed, finish its protected
+                // handoff before a newer Run or history can replace its buffer.
+                if usesProtectedRunArchive, activeTurnRecovery == nil, pendingSend == nil,
+                   case .settled(let runID, let outcome) = observedRun, streamID == runID {
+                    guard finalizeArchivedRun(runID: runID, outcome: outcome) else {
+                        notice = "回复已结束，暂时无法保存最后的消息。"
+                        return
+                    }
+                }
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended,
                       run.sessionID == sessionID else { return }

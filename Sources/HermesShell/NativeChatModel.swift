@@ -421,7 +421,13 @@ final class NativeChatModel: ObservableObject {
     }
     var recoveryInstanceID: String?
     @Published var lastFinalizedRecord: RunFinalizedRecord?
-    var lastFinalizedOutcome: RunTerminalStatus? { lastFinalizedRecord?.outcome }
+    var lastFinalizedOutcome: RunTerminalStatus? {
+        switch observedRun {
+        case .settled(_, let outcome): return outcome
+        case .none: return lastFinalizedRecord?.outcome
+        case .active, .unknown: return nil
+        }
+    }
 
     #if !canImport(SwiftUI)
     func saveFinalizedOutcome(runID: String, outcome: RunTerminalStatus, history: ChatSnapshot) -> Bool {
@@ -1102,16 +1108,7 @@ final class NativeChatModel: ObservableObject {
         let result = conversationStore.persistTerminalReply(for: receipt, scope: displayScope,
             sessionID: sessionID, output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
             userConfirmedEnded: userConfirmedEnded, to: store)
-        guard result.succeeded else {
-            recordLocalWrite(result, record: .runArchive)
-            return false
-        }
-        // A successful new sibling must not acknowledge a corrupt older one.
-        if localRecordIssues[.runArchive] != nil &&
-            conversationStore.archivesAreReadable(from: store, scope: displayScope, sessionID: sessionID) {
-            recordSuccessfulLocalWrite(record: .runArchive)
-        }
-        return true
+        return recordArchiveWriteResult(result, store: store)
     }
 
     func archiveObservedTerminalRun(runID: String, outcome: RunTerminalStatus,
@@ -1122,8 +1119,20 @@ final class NativeChatModel: ObservableObject {
         let result = conversationStore.persistObservedTerminalReply(runID: runID, outcome: outcome,
             scope: displayScope, sessionID: sessionID,
             output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID), to: store)
-        if !result.succeeded { recordLocalWrite(result, record: .runArchive) }
-        return result.succeeded
+        return recordArchiveWriteResult(result, store: store)
+    }
+
+    private func recordArchiveWriteResult(_ result: LocalStoreWriteResult, store: ChatDraftStore) -> Bool {
+        guard result.succeeded else {
+            recordLocalWrite(result, record: .runArchive)
+            return false
+        }
+        // A successful new sibling must not acknowledge a corrupt older one.
+        if localRecordIssues[.runArchive] != nil &&
+            conversationStore.archivesAreReadable(from: store, scope: displayScope, sessionID: sessionID) {
+            recordSuccessfulLocalWrite(record: .runArchive)
+        }
+        return true
     }
 
     /// Remove only copies proven present in canonical, contiguous history.
