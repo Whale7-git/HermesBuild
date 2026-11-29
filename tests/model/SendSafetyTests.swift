@@ -492,9 +492,11 @@ import Foundation
         let store = ChatDraftStore(instanceID: "production", accountScope: "account",
                                    sessionID: "s", defaults: defaults, fileStore: files)
         let service = SendSafetyService()
+        let firstText = "first durable production message"
+        precondition(store.save(firstText).succeeded)
         let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
-        await model.load()
-        model.draft = "first durable production message"
+        precondition(model.draft == firstText && model.canAcceptMessage && !model.canSend,
+                     "a saved Home draft can enter Outbox before the first history request")
         let accepted = await model.acceptMessage()
         precondition(accepted && model.draft.isEmpty && service.startCalls == 0)
         let persisted = MessageOutbox.restore(from: store)
@@ -506,6 +508,7 @@ import Foundation
         precondition(rows.count == 1 && rows.first?.id == localID &&
                      rows.first?.delivery == .queued && model.transcript.messages.isEmpty,
                      "local message is visible without modifying confirmed history")
+        await model.load()
         try await ModelTests.eventually { service.startCalls == 1 && model.running }
         precondition(service.sent.first?.0 == "first durable production message")
         precondition(model.transcript.messages.contains { $0.id == localID && $0.delivery == .accepted } &&
