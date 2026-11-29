@@ -404,7 +404,7 @@ extension NativeChatView {
                 if longHistoryVerified {
                     showToast("回复已完整同步")
                 } else if model.error != nil {
-                    showToast(model.canSend ? "历史暂未更新，仍可发送" : "同步失败，暂时不能发送")
+                    showToast(model.canAcceptMessage ? "历史暂未更新，新消息仍可保存" : "暂未同步，请重试")
                 } else if hadAcceptedRun && model.activeTurnRecovery == nil && !model.uncertain && !model.running {
                     showToast("已确认回复结束")
                 } else if model.activeTurnRecovery != nil && !model.running {

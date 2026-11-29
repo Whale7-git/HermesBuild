@@ -6,23 +6,23 @@ extension NativeChatView {
         if preparingAttachmentSend && !attachments.batch.items.isEmpty {
             return "正在上传附件，尚未发送消息…"
         }
-        if model.draftRecoveryUnreadable { return "本地草稿暂不可读，请在恢复中心重试读取。" }
+        if model.draftRecoveryUnreadable { return "暂时无法读取草稿，请在本地数据中重试。" }
         if model.authenticationRequired { return "消息可保存，重新连接后发送。" }
         if model.stopping { return "正在停止回复，新消息可排队。" }
         if model.activeTurnRecovery?.terminalStatus != nil && model.uncertain {
             return "回复已结束，正在补齐历史消息。"
         }
         if model.unavailableRunStatusID != nil {
-            return "任务状态暂不可用。可在恢复中心检查原会话。"
+            return "上一条回复暂时失去连接，新消息可先保存。"
         }
         if model.pendingDeliveryIsVerified {
-            return "消息已送达，任务状态待确认。可在恢复中心处理。"
+            return "上一条已送达，正在等待回复状态。新消息可先保存。"
         }
         if model.uncertain || model.recoveryRecordsUnreadable {
             if model.syncing || model.loading || model.reconciling {
                 return "正在同步消息，新消息可排队。"
             }
-            return "上一条消息尚未确认送达，正在自动同步。"
+            return "正在确认上一条消息，新消息会先保存在本机。"
         }
         if model.cachedHistoryDate != nil {
             return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，新消息将在联网后发送。"
