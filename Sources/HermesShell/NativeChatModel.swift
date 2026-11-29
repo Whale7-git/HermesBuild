@@ -1007,7 +1007,11 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired, !pendingRecoveryUnreadable else {
             return .failed(pendingRecoveryUnreadable ? .corruptFile : .diskWrite)
         }
-        let result = messageOutbox.commitPending(pending, in: draftStore)
+        // Hold the exact in-memory evidence before the verified write. If the
+        // write fails, the pending row must still keep the composer locked and
+        // offer an explicit persistence retry. No POST has left the device.
+        messageOutbox.restorePending(pending)
+        let result = messageOutbox.persistPending(in: draftStore)
         recordPendingWrite(result)
         return result
     }
