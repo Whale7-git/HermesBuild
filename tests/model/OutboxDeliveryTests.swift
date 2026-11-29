@@ -6,7 +6,7 @@ extension ModelTests {
         let accepted = ChatQueuedTurn(text: "Waiting for its turn", attachments: [],
             composerText: "Waiting for its turn", origin: .userInput, automaticAfterStreamID: nil,
             delivery: .accepted, admittedAt: 1, acceptedRunID: "run-next")
-        outbox.adopt([accepted])
+        precondition(outbox.commit([accepted], to: nil).succeeded)
         var transcript = ChatTranscript()
         transcript.messages = (0..<145).map {
             ChatMessage(id: "history-\($0)", role: "assistant", content: "Previous tool result")
@@ -26,7 +26,7 @@ extension ModelTests {
                      "canonical ownership removes the duplicate display row")
         transcript.messages.removeLast()
         precondition(overlay.rows(outbox: outbox, transcript: transcript) == initial)
-        outbox.adopt([])
+        precondition(outbox.commit([], to: nil).succeeded)
         precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
                      "removing an Outbox entry invalidates its display row")
         print("OUTBOX_TIMELINE_OVERLAY_PASS")
