@@ -230,19 +230,23 @@ extension ModelTests {
         try Data().write(to: rejectPending)
         let firstDispatch = await model.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(!firstDispatch)
-        let reserved = model.queuedTurns.first
-        let retainedPending = model.pendingSend
+        guard let reserved = model.queuedTurns.first else {
+            preconditionFailure("missing reserved queue row")
+        }
+        guard let retainedPending = model.pendingSend else {
+            preconditionFailure("missing retained PendingSend")
+        }
         let expected = ChatAttachmentPayload(name: "boundary.txt", path: "/files/boundary.txt",
             mime: "text/plain", size: body.count, isImage: false)
         precondition(service.posts.isEmpty &&
             service.uploaded == [body] &&
-            retainedPending?.queuedTurnID == original.id &&
-            retainedPending?.submissionKey == reserved?.submissionKey &&
-            retainedPending?.createdAt == reserved?.submittedAt &&
-            reserved?.submittedAt != nil &&
-            reserved?.submissionKey != nil &&
-            reserved?.attachments == [expected] &&
-            reserved?.stagedAttachments.isEmpty == true &&
+            retainedPending.queuedTurnID == original.id &&
+            retainedPending.submissionKey == reserved.submissionKey &&
+            retainedPending.createdAt == reserved.submittedAt &&
+            reserved.submittedAt != nil &&
+            reserved.submissionKey != nil &&
+            reserved.attachments == [expected] &&
+            reserved.stagedAttachments.isEmpty &&
             store.loadOutboxAttachment(turnID: original.id).value == nil,
             "a failed PendingSend write retains the exact queue attachment receipt and pending identity without POST")
         let persistedQueue = MessageOutbox.restore(from: store).entries
@@ -253,9 +257,17 @@ extension ModelTests {
         let reopened = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
         await reopened.load()
         guard let recovered = reopened.pendingSend else { preconditionFailure("missing restored PendingSend") }
+        let recoveredReservation = reopened.queuedTurns.first
         precondition(recovered.queuedTurnID == original.id &&
-            recovered.submissionKey == reopened.queuedTurns.first?.submissionKey &&
-            recovered.text == original.text && recovered.attachments.isEmpty,
+            recovered.id == original.localMessageID &&
+            recovered.submissionKey == recoveredReservation?.submissionKey &&
+            recovered.submissionKey == reserved.submissionKey &&
+            recovered.text == reserved.text &&
+            recovered.attachments == reserved.attachments &&
+            recovered.composerText == reserved.composerText &&
+            recovered.historyEnd == reserved.historyEnd &&
+            recovered.knownIDs == reserved.knownIDs &&
+            recovered.createdAt == reserved.submittedAt,
             "cold recovery rebuilds a PendingSend instead of inventing a new request")
         let replay = await reopened.flushQueuedIfNeeded(expectedTurnID: original.id)
         precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
@@ -264,6 +276,61 @@ extension ModelTests {
             "reconstruction never auto-replays the original POST")
         reopened.disconnect()
         print("OUTBOX_SUBMISSION_BOUNDARY_PASS reservation retains durable bytes and exact key across cold recovery")
+
+        let keyOnlySessionID = "key-only-recovery"
+        let keyOnlyRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: keyOnlyRoot) }
+        let keyOnlyFiles = LocalDataFileStore(
+            instanceID: "key-only", accountScope: "account",
+            sessionID: keyOnlySessionID, rootDirectory: keyOnlyRoot)
+        let keyOnlyStore = ChatDraftStore(
+            instanceID: "key-only", accountScope: "account",
+            sessionID: keyOnlySessionID, fileStore: keyOnlyFiles)
+        let key = RunSubmissionIdentity.make()
+        let keyOnlyPayload = ChatAttachmentPayload(
+            name: "key-only.txt", path: "/files/key-only.txt",
+            mime: "text/plain", size: body.count, isImage: false)
+        let keyOnlyTurn = ChatQueuedTurn(
+            id: "keyed-without-boundary", text: "recover from the durable key",
+            attachments: [keyOnlyPayload],
+            composerText: "recover from the durable key", origin: .userInput,
+            automaticAfterStreamID: nil, delivery: .uncertain,
+            historyEnd: nil, knownIDs: [], submittedAt: 42,
+            submissionKey: key, admittedAt: 41)
+        precondition(MessageOutbox.persist([keyOnlyTurn], to: keyOnlyStore).succeeded)
+
+        let keyOnlyService = DeliveryPolicyService()
+        let keyOnlyModel = NativeChatModel(
+            sessionID: keyOnlySessionID, api: keyOnlyService, draftStore: keyOnlyStore)
+        await keyOnlyModel.load()
+        guard let keyOnlyPending = keyOnlyModel.pendingSend else {
+            preconditionFailure("a durable key must rebuild PendingSend without a history boundary")
+        }
+        precondition(keyOnlyPending.id == keyOnlyTurn.localMessageID &&
+            keyOnlyPending.queuedTurnID == keyOnlyTurn.id &&
+            keyOnlyPending.submissionKey == key &&
+            keyOnlyPending.text == keyOnlyTurn.text &&
+            keyOnlyPending.attachments == keyOnlyTurn.attachments &&
+            keyOnlyPending.composerText == keyOnlyTurn.composerText &&
+            keyOnlyPending.historyEnd == nil &&
+            keyOnlyPending.knownIDs.isEmpty &&
+            keyOnlyTurn.submittedAt == 42 &&
+            keyOnlyPending.createdAt == 42,
+            "key-only recovery preserves the entire reserved request")
+        let persistedKeyOnly = keyOnlyStore.loadPending()
+        precondition(persistedKeyOnly.result.succeeded &&
+            persistedKeyOnly.value.flatMap {
+                try? JSONDecoder().decode(NativeChatModel.PendingSend.self, from: $0)
+            } == keyOnlyPending,
+            "key-only recovery persists the reconstructed PendingSend before dispatch")
+        let keyOnlyReplay = await keyOnlyModel.flushQueuedIfNeeded(
+            expectedTurnID: keyOnlyTurn.id)
+        precondition(!keyOnlyReplay &&
+            keyOnlyService.posts.isEmpty &&
+            keyOnlyModel.queuedTurns.first?.delivery == .uncertain,
+            "key-only recovery remains fail-closed without an automatic POST")
+        keyOnlyModel.disconnect()
+        print("OUTBOX_KEY_ONLY_RECOVERY_PASS durable submission key rebuilds an exact fail-closed PendingSend")
     }
 
     @MainActor static func acceptedRetirementBoundaryTests() async throws {
