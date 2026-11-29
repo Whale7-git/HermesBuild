@@ -650,8 +650,8 @@ final class NativeChatModel: ObservableObject {
         context.matches(instanceScope: displayScope, sessionID: sessionID,
                         runID: streamID, revision: revision, suspended: suspended)
     }
-    /// 运行中发送的语义；默认 steer，与 WebUI 的 `default_message_mode` 一致。
-    @Published var sendMode: ChatSendMode = .steer
+    /// A follow-up is queued by default; steering is an explicit user choice.
+    @Published var sendMode: ChatSendMode = .queue
     /// Complete turns waiting behind the active response. A bounded list keeps
     /// follow-up work visible without allowing unbounded local memory growth.
     @Published var queuedTurns: [ChatQueuedTurn] = []

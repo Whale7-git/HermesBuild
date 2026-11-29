@@ -1033,9 +1033,11 @@ extension ModelTests {
             service.rows = newerRows
             precondition(model.uncertain && !model.canSend && service.startCalls == 0,
                          "repeated missing status is not permission to send")
-            model.draft = "must not send"
+            model.draft = "follow-up while offline"
             let sent = await model.send()
-            precondition(!sent && service.startCalls == 0)
+            precondition(sent && model.queuedTurns.last?.text == "follow-up while offline" &&
+                         model.draft.isEmpty && service.startCalls == 0,
+                         "missing status blocks network dispatch, not local message acceptance")
             service.statusUnknown = false
             service.unavailableRunID = nil
             try await eventually { model.unavailableRunStatusID == nil && model.canSend }

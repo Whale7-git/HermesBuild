@@ -356,13 +356,48 @@ import Foundation
         model.disconnect()
     }
 
+    // A previous Run's missing status must not block local acceptance, and
+    // an accepted local message must survive reopening without another POST.
+    do {
+        let suite = "HermesMessageAcceptance-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesOutbox-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "outbox", accountScope: "account",
+                                      sessionID: "s", rootDirectory: root)
+        let store = ChatDraftStore(instanceID: "outbox", accountScope: "account",
+                                   sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.gate.observeRun(.unknown(runID: "old-run"))
+        model.setQueueAutomaticDispatchPaused(true)
+        precondition(model.canAcceptMessage && !model.canSend)
+        for number in 1...20 {
+            model.draft = "follow-up \(number)"
+            let accepted = await model.send()
+            precondition(accepted && model.draft.isEmpty && service.startCalls == 0)
+        }
+        precondition(model.queuedTurns.count == 20)
+        let expected = model.queuedTurns.map(\.id)
+        model.disconnect()
+        let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        precondition(reopened.queuedTurns.map(\.id) == expected &&
+                     reopened.queuedTurns.map(\.text) == (1...20).map { "follow-up \($0)" })
+        precondition(reopened.queueUserPaused && service.startCalls == 0)
+        reopened.disconnect()
+        print("LOCAL_ACCEPTANCE_PASS twenty durable messages without another POST")
+    }
+
     // Recovery and enqueue must never silently override a user's pause.
     do {
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "paused-queue", api: service)
         await model.load()
-        model.setQueueAutomaticDispatchPaused(true)
         model.draft = "initial"; _ = await model.send()
+        model.setQueueAutomaticDispatchPaused(true)
         model.sendMode = .queue
         model.draft = "queued"; _ = await model.send()
         precondition(model.queueUserPaused && model.queueAutomaticDispatchPaused,
@@ -1048,6 +1083,7 @@ import Foundation
         let service = SendSafetyService(); service.holdSteer = true
         let model = NativeChatModel(sessionID: "steer-lock", api: service)
         await model.load(); model.draft = "first"; _ = await model.send()
+        model.sendMode = .steer
         model.draft = "guide"
         let first = Task { await model.send() }
         try await ModelTests.eventually { service.pendingSteer != nil }
@@ -1081,11 +1117,11 @@ import Foundation
         service.frames.append(SSEFrame(event: "cancel", data: "{}", id: "cancel"))
         try await ModelTests.eventually { !model.running && !model.reconciling }
         precondition(service.startCalls == 1 && model.queuedText == "wait")
-        model.draft = "a new explicit turn"; _ = await model.send()
-        service.completeCurrentTurn(id: "new-turn-end")
-        try await ModelTests.eventually { !model.running && !model.reconciling }
-        precondition(service.startCalls == 2 && model.queuedText == "wait",
-                     "a later unrelated completion cannot dispatch a queue held after cancellation")
+        model.draft = "a new explicit turn"; let accepted = await model.send()
+        precondition(accepted && model.queuedTurns.map(\.text) == ["wait", "a new explicit turn"],
+                     "new messages are accepted in FIFO order behind the held queue")
+        precondition(service.startCalls == 1,
+                     "accepting a new message must not bypass a queue held after cancellation")
         model.disconnect()
     }
 

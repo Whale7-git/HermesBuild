@@ -5,6 +5,11 @@ extension NativeChatModel {
     func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
         guard canAcceptMessage else { return false }
         let originalDraft = draft
+        // Transitional direct-submit/steer paths still own their composer
+        // draft until a receipt. Do not treat a second tap on that same
+        // in-flight draft as a different message.
+        guard !sendingWhileRunning,
+              !submitting || pendingSend?.composerText != originalDraft else { return false }
         let typed = originalDraft.trimmingCharacters(in:.whitespacesAndNewlines)
         // 服务端要求 message 非空；只有附件时用明确占位，并在用户气泡里显示真实内容。
         // 来源在这里判定一次：用户真的输入了这几个字，就不能算系统占位。
@@ -28,11 +33,12 @@ extension NativeChatModel {
             let accepted = enqueue(text: text, attachments: attachments,
                                    composerText: originalDraft, origin: origin,
                                    notice: "消息已保存，等待发送。")
-            if accepted && canSend && !queueAutomaticDispatchPaused {
+            if accepted && canSend && !queueAutomaticDispatchPaused && queuedTurns.first?.automaticAfterStreamID == nil {
                 // Respect FIFO: a new tap cannot bypass older local messages.
                 // No suspension until the durable acceptance above has completed.
                 Task { [weak self] in
-                    guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused else { return }
+                    guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
+                          self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
                     await self.flushQueuedIfNeeded()
                 }
             }
