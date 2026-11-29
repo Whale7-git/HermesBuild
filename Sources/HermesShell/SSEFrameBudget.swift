@@ -2,7 +2,7 @@ import Foundation
 
 enum SSEFrameBudgetError: LocalizedError {
     case oversized
-    var errorDescription: String? { "回复事件过大，连接已关闭，请刷新核对历史。" }
+    var errorDescription: String? { "这次回复的数据量超出连接上限。请刷新以同步最新消息。" }
 }
 
 /// A line limit alone permits an unbounded event made of many short data lines.

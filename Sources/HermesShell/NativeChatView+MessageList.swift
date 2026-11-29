@@ -80,10 +80,7 @@ extension NativeChatView {
                     .environment(\.colorScheme, colorScheme))
                 },
                 footer: {
-                    AnyView(ChatStatusFooter(
-                        state: statusSnapshot,
-                        webURL: app.api.browserSessionURL?.appendingPathComponent("session")
-                            .appendingPathComponent(sessionID))
+                    AnyView(ChatStatusFooter(state: statusSnapshot)
                     .tint(AppTheme.accent)
                     // Hosted rows inherit live UIKit content size traits.
                     .environment(\.colorScheme, colorScheme))
@@ -109,12 +106,14 @@ extension NativeChatView {
                 onFindLocationUnavailable: { showToast("该命中暂未能精确定位，请查看消息高亮") }
             )
 
-            if model.transcript.messages.isEmpty && !model.loading && !model.running && model.error == nil {
-                emptyState
-            } else if model.loading && model.transcript.messages.isEmpty {
-                ProgressView("读取历史…")
-            } else if showsFullPageFailure {
-                failedState
+            if items.isEmpty {
+                if model.loading {
+                    ProgressView("正在同步…")
+                } else if showsFullPageFailure {
+                    failedState
+                } else if !model.running {
+                    emptyState
+                }
             }
         }
         // Never change the scroll viewport height as a consequence of
@@ -236,7 +235,7 @@ extension NativeChatView {
     /// 首屏失败：错误不能只留在页脚，否则整页只剩空白。
     private var failedState: some View {
         ContentUnavailableView {
-            Label("连不上后端", systemImage: "wifi.exclamationmark")
+            Label("暂时无法连接", systemImage: "wifi.exclamationmark")
         } description: {
             Text(model.error ?? "请检查网络后再试。")
         } actions: {
@@ -312,8 +311,11 @@ extension NativeChatView {
     }
 
     private func quote(_ message: ChatMessage) {
-        guard model.canSend, !model.readOnly, !app.sessionActionBusy,
-              let reference = ChatQuote.reference(for: message) else {
+        guard model.canAcceptMessage else {
+            showToast("暂时无法保存草稿")
+            return
+        }
+        guard let reference = ChatQuote.reference(for: message) else {
             showToast("这条消息没有可引用的文字")
             return
         }

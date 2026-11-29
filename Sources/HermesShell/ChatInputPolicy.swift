@@ -38,6 +38,11 @@ enum ChatComposerActionPolicy {
                               hasReadyAttachments: hasReadyAttachments)
     }
 
+    /// A local draft or Outbox failure disables entry actions only.
+    static func showsActionRail(readOnly: Bool, running: Bool) -> Bool {
+        !readOnly || showsStop(running: running)
+    }
+
     static func showsStop(running: Bool) -> Bool { running }
 }
 

@@ -53,17 +53,7 @@ struct ChatComposer: View {
     var quietReadOnlyNotice = false
     /// 运行中发送语义；由模型持有，输入栏只负责切换。
     @Binding var sendMode: ChatSendMode
-    /// 排队中的那条：显示在输入框上方，让用户知道它还等着发。
-    var queuedText: String? = nil
-    var canSendQueued = false
-    var onSendQueued: () -> Void = {}
-    var queuedTurns: [ChatQueuedTurn] = []
-    var onSendQueuedTurn: (String) -> Void = { _ in }
-    var onEditQueuedTurn: (String) -> Void = { _ in }
-    var onManageQueue: () -> Void = {}
-    var onRemoveQueuedTurn: (String) -> Void = { _ in }
     var contextPressure: ChatContextPressure? = nil
-    var showsQueueSummary = true
     var onShowContextUsage: () -> Void = {}
     var onInsertCompressCommand: () -> Void = {}
     @State private var text: String
@@ -99,17 +89,10 @@ struct ChatComposer: View {
          onAttach: @escaping () -> Void, attachments: AnyView? = nil, attachmentMenu: AnyView? = nil,
          readOnlyMessage: String? = nil,
          quietReadOnlyNotice: Bool = false,
-         sendMode: Binding<ChatSendMode>, queuedText: String? = nil, canSendQueued: Bool = false,
-         onSendQueued: @escaping () -> Void = {},
-         queuedTurns: [ChatQueuedTurn] = [], onSendQueuedTurn: @escaping (String) -> Void = { _ in },
-         onEditQueuedTurn: @escaping (String) -> Void = { _ in },
-         onManageQueue: @escaping () -> Void = {},
-         onRemoveQueuedTurn: @escaping (String) -> Void = { _ in },
+         sendMode: Binding<ChatSendMode>,
          contextPressure: ChatContextPressure? = nil,
          onShowContextUsage: @escaping () -> Void = {},
-         onInsertCompressCommand: @escaping () -> Void = {},
-         showsQueueSummary: Bool = true) {
-        self.showsQueueSummary = showsQueueSummary
+         onInsertCompressCommand: @escaping () -> Void = {}) {
         self.draftSync = draftSync
         self.insertion = insertion
         self.draftStore = draftStore
@@ -136,14 +119,6 @@ struct ChatComposer: View {
         self.readOnlyMessage = readOnlyMessage
         self.quietReadOnlyNotice = quietReadOnlyNotice
         _sendMode = sendMode
-        self.queuedText = queuedText
-        self.canSendQueued = canSendQueued
-        self.onSendQueued = onSendQueued
-        self.queuedTurns = queuedTurns
-        self.onSendQueuedTurn = onSendQueuedTurn
-        self.onEditQueuedTurn = onEditQueuedTurn
-        self.onManageQueue = onManageQueue
-        self.onRemoveQueuedTurn = onRemoveQueuedTurn
         self.contextPressure = contextPressure
         self.onShowContextUsage = onShowContextUsage
         self.onInsertCompressCommand = onInsertCompressCommand
@@ -154,19 +129,11 @@ struct ChatComposer: View {
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var sendEnabled: Bool { canSend && !preparingSubmission && !composing && (!trimmed.isEmpty || hasReadyAttachments) }
-    /// Queue actions do not depend on the current attachment editor state.
-    private var canDispatchQueued: Bool {
-        canSendQueued && !preparingSubmission && !running && !loading && !readOnly && !stopping
-    }
     private var showsAttachments: Bool { hasAttachmentItems }
     private var editingEnabled: Bool { !readOnly && !preparingSubmission }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if showsQueueSummary {
-                if !queuedTurns.isEmpty { queuedList }
-                else if let queuedText { queuedNotice(queuedText) }
-            }
             if let contextPressure { contextPressureNotice(contextPressure) }
             if readOnly && !quietReadOnlyNotice { readOnlyNotice }
             else if !readOnly && readOnlyMessage != nil && !quietReadOnlyNotice { readOnlyNotice }
@@ -267,86 +234,9 @@ struct ChatComposer: View {
         .padding(.top, 6)
     }
 
-    /// 排队中的那条：明确告诉用户「还没发出去」，而不是让它消失。
-    private func queuedNotice(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "text.append")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(running ? "排队中 · 本轮正常结束后自动发送" : "排队消息尚未发送").font(.caption.weight(.medium))
-                Text(text).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-            }
-            Spacer(minLength: 0)
-            if !running {
-                Button("发送", action: onSendQueued)
-                    .font(.caption.weight(.medium))
-                    .frame(minWidth: 44, minHeight: 44)
-                    .disabled(!canSendQueued)
-                    .accessibilityLabel("发送排队消息")
-            }
-        }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
-        .accessibilityElement(children: .contain)
-    }
-
     private var commandSuggestions: [ChatSlashCommand.Suggestion] {
         guard !readOnly, !preparingSubmission, focused, !composing else { return [] }
         return ChatSlashCommand.menuSuggestions(for: text, caretUTF16Offset: caretOffset)
-    }
-
-    private var queuedList: some View {
-        Button(action: onManageQueue) {
-            HStack(spacing: 8) {
-                Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                    .foregroundStyle(AppTheme.accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("待发送 · \(queuedTurns.count) 条")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(queueSummary)
-                        .font(.caption2)
-                        .foregroundStyle(queueNeedsAttention ? AppTheme.warning : Color.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Text("管理")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(AppTheme.accent)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .background(AppTheme.softFill.opacity(0.55),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .padding(.horizontal, 14)
-        .padding(.top, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("待发送 \(queuedTurns.count) 条，\(queueSummary)")
-        .accessibilityHint("打开消息队列管理")
-    }
-
-    private var queueSummary: String {
-        let status = ChatQueueStatus(turns: queuedTurns)
-        guard status.total > 0 else { return "" }
-        if status.needsAttention || status.submitting > 0 {
-            return status.compactSummary
-        }
-        guard let first = queuedTurns.first else { return status.compactSummary }
-        let text = first.text.isEmpty || first.text == NativeChatModel.attachmentOnlyText
-            ? "仅附件" : first.text.replacingOccurrences(of: "\n", with: " ")
-        if queuedTurns.count == 1 { return text }
-        return "\(text) 等 \(queuedTurns.count) 条"
-    }
-
-    private var queueNeedsAttention: Bool {
-        ChatQueueStatus(turns: queuedTurns).needsAttention
     }
 
     private func contextPressureNotice(_ pressure: ChatContextPressure) -> some View {
@@ -469,68 +359,72 @@ struct ChatComposer: View {
             .padding(.top, 5)
             .padding(.bottom, 0)
 
-            if !readOnly {
+            if ChatComposerActionPolicy.showsActionRail(readOnly: readOnly, running: running) {
                 HStack(alignment: .center,
                        spacing: dynamicTypeSize.isAccessibilitySize ? 5 : 12) {
-                    Group {
-                        if let attachmentMenu { attachmentMenu }
-                        else {
-                            Button(action: onAttach) {
-                                Image(systemName: "plus")
-                                    .font(.body.weight(.medium))
-                                    .frame(width: 42, height: 42)
+                    if !readOnly {
+                        Group {
+                            if let attachmentMenu { attachmentMenu }
+                            else {
+                                Button(action: onAttach) {
+                                    Image(systemName: "plus")
+                                        .font(.body.weight(.medium))
+                                        .frame(width: 42, height: 42)
+                                }
+                                .accessibilityLabel("添加附件")
                             }
-                            .accessibilityLabel("添加附件")
                         }
-                    }
-                    .frame(width: 44, height: 44)
-                    // Keep the running-mode selector inside the existing 44pt
-                    // action rail. Adding/removing an entire row at run start
-                    // used to shift the editor and resize the transcript.
-                    if running { sendModePicker }
-                    Spacer(minLength: 0)
-                    Button(action: onChooseModel) {
-                        HStack(spacing: 4) {
-                            Text(modelLabel)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .minimumScaleFactor(0.85)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        // Keep the running-mode selector inside the existing 44pt
+                        // action rail. Adding/removing an entire row at run start
+                        // used to shift the editor and resize the transcript.
+                        if running { sendModePicker }
+                        Spacer(minLength: 0)
+                        Button(action: onChooseModel) {
+                            HStack(spacing: 4) {
+                                Text(modelLabel)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .minimumScaleFactor(0.85)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            // Allow the model title to yield horizontal space to
+                            // the fixed 44pt send/stop targets on narrow phones.
+                            .frame(maxWidth: 114, minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        // Allow the model title to yield horizontal space to
-                        // the fixed 44pt send/stop targets on narrow phones.
-                        .frame(maxWidth: 114, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .disabled(preparingSubmission)
-                    .layoutPriority(-1)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("切换模型，当前\(modelLabel)")
-                    .accessibilityHint("打开模型选择；长名称在按钮中可能显示省略号")
-                    if ChatComposerActionPolicy.showsSend(
-                        running: running, sendEnabled: sendEnabled,
-                        hasReadyAttachments: hasReadyAttachments || preparingSubmission) {
-                        actionButton(symbol: "arrow.up", enabled: sendEnabled,
-                                     label: preparingSubmission ? "正在准备发送" : (running ? "发送（\(sendMode.label)）" : "发送消息"),
-                                     hint: preparingSubmission ? "尚未提交消息，请等待附件准备完成" : ChatComposerFeedbackPolicy.sendHint(
-                                        readOnly: readOnly, loading: loading,
-                                        stopping: stopping, composing: composing,
-                                        canSend: canSend,
-                                        hasContent: !trimmed.isEmpty || hasReadyAttachments),
-                                     busy: preparingSubmission, action: submit)
-                    }
-                    // Running without a draft: keep the inert 44pt send slot
-                    // so Stop stays at the same x-position once typing begins.
-                    if ChatComposerActionPolicy.reservesSendSlot(
-                        running: running, sendEnabled: sendEnabled,
-                        hasReadyAttachments: hasReadyAttachments || preparingSubmission) {
-                        Color.clear.frame(width: AppTheme.minimumTouchSize,
-                                          height: AppTheme.minimumTouchSize)
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
+                        .disabled(preparingSubmission)
+                        .layoutPriority(-1)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换模型，当前\(modelLabel)")
+                        .accessibilityHint("打开模型选择；长名称在按钮中可能显示省略号")
+                        if ChatComposerActionPolicy.showsSend(
+                            running: running, sendEnabled: sendEnabled,
+                            hasReadyAttachments: hasReadyAttachments || preparingSubmission) {
+                            actionButton(symbol: "arrow.up", enabled: sendEnabled,
+                                         label: preparingSubmission ? "正在准备发送" : (running ? "发送（\(sendMode.label)）" : "发送消息"),
+                                         hint: preparingSubmission ? "尚未提交消息，请等待附件准备完成" : ChatComposerFeedbackPolicy.sendHint(
+                                            readOnly: readOnly, loading: loading,
+                                            stopping: stopping, composing: composing,
+                                            canSend: canSend,
+                                            hasContent: !trimmed.isEmpty || hasReadyAttachments),
+                                         busy: preparingSubmission, action: submit)
+                        }
+                        // Running without a draft: keep the inert 44pt send slot
+                        // so Stop stays at the same x-position once typing begins.
+                        if ChatComposerActionPolicy.reservesSendSlot(
+                            running: running, sendEnabled: sendEnabled,
+                            hasReadyAttachments: hasReadyAttachments || preparingSubmission) {
+                            Color.clear.frame(width: AppTheme.minimumTouchSize,
+                                              height: AppTheme.minimumTouchSize)
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
+                    } else {
+                        Spacer(minLength: 0)
                     }
                     if ChatComposerActionPolicy.showsStop(running: running) {
                         actionButton(symbol: "stop.fill", enabled: canStop && !stopping,
@@ -614,7 +508,7 @@ struct ChatComposer: View {
             token: (commandInsertion?.token ?? 0) &+ 1, text: next)
     }
 
-    /// 运行中发送语义切换。默认 steer，与服务端 `default_message_mode` 一致。
+    /// 运行中可主动切换发送方式。未选择时按顺序排队。
     private var sendModePicker: some View {
         Menu {
             ForEach(ChatSendMode.allCases) { mode in

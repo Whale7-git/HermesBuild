@@ -15,9 +15,6 @@ struct ChatQueueManager: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var canDispatch: Bool {
-        model.canSend && !model.running && !model.loading && !model.readOnly && !model.stopping
-    }
     private var queueStatus: ChatQueueStatus { ChatQueueStatus(turns: model.queuedTurns) }
     private var hasSubmittingTurn: Bool {
         model.attachmentPreparationID != nil || model.queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .accepted }
@@ -46,7 +43,7 @@ struct ChatQueueManager: View {
                             Text(editingID != nil
                                  ? "保存或取消不会自动发送这条消息。"
                                  : (recoveryLocked
-                                    ? "上一条消息的结果还未确认，新消息仍会保存在设备。"
+                                    ? "发送状态需要确认，自动发送暂时暂停。"
                                     : (model.queueAutomaticDispatchPaused
                                         ? "已按你的设置手动暂停自动续发。"
                                         : "当前回复结束后，将按顺序自动发送。")))
@@ -102,7 +99,7 @@ struct ChatQueueManager: View {
                         .listRowBackground(Color.clear)
                     }
                     if hasSubmittingTurn {
-                        Label("有消息正在提交，暂不能清空队列；发送结果确认后可重试。",
+                        Label("队列中有正在提交或已受理的消息，暂不能清空。",
                               systemImage: "lock.shield")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -127,7 +124,7 @@ struct ChatQueueManager: View {
                     .onMove(perform: move)
                     .onDelete(perform: delete)
                 } header: {
-                    Text("待发送 · \(queueStatus.total) 条")
+                    Text("队列 · \(queueStatus.total) 条")
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -193,47 +190,49 @@ struct ChatQueueManager: View {
                       ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
                       : (turn.delivery == .submitting ? "正在提交，等待服务端受理"
                          : "发送结果未确认；重试前请先同步会话"),
-                      systemImage: turn.delivery == .submitting
-                          ? "clock" : "exclamationmark.triangle")
+                      systemImage: turn.delivery == .uncertain ? "exclamationmark.triangle" : "clock")
                     .font(.caption2)
                     .foregroundStyle(turn.delivery == .uncertain
                                      ? AppTheme.warning : Color.secondary)
                     .padding(.leading, 42)
             }
-            HStack(spacing: 4) {
-                Button {
-                    guard let snapshot = model.beginQueuedTurnEdit(id: turn.id) else { return }
-                    editingText = snapshot.composerText
-                    editingOriginalText = snapshot.composerText
-                    editingError = false
-                    editingID = snapshot.id
-                } label: {
-                    Label("编辑", systemImage: "square.and.pencil")
-                }
-                .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil)
-                .accessibilityHint(turn.delivery == .uncertain
-                    ? "发送结果未确认；确认未送达后才能编辑"
-                    : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
-                Spacer()
-                Button {
-                    recoveringID = turn.id
-                    Task {
-                        defer { recoveringID = nil }
-                        await model.dispatchSelectedQueuedTurn(id: turn.id)
+            if turn.delivery != .accepted {
+                HStack(spacing: 4) {
+                    Button {
+                        guard let snapshot = model.beginQueuedTurnEdit(id: turn.id) else { return }
+                        editingText = snapshot.composerText
+                        editingOriginalText = snapshot.composerText
+                        editingError = false
+                        editingID = snapshot.id
+                    } label: {
+                        Label("编辑", systemImage: "square.and.pencil")
                     }
-                } label: {
-                    Label(recoveringID == turn.id
-                          ? "正在同步…"
-                          : (turn.delivery == .uncertain ? "确认后重试" : "立即发送"),
-                          systemImage: turn.delivery == .uncertain
-                              ? "arrow.clockwise" : "paperplane")
+                    .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil)
+                    .accessibilityHint(turn.delivery == .uncertain
+                        ? "发送结果未确认；确认未送达后才能编辑"
+                        : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
+                    Spacer()
+                    Button {
+                        recoveringID = turn.id
+                        Task {
+                            defer { recoveringID = nil }
+                            await model.dispatchSelectedQueuedTurn(id: turn.id)
+                        }
+                    } label: {
+                        Label(recoveringID == turn.id
+                              ? "正在同步…"
+                              : (turn.delivery == .uncertain ? "确认后重试" : "立即发送"),
+                              systemImage: turn.delivery == .uncertain
+                                  ? "arrow.clockwise" : "paperplane")
+                    }
+                    .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
+                              || !model.canDispatchSelectedQueuedTurn(id: turn.id)
+                              || (turn.delivery == .waiting && !model.canSend))
                 }
-                .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
-                          || model.attachmentPreparationID != nil || (turn.delivery != .uncertain && !canDispatch))
+                .font(.caption)
+                .buttonStyle(.borderless)
+                .padding(.leading, 42)
             }
-            .font(.caption)
-            .buttonStyle(.borderless)
-            .padding(.leading, 42)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)

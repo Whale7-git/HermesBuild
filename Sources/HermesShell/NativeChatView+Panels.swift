@@ -245,7 +245,7 @@ extension NativeChatView {
         let queue = ChatQueueStatus(turns: model.queuedTurns)
         let presentation = model.presentationState
         return ChatTaskSummary(activity: presentation.title, progressing: presentation.showsProgress,
-            queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain,
+            queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain, accepted: queue.accepted,
             needsVerification: presentation.needsVerification,
             hasError: presentation.hasError,
             storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed)
@@ -255,7 +255,7 @@ extension NativeChatView {
     var taskSummaryBar: some View {
         let summary = taskSummary
         if summary.needsActionBar && !showsNoticeBar && model.pendingApproval == nil {
-            Button { showPanel(.task) } label: {
+            Button { showPanel(summary.kind == .queued ? .queue : .task) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: summary.kind == .attention ? "exclamationmark.circle" : "waveform")
                         .foregroundStyle(summary.kind == .attention ? AppTheme.warning : AppTheme.accent)
@@ -269,7 +269,7 @@ extension NativeChatView {
             }
             .buttonStyle(.plain).padding(.horizontal, AppTheme.pageInset)
             .accessibilityElement(children: .combine)
-            .accessibilityHint("打开当前会话任务与消息队列")
+            .accessibilityHint(summary.kind == .queued ? "打开消息队列" : "查看当前会话状态")
         }
     }
 }

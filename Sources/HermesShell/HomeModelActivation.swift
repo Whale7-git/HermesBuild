@@ -14,13 +14,13 @@ enum SessionModelConfirmation {
         var errorDescription: String? {
             switch self {
             case .sessionMismatch:
-                return "模型切换待核对：服务端返回了其他会话的历史；未更新本地模型。"
+                return "暂时无法确认模型切换，仍显示原模型。请刷新当前会话。"
             case .modelMismatch:
-                return "模型切换待核对：服务端历史中的模型与所选模型不一致；未更新本地模型。"
+                return "会话仍在使用原模型，请重新选择。"
             case .providerUnavailable:
-                return "模型切换待核对：服务端历史没有提供 Provider 身份；未更新本地模型，请手动刷新核对。"
+                return "暂时无法确认模型提供方，仍显示原模型。请刷新当前会话。"
             case .providerMismatch:
-                return "模型切换待核对：服务端确认的 Provider 与所选 Provider 不一致；未更新本地模型。"
+                return "模型提供方与所选项不一致，请重新选择。"
             }
         }
     }

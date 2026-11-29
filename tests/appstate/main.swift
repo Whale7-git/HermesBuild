@@ -364,14 +364,14 @@ typealias HermesBackend = NativeChatService
         let wrongProvider = await app.setModel(selected, for: "existing")
         precondition(!wrongProvider && app.sessions[0].model == "unchanged"
                      && app.currentSession?.model == "unchanged"
-                     && app.sessionActionError?.contains("Provider") == true,
+                     && app.sessionActionError?.contains("模型提供方与所选项不一致") == true,
                      "HTTP success with wrong provider cannot publish selected model")
 
         HermesAPI.modelHistoryOverride = [
             "session_id": "existing", "messages": [], "model": selected.model]
         let missingProvider = await app.setModel(selected, for: "existing")
         precondition(!missingProvider && app.sessions[0].model == "unchanged"
-                     && app.sessionActionError?.contains("Provider") == true,
+                     && app.sessionActionError?.contains("无法确认模型提供方") == true,
                      "legacy backend omitting provider remains unverified, not guessed")
 
         HermesAPI.modelHistoryOverride = [

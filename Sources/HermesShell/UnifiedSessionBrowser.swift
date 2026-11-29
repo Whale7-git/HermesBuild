@@ -234,7 +234,7 @@ struct UnifiedSessionBrowser: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("本实例有 \(activeAttention) 项待处理")
                             .font(.subheadline.weight(.semibold))
-                        Text("打开本实例任务中心核对，不受跨实例列表筛选影响")
+                        Text("打开本实例任务中心，查看当前列表以外的会话")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -315,7 +315,7 @@ struct UnifiedSessionBrowser: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(entry.record.session.displayTitle)，"
                                         + "\(entry.record.instanceName)，\(entry.status)，\(entry.evidence)")
-                    .accessibilityHint("打开此实例中的原生会话，核对并处理任务")
+                    .accessibilityHint("打开此实例中的会话，查看并处理任务")
                     .id(entry.id)
                     Divider().padding(.horizontal, AppTheme.pagePadding)
                 }
@@ -501,7 +501,7 @@ struct UnifiedSessionBrowser: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .submitLabel(.search)
-                        .accessibilityHint("WebUI 搜索正文；Gateway 仅搜索标题和摘要")
+                        .accessibilityHint("搜索会话标题和摘要")
                     if !query.isEmpty {
                         Button { query = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -524,7 +524,7 @@ struct UnifiedSessionBrowser: View {
                     Text("最近运行").tag(1)
                     Text("置顶").tag(2)
                     Text("近7天").tag(3)
-                    Text("待核对").tag(4)
+                    Text("待更新").tag(4)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, AppTheme.pagePadding)
@@ -649,7 +649,7 @@ struct UnifiedSessionBrowser: View {
                                     Image(systemName: "clock.badge.questionmark")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
-                                        .accessibilityLabel("历史运行记录，状态待核对")
+                                        .accessibilityLabel("历史运行记录，当前状态未确认")
                                 case .recentlyNotRunning, .unknown:
                                     EmptyView()
                                 }

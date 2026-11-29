@@ -369,7 +369,7 @@ struct NativeChatView: View {
                     if !submitted { pendingUserTurnFocus = false }
                 } else {
                     pendingUserTurnFocus = false
-                    model.notice = "新会话已创建，但首条消息尚未提交。草稿已保存，请核对状态后手动发送。"
+                    model.notice = "新会话已创建，首条消息仍在草稿中。请打开草稿继续。"
                 }
             }
             guard !Task.isCancelled, visible, app.active.id == instance,
@@ -398,7 +398,7 @@ struct NativeChatView: View {
                     // A03：历史附件是服务端已上传引用，分支重发原样带回，不重新上传。
                     await model.acceptMessage(attachments: plan.attachmentPaths.map { ChatAttachmentPayload(historyPath: $0) })
                 }
-                else if plan.sendImmediately { model.notice = "分支已建立；状态尚未确认，请核对后点击发送。" }
+                else if plan.sendImmediately { model.notice = "分支已建立，内容仍在草稿中。请打开草稿继续。" }
                 else { composerFocused = true }
             }
         }
