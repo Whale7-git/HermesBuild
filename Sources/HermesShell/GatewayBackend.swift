@@ -20,14 +20,11 @@ import FoundationNetworking
 final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                             SessionDiscoveryService {
     let gatewayBaseURL: URL
-    let webuiBaseURL: URL?
     private let apiKey: String
     private let transport: GatewayTransport
     private let runStore: GatewayRunStore
     private let historyReader = GatewayHistoryReader()
     private let requests: GatewayRequests
-    /// 附件上传 / 模型目录的回落通道。配置了 webuiBaseURL 才有。
-    private let fallback: HermesAPI?
 
     var supportsReasoningEffort: Bool { true }
     var carriesRunSubmissionIdentity: Bool { true }
@@ -49,12 +46,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
          runStore: GatewayRunStore? = nil) {
         self.gatewayBaseURL = gatewayBaseURL
         self.apiKey = apiKey
-        self.webuiBaseURL = webuiBaseURL
         self.requests = GatewayRequests(baseURL: gatewayBaseURL, apiKey: apiKey)
         self.transport = transport ?? GatewayURLTransport()
         self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope,
             protectedOutputRoot: LocalDataFileStore.defaultRoot)
-        self.fallback = webuiBaseURL.map { HermesAPI(baseURL: $0.absoluteString) }
         self.gatewayDataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -171,9 +166,9 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return data
     }
 
-    /// 会话页只有 WebUI 有；配了配套 WebUI 就指向它，否则退回网关地址。
-    var webConsoleBaseURL: URL { webuiBaseURL ?? gatewayBaseURL }
-    var browserSessionURL: URL? { webuiBaseURL }
+    /// Gateway identity is never derived from a companion web origin.
+    var webConsoleBaseURL: URL { gatewayBaseURL }
+    var browserSessionURL: URL? { nil }
 
     /// 网关是只读转发层：没有归档列表、不能从指定消息处分支、不搜索正文、
     /// 用 API 密钥而不是密码。整会话复制仍然支持。
@@ -896,46 +891,14 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         }
     }
 
-    // MARK: - 回落到 WebUI 的两项
+    // MARK: - Gateway model catalog
 
-    /// 模型目录：网关 `/v1/models` 只有 `hermes-agent` 占位，必须读 WebUI 的真实目录。
-    /// 模型目录优先走网关自己的 `/api/model/options`（实测 52 个 provider、
-    /// 当前 provider 的模型全量返回）。只有它不可用时才回落 WebUI——
-    /// 这样不配回落地址的网关实例也能切模型。
     func availableModels() async throws -> ModelCatalog {
-        // 回落原因（F-48 要求「记一条诊断」）。本文件会被离线测试组单独编译，
-        // 那些测试没有链接运行时日志模块（日志单例在那个编译单元里根本不存在），
-        // 所以这里只用局部字符串拼进错误消息，绝不引用任何日志单例符号。
-        // 想加日志请加在调用方（AppState 一侧），不要加回这个文件。
-        var fallbackReason: String?
-        do {
-            let data = try await perform(requests.modelOptions())
-            if GatewayModelCatalog.hasUsableModels(data) { return try GatewayModelCatalog.options(data) }
-            // 200 但没有任何「带模型的 provider」：可能是 providers 缺失、全部为空，
-            // 或模型列表还没拉取。交给下面的回落路径，并记下原因。
-            fallbackReason = "网关返回的模型目录里没有任何可用模型"
-        } catch {
-            if error is CancellationError || requiresAuthentication(after: error) { throw error }
-            if let error = error as? URLError, error.code == .cancelled { throw error }
-            // F-48：回落条件不能只看 404/501。200 但结构异常（providers 缺失、
-            // 全部 provider 的 models 为空、顶层带 error 字段等）同样意味着
-            // 「这个网关版本给不出可用目录」，原来会直接抛错，模型选择器彻底不可用。
-            // 现在把解析失败也纳入回落，并留下一条可读诊断。
-            if case APIError.http(let code, _) = error, code == 404 || code == 501 {
-                fallbackReason = "网关没有 /api/model/options（HTTP \(code)）"
-            } else if error is GatewayDecodeError {
-                fallbackReason = "网关模型目录结构无法解析：\(error.localizedDescription)"
-            } else {
-                throw error
-            }
+        let data = try await perform(requests.modelOptions())
+        guard GatewayModelCatalog.hasUsableModels(data) else {
+            throw APIError.http(501, "网关未提供可用的模型目录。")
         }
-        guard let fallback else {
-            throw APIError.http(
-                501,
-                "网关没有返回可用的模型目录（\(fallbackReason ?? "原因未知")），"
-                    + "且实例未配置 WebUI 地址；请在实例设置里补充。")
-        }
-        return try await fallback.availableModels()
+        return try GatewayModelCatalog.options(data)
     }
 
     // MARK: - 搜索与归档（本地实现）

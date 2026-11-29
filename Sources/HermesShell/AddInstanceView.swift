@@ -10,9 +10,8 @@ struct AddInstanceView: View {
 
     @State private var name: String
     @State private var baseURL: String
-    @State private var backend: BackendKind
+    private let legacyConnection: Bool
     @State private var apiKey = ""
-    @State private var webuiBaseURL: String
     @State private var gatewayDataPath: String
     @State private var errorText: String?
     @State private var saving = false
@@ -24,41 +23,32 @@ struct AddInstanceView: View {
         self.onClose = onClose
         _name = State(initialValue: editing?.name ?? "")
         _baseURL = State(initialValue: editing?.baseURL ?? "")
-        _backend = State(initialValue: editing?.backend ?? .gateway)
-        _webuiBaseURL = State(initialValue: editing?.webuiBaseURL ?? "")
+        legacyConnection = editing?.backend == .webui
         _gatewayDataPath = State(initialValue: editing?.gatewayDataPath ?? "")
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker("连接方式", selection: $backend) {
-                        ForEach(BackendKind.allCases) { kind in
-                            Text(kind.label).tag(kind)
-                        }
+                if legacyConnection {
+                    Section {
+                        Text("此实例使用旧连接方式。请另行添加 Gateway 实例；原配置和本地聊天记录暂时保留。")
+                            .font(.footnote)
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(editingID != nil)
-                    Text(backend.hint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } header: { Text("后端") }
+                }
 
                 Section {
                     TextField("实例名称", text: $name)
-                    TextField(backend == .gateway ? "https://网关地址:8642" : "https://…", text: $baseURL)
+                    TextField("https://网关地址:8642", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                 } header: { Text("地址") }
                   footer: {
-                    Text(backend == .gateway
-                         ? "填 Hermes 网关（api_server）的地址与端口，不是 WebUI 的地址。"
-                         : "填 WebUI 的完整地址。")
+                    Text("填 Hermes Gateway HTTP API 的地址与端口。")
                 }
 
-                if backend == .gateway {
+                if !legacyConnection {
                     Section {
                         SecureField(editingID == nil ? "API_SERVER_KEY" : "新 API_SERVER_KEY（留空不变）", text: $apiKey)
                             // Gateway API keys are not website passwords.
@@ -102,7 +92,7 @@ struct AddInstanceView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "正在验证…" : (editingID == nil ? "添加" : "保存")) { submit() }
                         .fontWeight(.medium)
-                        .disabled(saving)
+                        .disabled(saving || legacyConnection)
                 }
             }
         }
@@ -110,7 +100,7 @@ struct AddInstanceView: View {
     }
 
     private func submit() {
-        guard !saving else { return }
+        guard !saving, !legacyConnection else { return }
         errorText = nil
         if let editingID {
             saving = true
@@ -128,8 +118,8 @@ struct AddInstanceView: View {
             }
             return
         }
-        let result = app.addInstance(name: name, url: baseURL, backend: backend,
-                                     apiKey: apiKey, webuiBaseURL: webuiBaseURL,
+        let result = app.addInstance(name: name, url: baseURL, backend: .gateway,
+                                     apiKey: apiKey, webuiBaseURL: "",
                                      gatewayDataPath: gatewayDataPath)
         switch result {
         case .success: onClose()

@@ -834,7 +834,7 @@ struct RootView: View {
                     .font(.system(.title3, design: .rounded, weight: .semibold))
                     .multilineTextAlignment(.center)
                 if app.needsInstanceSetup {
-                    Text("请先在设置中配置网关或 WebUI 连接。")
+                    Text("请先在设置中配置 Hermes Gateway 地址和 API 密钥。")
                         .font(.footnote).foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
