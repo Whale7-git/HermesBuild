@@ -1038,9 +1038,9 @@ extension ModelTests {
                 if url.lastPathComponent.hasPrefix("outbox-attachment-"),
                    let phase = try? String(contentsOf: failReceiptWrite, encoding: .utf8),
                    let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                   let payload = (envelope["payload"] as? String).flatMap { encodedPayload in
+                   let payload = (envelope["payload"] as? String).flatMap({ encodedPayload in
                        Data(base64Encoded: encodedPayload)
-                   },
+                   }),
                    let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: payload) {
                     let readyCount = stage.batch.items.filter {
                         if case .ready = $0.state { return true }
