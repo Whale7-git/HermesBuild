@@ -594,7 +594,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         }
         if let retryAt = nextRunProbeAt[runID],
            Date().timeIntervalSince1970 < retryAt {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         let data: Data
         do {
@@ -605,26 +606,30 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 if code == 404 {
                     _ = recordRunNotFound(runID: runID, sessionID: sessionID)
                     return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                        unavailableRunID: runStore.unresolvedRunID(for: sessionID))
+                        unavailableRunID: runID)
                 }
             }
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         } catch let error as CancellationError {
             throw error
         } catch {
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               root["run_id"] as? String == runID,
               root["session_id"] as? String == sessionID,
               let status = root["status"] as? String else {
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         guard runStore.runID(for: sessionID) == runID else {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         let pendingControls = GatewayDecode.pendingControlSnapshot(from: root)
         switch status {
@@ -645,12 +650,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             guard let terminal = RunTerminalStatus(rawValue: status),
                   runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
                                           output: Self.terminalOutput(from: root)) else {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                    unavailableRunID: runID)
             }
             return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
         default:
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
     }
 

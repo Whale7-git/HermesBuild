@@ -1460,6 +1460,7 @@ final class NativeChatModel: ObservableObject {
     /// delivery constraint, not a restriction on the next user's input.
     private var networkMutationSafe: Bool {
         !readOnly && !runtimeRetired && !suspended && !uncertain &&
+            conversationStore.executionAuthorityVerified &&
             !messageOutbox.blocksNetworkMutation &&
             !recoveryRecordsUnreadable &&
             !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }) &&

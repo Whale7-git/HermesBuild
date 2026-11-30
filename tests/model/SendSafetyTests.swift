@@ -707,10 +707,12 @@ import Foundation
         let firstText = "first durable production message"
         precondition(store.save(firstText).succeeded)
         let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
-        precondition(model.draft == firstText && model.canAcceptMessage,
+        precondition(model.draft == firstText && model.canAcceptMessage && !model.canSend,
                      "a saved Home draft can enter Outbox before the first history request")
         let accepted = await model.acceptMessage()
-        precondition(accepted && model.draft.isEmpty && service.startCalls == 0)
+        precondition(accepted && model.draft.isEmpty && !model.canSend &&
+                     model.queuedTurns.count == 1 && service.startCalls == 0,
+                     "local admission completes without network authority or a POST")
         let persisted = MessageOutbox.restore(from: store)
         precondition(persisted.result.succeeded && persisted.entries?.count == 1 &&
                      persisted.entries?.first?.admittedAt != nil &&
@@ -1328,12 +1330,19 @@ import Foundation
             ["id": "original-answer", "role": "assistant", "content": "completed while away"]
         ]
         let restored = NativeChatModel(sessionID: "queue", api: nextService, draftStore: store)
-        precondition(!restored.canSend && restored.queuedTurns.first?.text == "wait",
+        precondition(!restored.canSend && restored.queuedTurns.first?.text == "wait" &&
+                     nextService.startCalls == 0,
                      "restored execution stays behind the network gate before history verification")
         await restored.load()
+        precondition(restored.conversationStore.executionAuthorityVerified &&
+                     restored.queueRecoveryPaused &&
+                     nextService.startCalls == 0 &&
+                     restored.queuedTurns.first?.text == "wait",
+                     "history verification records authority while recovered Run settlement keeps the row paused")
         restored.markQueuedTurnForManualDispatch(id: restored.queuedTurns[0].id)
         let sent = await restored.flushQueuedIfNeeded()
-        precondition(sent && nextService.sent.last?.0 == "wait")
+        precondition(sent && nextService.startCalls == 1 && nextService.sent.last?.0 == "wait",
+                     "the exact manual dispatch performs the restored row's only POST")
         restored.disconnect()
     }
 

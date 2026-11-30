@@ -25,6 +25,7 @@ extension ModelTests {
         // Verify the actual production model rather than a second
         // independently constructed set of state/policy facts.
         let policy = NativeChatModel(sessionID: "policy", api: PhaseOnlyService())
+        policy.conversationStore.executionAuthorityVerified = true
         policy.readOnly = false
         for fixture in operationFixtures() {
             fixture.apply(to: policy)

@@ -76,6 +76,10 @@ extension NativeChatModel {
         activeRunProbeTicket = nil
         revision &+= 1
         let generation = revision
+        // A previous load cannot authorize a new request. Only authenticated
+        // execution evidence from this operation may reopen network mutation;
+        // local admission remains available throughout the read.
+        conversationStore.executionAuthorityVerified = false
         suspended = false
         // 正在显示磁盘历史时**不能**改成 `.loading`：那样会丢掉「当前显示的是
         // 缓存」这个事实，而 `applySnapshot` 正靠它决定丢弃过期的 model/usage
@@ -130,6 +134,7 @@ extension NativeChatModel {
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended,
                       run.sessionID == sessionID else { return }
+                conversationStore.executionAuthorityVerified = true
                 independentRunEvidence = run
                 // Record execution observations before any potentially slow
                 // message request. A mismatching accepted receipt still owns
@@ -213,7 +218,16 @@ extension NativeChatModel {
             } else {
                 snap = try await readDeliveryEvidenceHead()
             }
-            guard generation == revision, !Task.isCancelled else { return }
+            guard generation == revision, !Task.isCancelled, !suspended,
+                  snap.sessionID == sessionID else { return }
+            if !api.separatesRunAndHistory {
+                // Legacy combined history is the execution-and-content
+                // authority for that backend. Publish that fact only after
+                // this request still owns the current generation and exact
+                // session; a stale or cross-session response must not reopen
+                // network mutation.
+                conversationStore.executionAuthorityVerified = true
+            }
             self.recordRuntimeLog(.info, "history",
                 "load ok messages=\(snap.messages.count) tools=\(snap.tools.count) active=\(snap.activeStreamID != nil)")
             try applySnapshot(snap, preserveLoadedOlder: preserveLoadedOlder)
@@ -749,6 +763,9 @@ extension NativeChatModel {
     func applySnapshot(_ snap:ChatSnapshot, preserveLoadedOlder: Bool = false,
                        verifiedTerminalRunID: String? = nil) throws {
         guard snap.sessionID == sessionID else { throw ChatCoreError.malformed("history session mismatch") }
+        if snap.activeRunEvidence != .unknown {
+            conversationStore.executionAuthorityVerified = true
+        }
         if api.separatesRunAndHistory, let receipt = activeTurnRecovery,
            case .active(let other) = snap.activeRunEvidence, other != receipt.runID {
             // Another Run is not the owner of this local transaction or its
@@ -779,9 +796,15 @@ extension NativeChatModel {
         // history read cannot see its bookkeeping (the server drops run status
         // an hour after the terminal state). Re-locking here is what made the
         // composer flip back to "syncing" right after a successful settle.
+        let settledRunID = activeTurnRecovery == nil && pendingSend == nil
+            ? api.settledTerminalRunID(sessionID: sessionID) : nil
+        let unknownRunID = snap.activeRunEvidence == .unknown
+            ? snap.unavailableRunID : nil
+        // A persisted terminal Run may absorb an unknown observation only when
+        // the unknown is unowned or belongs to that same exact Run. A different
+        // (or newly ambiguous) Run must still fail closed.
         let alreadySettled = verifiedTerminalRunID != nil ||
-            (activeTurnRecovery == nil && pendingSend == nil &&
-             api.settledTerminalRunID(sessionID: sessionID) != nil)
+            (settledRunID != nil && (unknownRunID == nil || unknownRunID == settledRunID))
         if snap.activeRunEvidence == .unknown && !alreadySettled {
             latestRecoverySnapshot = nil
             // A：Run 的存活状态读不到（status GET 失败 / 404 / tombstone）。

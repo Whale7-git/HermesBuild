@@ -1,4 +1,4 @@
-# Hermes 2.65.0 / build246
+# Hermes 2.66.0 / build247
 
 # HermesBuild
 

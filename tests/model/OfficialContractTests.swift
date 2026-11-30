@@ -13,6 +13,7 @@ extension ModelTests {
         expect(RunTerminalStatus(rawValue: "started") == nil, "started is not terminal evidence")
         for outcome in [RunTerminalStatus.completed, .failed, .cancelled, .interrupted] {
             let model = NativeChatModel(sessionID: "contract", api: DeliveryPolicyService())
+            model.conversationStore.executionAuthorityVerified = true
             model.readOnly = false
             model.observedRun = .settled(runID: "r", outcome: outcome)
             model.historyFresh = false

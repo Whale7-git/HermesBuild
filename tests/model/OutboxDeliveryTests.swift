@@ -133,6 +133,7 @@ extension ModelTests {
 
     @MainActor static func outboxDeliveryTests() {
         let model = NativeChatModel(sessionID: "policy", api: DeliveryPolicyService())
+        model.conversationStore.executionAuthorityVerified = true
         model.readOnly = false
         var checks = 0
         func expect(_ condition: @autoclosure () -> Bool, _ why: String) {

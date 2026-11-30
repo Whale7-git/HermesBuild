@@ -9,6 +9,12 @@ struct ConversationStore {
     var confirmedEnd: Int?
     var hasAttemptedCacheRead = false
     var historyFresh = false
+    /// A content read is not execution authority. This becomes true only
+    /// after this model instance has read authenticated Run evidence for its
+    /// exact session, including an explicit `.unknown` result. The latter
+    /// still blocks mutation through `observedRun`; it merely means the
+    /// authority question was actually asked.
+    var executionAuthorityVerified = false
     var readActivity: ConversationReadActivity = .idle
 
     var presentation: ChatTranscript {
