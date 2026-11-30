@@ -558,7 +558,8 @@ import Foundation
         // A pending POST without durable evidence cannot be safely retried.
         model.streamActivity = .detached
         model.streamID = nil
-        precondition(model.canSend, "test setup must allow an otherwise valid send")
+        precondition(!model.canSend,
+                     "confirmed queue write failure must keep the network mutation blocked")
         let callsBeforeFailure = service.startCalls
         let blockedDispatch = await model.flushQueuedIfNeeded()
         precondition(!blockedDispatch && service.startCalls == callsBeforeFailure,
