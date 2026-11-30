@@ -648,6 +648,7 @@ var transcriptPublications = 0
         precondition(pagedModel.transcript.messages.map(\.id) == ["fresh"], "default refresh path without preserveLoadedOlder is unchanged")
         pagedModel.disconnect()
         print("MODEL_PASS resumeForeground preserves loaded older pages")
+        }
     }
 
     @MainActor static func cacheTests() async throws {
@@ -1085,5 +1086,4 @@ enum CacheTestError: Error { case unauthorized }
         model.disconnect()
     }
     print("MODEL_PASS delayed POST success/failure cannot mutate new auth or run")
-        }
 }
