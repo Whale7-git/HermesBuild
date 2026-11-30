@@ -46,6 +46,8 @@ extension ModelTests {
         // A persistent outage continues beyond the fast retry window and
         // never unlocks or replays. A later successful GET recovers it.
         let outage = ActivityRecoveryService()
+        outage.separatesRunAndHistory = true
+        outage.runEvidence = .unknown
         outage.failHistory = true
         let locked = NativeChatModel(sessionID: "activity", api: outage)
         locked.automaticReconciliationDelaysNanoseconds = [
@@ -58,6 +60,7 @@ extension ModelTests {
         precondition(outage.postCalls == 0 && locked.uncertain && !locked.canSend,
                      "after the fast window, keep the lock and continue read-only recovery")
         outage.failHistory = false
+        outage.runEvidence = .absent
         try await eventually { !locked.uncertain && locked.canSend }
         precondition(outage.postCalls == 0, "steady retry resolves without POST")
         locked.disconnect()
