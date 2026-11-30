@@ -54,6 +54,9 @@ protocol NativeChatService:AnyObject {
     /// True only when authenticated execution and content reads are genuinely
     /// independent for the current service.
     var separatesRunAndHistory: Bool { get }
+    /// Whether this service can attempt a server FIFO admission before a local
+    /// row is reserved as submitting. This is not an inferred server promise.
+    var mayAttemptServerFIFOAdmission: Bool { get }
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence
     func history(sessionID:String,before:Int?) async throws -> ChatSnapshot
     /// Display-only history. It must not be used as proof of Run absence or
@@ -143,6 +146,9 @@ extension NativeChatService {
     var supportsReasoningEffort: Bool { false }
     var carriesRunSubmissionIdentity: Bool { false }
     var separatesRunAndHistory: Bool { false }
+    var mayAttemptServerFIFOAdmission: Bool {
+        carriesRunSubmissionIdentity && separatesRunAndHistory
+    }
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
         SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
     }

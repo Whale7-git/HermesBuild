@@ -63,26 +63,17 @@ extension NativeChatView {
             onSend: { text in
                 guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend,
                       objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
-                let ticket = UUID()
-                let localBatch = attachments.batch.persistedValue
-                attachmentSendTicket = ticket
                 preparingAttachmentSend = true
+                defer { preparingAttachmentSend = false }
+                let localBatch = attachments.batch.persistedValue
                 syncedDraft = text
                 model.draft = text
-                attachmentSendTask = Task {
-                    defer {
-                        if attachmentSendTicket == ticket {
-                            preparingAttachmentSend = false
-                            attachmentSendTask = nil
-                        }
-                    }
-                    guard !Task.isCancelled, visible, model.sessionID == sessionID,
-                          attachmentSendTicket == ticket, model.draft == text,
-                          objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
-                    userIDBeforeSend = model.latestSubmissionFocus?.localID
-                    pendingUserTurnFocus = !model.running
-                    let accepted = await model.acceptMessage(localAttachments: localBatch)
-                    if !accepted { pendingUserTurnFocus = false }
+                userIDBeforeSend = model.latestSubmissionFocus?.localID
+                pendingUserTurnFocus = !model.running
+                let accepted = model.admitMessage(localAttachments: localBatch)
+                if !accepted {
+                    pendingUserTurnFocus = false
+                    showToast(model.error ?? "消息未保存，请检查本地存储。")
                 }
             },
             onStop: { Task { await model.stop() } },

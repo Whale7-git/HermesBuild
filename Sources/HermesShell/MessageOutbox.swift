@@ -142,6 +142,11 @@ struct OutboxTimelineOverlay {
 }
 
 struct MessageOutbox: Equatable {
+    struct Admission {
+        let turn: ChatQueuedTurn
+        let entries: [ChatQueuedTurn]
+    }
+
     enum QueueMutation: Equatable {
         case rejected(QueueMutationRejection)
         case replacement([ChatQueuedTurn])
@@ -189,6 +194,29 @@ struct MessageOutbox: Equatable {
     var blocksNetworkMutation: Bool {
         hasUnresolvedDelivery || storageHealth != .ok ||
             attachmentOwnershipUnverified || stageCleanupBlocksNetworkMutation
+    }
+
+    /// One local admission proposal owns the durable queue row. The caller
+    /// publishes it only after `commit` verifies the complete snapshot write.
+    func preparingAdmission(id: String, text: String,
+                            attachments: [ChatAttachmentPayload], composerText: String,
+                            origin: ChatSendOrigin, activeRunID: String?,
+                            historyEnd: Int?, knownIDs: Set<String>,
+                            submissionKey: String?, reasoningEffort: String?,
+                            steerRunID: String?,
+                            stagedAttachments: [OutboxAttachmentReference]) -> Admission? {
+        guard entries.count < ChatQueuedTurn.maximumCount,
+              !entries.contains(where: { $0.id == id }) else { return nil }
+        let turn = ChatQueuedTurn(id: id, text: text, attachments: attachments,
+            composerText: composerText, origin: origin,
+            automaticAfterStreamID: activeRunID,
+            delivery: steerRunID == nil ? .waiting : .submitting,
+            historyEnd: historyEnd, knownIDs: knownIDs,
+            submissionKey: steerRunID == nil ? submissionKey : nil,
+            admittedAt: Date().timeIntervalSince1970,
+            admittedReasoningEffort: reasoningEffort,
+            steerRunID: steerRunID, stagedAttachments: stagedAttachments)
+        return Admission(turn: turn, entries: entries + [turn])
     }
     var storageNeedsAttention: Bool {
         storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed

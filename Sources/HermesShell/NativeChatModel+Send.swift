@@ -6,6 +6,15 @@ extension NativeChatModel {
     @discardableResult
     func acceptMessage(attachments: [ChatAttachmentPayload] = [],
                        localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
+        return admitMessage(attachments: attachments, localAttachments: localAttachments)
+    }
+
+    /// Local admission has no suspension point. A send tap must either commit
+    /// its Outbox row now or report a local failure now; it must not be lost
+    /// when a presentation task is cancelled before its first execution.
+    @discardableResult
+    func admitMessage(attachments: [ChatAttachmentPayload] = [],
+                      localAttachments: PersistedAttachmentBatch? = nil) -> Bool {
         guard canAcceptMessage else { return false }
         let original = draft
         let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -208,7 +217,7 @@ extension NativeChatModel {
     private func requestServerFIFOAdmission() {
         guard serverQueueDeliveryID == nil, attachmentPreparationID == nil, draftStore != nil, canSendWhileRunning,
               !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
-              api.carriesRunSubmissionIdentity, api.separatesRunAndHistory,
+              api.mayAttemptServerFIFOAdmission,
               let current = streamID,
               let candidate = queuedTurns.first(where: { $0.delivery != .accepted }),
               candidate.isUnsubmittedAdmission else { return }
@@ -427,27 +436,21 @@ extension NativeChatModel {
                          admissionID: String = "queued-" + UUID().uuidString,
                          steerRunID: String? = nil,
                          stagedAttachments: [OutboxAttachmentReference] = []) -> Bool {
-        guard queuedTurns.count < ChatQueuedTurn.maximumCount else {
+        guard let admission = messageOutbox.preparingAdmission(
+            id: admissionID, text: text, attachments: attachments,
+            composerText: composerText, origin: origin, activeRunID: streamID,
+            historyEnd: confirmedHistoryEnd,
+            knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
+            submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil,
+            reasoningEffort: api.supportsReasoningEffort ? requestedReasoningEffort : nil,
+            steerRunID: steerRunID, stagedAttachments: stagedAttachments) else {
             error = "队列已满（最多 \(ChatQueuedTurn.maximumCount) 条），本次草稿和附件已保留。"
             return false
         }
-        let turn = ChatQueuedTurn(id: admissionID, text: text, attachments: attachments,
-                                  composerText: composerText, origin: origin,
-                                  automaticAfterStreamID: streamID,
-                                  delivery: steerRunID == nil ? .waiting : .submitting,
-                                  historyEnd: confirmedHistoryEnd,
-                                  knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                                  submissionKey: steerRunID == nil && api.carriesRunSubmissionIdentity
-                                      ? RunSubmissionIdentity.make() : nil,
-                                  admittedAt: Date().timeIntervalSince1970,
-                                  admittedReasoningEffort: api.supportsReasoningEffort
-                                      ? requestedReasoningEffort : nil,
-                                  steerRunID: steerRunID, stagedAttachments: stagedAttachments)
         // Publish and consume the draft only after the complete queue write
         // succeeds. Failed persistence is a rejected local acceptance, not
         // an accepted message that might disappear on restart.
-        let next = queuedTurns + [turn]
-        guard commitQueueMutation(next) else {
+        guard commitQueueMutation(admission.entries) else {
             queueSaveFailed = true
             error = "消息未保存，草稿和附件已保留。"
             return false
@@ -456,7 +459,7 @@ extension NativeChatModel {
         self.notice = notice
         error = nil
         if steerRunID == nil {
-            noteAdmittedMessage(turn)
+            noteAdmittedMessage(admission.turn)
             settleAcceptedAttachments(attachments.map(\.path))
         }
         else { settledAttachmentPaths = attachments.map(\.path) }
