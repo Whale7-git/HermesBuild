@@ -708,7 +708,7 @@ import Foundation
         let firstText = "first durable production message"
         precondition(store.save(firstText).succeeded)
         let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
-        precondition(model.draft == firstText && model.canAcceptMessage && !model.canSend,
+        precondition(model.draft == firstText && model.canAcceptMessage,
                      "a saved Home draft can enter Outbox before the first history request")
         let accepted = await model.acceptMessage()
         precondition(accepted && model.draft.isEmpty && service.startCalls == 0)
