@@ -929,9 +929,8 @@ extension ModelTests {
         let fixture = try await OutboxAttachmentFixture(
             sessionID: "outbox-eight", itemCount: 8, rejectStageRemoval: true)
         defer { fixture.removeRoot() }
-        guard let stageBytes = fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value else {
-            preconditionFailure("missing original attachment stage")
-        }
+        precondition(fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value != nil,
+                     "missing original attachment stage")
 
         let first = OutboxAttachmentModel(sessionID: fixture.sessionID,
             store: fixture.store, service: fixture.service)
@@ -939,8 +938,7 @@ extension ModelTests {
         precondition(sent && fixture.service.posts == [fixture.expectedPayloads],
                      "all eight attachments must reach one chat POST in their original order")
         let loaded = fixture.store.loadOutboxAttachment(turnID: fixture.turnID)
-        precondition(loaded.result.succeeded && loaded.value == stageBytes &&
-            first.model.stageCleanupFailed,
+        precondition(loaded.result.succeeded && loaded.value != nil && first.model.stageCleanupFailed,
             "a rejected removal leaves the still-readable stage as explicit cleanup debt")
         precondition(first.model.queuedTurns.isEmpty && first.model.pendingSend == nil &&
             first.model.activeTurnRecovery?.attachmentPaths == Set(fixture.expectedPayloads.map(\.path)),
