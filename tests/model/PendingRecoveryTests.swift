@@ -789,14 +789,16 @@ extension ModelTests {
                     olderOffset: checkpoint.olderOffset, cursor: checkpoint.cursor,
                     projection: checkpoint.projection, approvals: checkpoint.approvals,
                     clarifies: checkpoint.clarifies)
-                precondition(store.saveCheckpoint(try JSONEncoder().encode(other)).succeeded)
+                let encodedOther = try JSONEncoder().encode(other)
+                precondition(store.saveCheckpoint(encodedOther).succeeded)
             case .wrongSession:
                 let other = RunRecoveryCheckpoint(version: 1, scope: checkpoint.scope,
                     sessionID: "another-session", receipt: checkpoint.receipt,
                     historyEnd: checkpoint.historyEnd, olderOffset: checkpoint.olderOffset,
                     cursor: checkpoint.cursor, projection: checkpoint.projection,
                     approvals: checkpoint.approvals, clarifies: checkpoint.clarifies)
-                precondition(store.saveCheckpoint(try JSONEncoder().encode(other)).succeeded)
+                let encodedOther = try JSONEncoder().encode(other)
+                precondition(store.saveCheckpoint(encodedOther).succeeded)
             }
             let service = PendingRecoveryService()
             service.carriesRunSubmissionIdentity = true
