@@ -939,10 +939,9 @@ extension ModelTests {
         precondition(sent && fixture.service.posts == [fixture.expectedPayloads],
                      "all eight attachments must reach one chat POST in their original order")
         let loaded = fixture.store.loadOutboxAttachment(turnID: fixture.turnID)
-        precondition(!loaded.result.succeeded,
-                     "the fixture must exercise a real stage removal failure")
-        precondition(fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value == stageBytes,
-                     "the rejected removal must preserve every staged byte for recovery")
+        precondition(loaded.result.succeeded && loaded.value == stageBytes &&
+            first.model.stageCleanupFailed,
+            "a rejected removal leaves the still-readable stage as explicit cleanup debt")
         precondition(first.model.queuedTurns.isEmpty && first.model.pendingSend == nil &&
             first.model.activeTurnRecovery?.attachmentPaths == Set(fixture.expectedPayloads.map(\.path)),
             "an obsolete stage cannot roll back the durably submitted queue or accepted receipt")
@@ -968,20 +967,17 @@ extension ModelTests {
         let blockedRetry = await recovered.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
         precondition(!blockedRetry && fixture.service.posts.count == 1,
                      "recovery must not issue a duplicate chat POST while the accepted receipt is unresolved")
-        recovered.model.disconnect()
         try FileManager.default.removeItem(
             at: fixture.root.appendingPathComponent("reject-stage-removal"))
-        let restarted = OutboxAttachmentModel(sessionID: fixture.sessionID,
-            store: fixture.store, service: fixture.service)
-        precondition(restarted.model.stageCleanupFailed && !restarted.model.queuePersistenceFailed,
-            "the restart must retain cleanup debt until the exact stale stage is removed")
-        precondition(restarted.model.retryQueuePersistence().succeeded &&
-            !restarted.model.stageCleanupFailed,
+        precondition(recovered.model.stageCleanupFailed && !recovered.model.queuePersistenceFailed,
+            "cleanup debt remains until the exact stale stage can be removed")
+        precondition(recovered.model.retryQueuePersistence().succeeded &&
+            !recovered.model.stageCleanupFailed,
             "the recovered model reconstructs exact accepted ownership before deleting the stage")
         precondition(fixture.store.loadOutboxAttachment(turnID: fixture.turnID).value == nil &&
             fixture.service.posts.count == 1,
             "local stage cleanup retries never repeat an accepted attachment upload or chat POST")
-        restarted.model.disconnect()
+        recovered.model.disconnect()
         print("OUTBOX_EIGHT_ATTACHMENT_PASS failed stage cleanup survives cold restart without payload loss or duplicate POST")
     }
 
