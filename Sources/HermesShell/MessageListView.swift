@@ -122,7 +122,7 @@ struct ChatRowCell: View {
                 .opacity(canResendPending ? 1 : 0.45)
                 .accessibilityLabel("重试发送这条消息")
                 .accessibilityHint(canResendPending
-                    ? "已确认这条消息未送达"
+                    ? "服务端会按原提交标识返回原任务或受理新任务"
                     : "可在页面顶部同步发送状态，确认未送达后重试")
 
             // The legacy action hides the local bubble and keeps unresolved evidence.
@@ -164,7 +164,7 @@ struct ChatRowCell: View {
 /// 用户气泡下方的投递三态小字。动作行由 `ChatRowCell` 在 unconfirmed 时补在下方。
 private struct ChatDeliveryStatusLine: View {
     let delivery: ChatDeliveryState
-    /// 已确认未送达后才提示可重试。
+    /// 已有缺席证明或持久幂等能力时，才提示可重试。
     var canResend: Bool = false
 
     var body: some View {
@@ -181,7 +181,7 @@ private struct ChatDeliveryStatusLine: View {
         case .outboxUncertain: return "发送结果未确认 · 在待发送列表中处理"
         case .submitting: return "提交中…"
         case .accepted: return "已提交，等待回复"
-        case .unconfirmed: return canResend ? "未送达 · 可重试" : "尚未确认送达"
+        case .unconfirmed: return canResend ? "结果未确认 · 可安全重试" : "尚未确认送达"
         }
     }
 

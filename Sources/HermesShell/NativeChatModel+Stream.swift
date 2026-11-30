@@ -1132,6 +1132,7 @@ extension NativeChatModel {
                     continue
                 }
                 if self.pendingSend != nil {
+                    if await self.attemptAutomaticKeyedPendingReplay() { return }
                     _ = await self.reconcilePending()
                 } else if let active = self.reapedTransportRunID,
                           self.streamID == active, self.activeTurnRecovery?.runID == active,

@@ -217,7 +217,6 @@ extension NativeChatModel {
     private func requestServerFIFOAdmission() {
         guard serverQueueDeliveryID == nil, attachmentPreparationID == nil, draftStore != nil, canSendWhileRunning,
               !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
-              api.mayAttemptServerFIFOAdmission,
               let current = streamID,
               let candidate = queuedTurns.first(where: { $0.delivery != .accepted }),
               candidate.isUnsubmittedAdmission else { return }
@@ -245,7 +244,8 @@ extension NativeChatModel {
                   self.canSendWhileRunning, self.streamID == current,
                   let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }),
-                  self.queuedTurns[index].stagedAttachments.isEmpty else { return }
+                  self.queuedTurns[index].stagedAttachments.isEmpty,
+                  await self.api.verifiesServerFIFOAdmission() else { return }
             // The earlier Run can still be writing history, so a FIFO
             // admission records exact identity but no history boundary.
             guard let submission = self.messageOutbox.preparingSubmission(id: id, historyEnd: nil,
@@ -1583,9 +1583,14 @@ extension NativeChatModel {
         return decision
     }
 
-    /// 仅在核对确认后台不存在（`.absent`）后重发，附件原样带回（服务端引用，不重新上传）。
+    /// Positive absence grants an ordinary resend. An ambiguous keyed POST is
+    /// different: the exact same request may be replayed because the server
+    /// owns the durable idempotency reservation and returns the original Run.
     func resendPending() async -> Bool {
         guard canResendPending, let pending = pendingSend else { return false }
+        if !pendingAbsent {
+            return await replayKeyedPending(pending, automatic: false)
+        }
         if let id = pending.queuedTurnID {
             guard queuedTurns.contains(where: { $0.id == id }) else {
                 error = "原队列消息已变化，请在恢复中心同步后处理。"
@@ -1622,6 +1627,75 @@ extension NativeChatModel {
         clearOriginalDraft(pending.composerText)
         flush()
         return await flushQueuedIfNeeded(expectedTurnID: retryID)
+    }
+
+    /// Automatic recovery performs at most one durable replay for this exact
+    /// request. Capability, retention, row identity and the full payload are
+    /// revalidated immediately before POST.
+    func attemptAutomaticKeyedPendingReplay() async -> Bool {
+        guard let pending = pendingSend,
+              let row = exactKeyedReplayTurn(for: pending),
+              row.keyedReplayAttempts == nil else { return false }
+        return await replayKeyedPending(pending, automatic: true)
+    }
+
+    private func replayKeyedPending(_ pending: PendingSend, automatic: Bool) async -> Bool {
+        guard !runtimeRetired, !recoveryOnly, !suspended, !stopping,
+              !loading, !syncing, !reconciling, !submitting, dispatchIdle,
+              let row = exactKeyedReplayTurn(for: pending),
+              queuedTurns.first?.id == row.id,
+              let key = pending.submissionKey, RunSubmissionIdentity.valid(key) else {
+            return false
+        }
+        let priorAttempts = row.keyedReplayAttempts ?? 0
+        guard priorAttempts < (automatic ? 1 : 2) else {
+            if !automatic {
+                notice = "这条消息已按原提交标识重试过；服务端仍未返回结果，请延后同步状态。"
+            }
+            return false
+        }
+        let capabilities: RunRecoveryCapabilities?
+        do {
+            capabilities = try await api.runRecoveryCapabilities()
+        } catch {
+            if handleAuthenticationFailure(error) { return false }
+            if !automatic { notice = "暂时无法确认服务端是否支持安全重试，消息仍已保存。" }
+            return false
+        }
+        guard let capabilities, capabilities.idempotencySupported,
+              let retention = capabilities.durableStatusRetentionSeconds,
+              retention > 0 else {
+            if !automatic {
+                notice = "服务端未声明持久幂等，消息已保留，不会重复提交。"
+            }
+            return false
+        }
+        let age = Date().timeIntervalSince1970 - pending.createdAt
+        let margin = 300.0
+        guard age >= 0, age + margin < Double(retention) else {
+            if !automatic { notice = "原提交键可能已超过服务端保留期，未重复提交。" }
+            return false
+        }
+        guard !runtimeRetired, !suspended, !stopping,
+              pendingSend == pending,
+              let current = exactKeyedReplayTurn(for: pending),
+              current == row, queuedTurns.first?.id == row.id else { return false }
+
+        let nextAttempt = priorAttempts + 1
+        var next = queuedTurns
+        guard let index = next.firstIndex(where: { $0.id == row.id }) else { return false }
+        next[index].keyedReplayAttempts = nextAttempt
+        guard commitQueueMutation(next) else { return false }
+
+        let slashCommand = row.attachments.isEmpty ? ChatSlashCommand.parse(row.text) : nil
+        let result = await submitQueued(text: row.text, attachments: row.attachments,
+            composerText: row.composerText, origin: row.origin,
+            slashCommand: slashCommand, queuedTurnID: row.id)
+        if result.accepted { return true }
+        if queuedTurns.contains(where: { $0.id == row.id }) {
+            _ = messageOutbox.markingUncertain(id: row.id).map(commitQueueMutation)
+        }
+        return false
     }
 
     /// 放弃这条待核对消息：只清本地占位与待核对状态，不触碰服务端历史。

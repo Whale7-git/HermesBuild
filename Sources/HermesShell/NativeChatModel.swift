@@ -1483,11 +1483,44 @@ final class NativeChatModel: ObservableObject {
         return false
     }
 
-    /// Explicit legacy resend still requires positive absence proof. It
-    /// must not use the local-acceptance predicate as network permission.
+    /// Retry is available after positive absence proof, or for a durable exact
+    /// request whose original submission key can be replayed safely.
     var canResendPending: Bool {
-        networkMutationSafe && !observedRun.isActive && pendingAbsent &&
-            pendingSend != nil && dispatchIdle
+        guard !runtimeRetired, !recoveryOnly, !loading, !syncing, !reconciling,
+              !submitting, !stopping, dispatchIdle, let pending = pendingSend else {
+            return false
+        }
+        if pendingAbsent {
+            return networkMutationSafe && !observedRun.isActive
+        }
+        guard outboxStorageHealth == .ok, !messageOutbox.attachmentOwnershipUnverified,
+              !recoveryRecordsUnreadable, localPersistenceIssue == nil,
+              !messageOutbox.stageCleanupBlocksNetworkMutation else {
+            return false
+        }
+        return exactKeyedReplayTurn(for: pending) != nil
+    }
+
+    /// One in-memory Outbox row must still equal the exact request reserved
+    /// before the ambiguous POST. Text matching alone never grants replay.
+    func exactKeyedReplayTurn(for pending: PendingSend) -> ChatQueuedTurn? {
+        guard let id = pending.queuedTurnID,
+              let key = pending.submissionKey, RunSubmissionIdentity.valid(key),
+              let row = queuedTurns.first(where: { $0.id == id }),
+              row.delivery == .uncertain,
+              row.steerRunID == nil, row.acceptedRunID == nil,
+              row.stagedAttachments.isEmpty,
+              row.localMessageID == pending.id,
+              row.submittedAt == pending.createdAt,
+              row.submissionKey == key,
+              row.text == pending.text,
+              row.attachments == pending.attachments,
+              row.composerText == pending.composerText,
+              row.origin == pending.origin,
+              row.admittedReasoningEffort == pending.reasoningEffort else {
+            return nil
+        }
+        return row
     }
 
     var hasPendingSend: Bool { pendingSend != nil }
