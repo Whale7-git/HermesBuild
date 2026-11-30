@@ -1647,6 +1647,13 @@ extension NativeChatModel {
               let key = pending.submissionKey, RunSubmissionIdentity.valid(key) else {
             return false
         }
+        reconciling = true
+        defer {
+            reconciling = false
+            if needsAutomaticReconciliation {
+                scheduleAutomaticReconciliation()
+            }
+        }
         let priorAttempts = row.keyedReplayAttempts ?? 0
         guard priorAttempts < (automatic ? 1 : 2) else {
             if !automatic {

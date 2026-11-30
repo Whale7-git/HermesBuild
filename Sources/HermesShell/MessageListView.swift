@@ -181,7 +181,7 @@ private struct ChatDeliveryStatusLine: View {
         case .outboxUncertain: return "发送结果未确认 · 在待发送列表中处理"
         case .submitting: return "提交中…"
         case .accepted: return "已提交，等待回复"
-        case .unconfirmed: return canResend ? "结果未确认 · 可安全重试" : "尚未确认送达"
+        case .unconfirmed: return canResend ? "结果未确认 · 可重试" : "尚未确认送达"
         }
     }
 
