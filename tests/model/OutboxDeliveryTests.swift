@@ -1037,7 +1037,11 @@ extension ModelTests {
             destinationReadBackVerifier: { url, data in
                 if url.lastPathComponent.hasPrefix("outbox-attachment-"),
                    let phase = try? String(contentsOf: failReceiptWrite, encoding: .utf8),
-                   let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: data) {
+                   let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   let payload = (envelope["payload"] as? String).flatMap {
+                       Data(base64Encoded: $0)
+                   },
+                   let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: payload) {
                     let readyCount = stage.batch.items.filter {
                         if case .ready = $0.state { return true }
                         return false
