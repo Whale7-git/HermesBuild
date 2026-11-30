@@ -38,7 +38,9 @@ extension NativeChatModel {
         }
         olderOffset = max(cached.olderOffset, buffer.messages.first?.sourceIndex ?? cached.olderOffset)
         sessionModel = cached.model
-        readOnly = true
+        // Cached content carries no current server write permission. Network
+        // mutation stays closed by executionAuthorityVerified until the fresh
+        // Run read; only a fresh session snapshot may change readOnly.
         streamID = nil
         lastEventID = nil
         historyReadActivity = .cached(savedAt: cached.savedAt, syncing: loading || syncing)
@@ -800,11 +802,11 @@ extension NativeChatModel {
             ? api.settledTerminalRunID(sessionID: sessionID) : nil
         let unknownRunID = snap.activeRunEvidence == .unknown
             ? snap.unavailableRunID : nil
-        // A persisted terminal Run may absorb an unknown observation only when
-        // the unknown is unowned or belongs to that same exact Run. A different
-        // (or newly ambiguous) Run must still fail closed.
+        // A persisted terminal Run can settle only its own later status read.
+        // An unidentified unknown observation may belong to a newer Run and
+        // cannot inherit the older terminal receipt's authority.
         let alreadySettled = verifiedTerminalRunID != nil ||
-            (settledRunID != nil && (unknownRunID == nil || unknownRunID == settledRunID))
+            (settledRunID != nil && unknownRunID == settledRunID)
         if snap.activeRunEvidence == .unknown && !alreadySettled {
             latestRecoverySnapshot = nil
             // A：Run 的存活状态读不到（status GET 失败 / 404 / tombstone）。

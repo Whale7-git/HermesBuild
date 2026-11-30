@@ -287,6 +287,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     var separatesRunAndHistory: Bool { true }
+    // Current Gateway capability discovery does not prove server FIFO
+    // admission. Keep running-turn followers in the local Outbox before any
+    // `.submitting` reservation is written.
+    var mayAttemptServerFIFOAdmission: Bool { false }
 
     // Compatibility projection for existing list/recovery consumers.
     // Message reads have no execution authority of their own.

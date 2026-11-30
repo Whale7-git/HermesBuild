@@ -122,6 +122,8 @@ struct NativeChatView: View {
     @State var composerInsertion = ChatComposerInsertion()
     /// 最近一次交给模型的文本。用于区分「模型按自己的规则改写了草稿」与
     /// 「用户正在输入」：只有前者才需要把内容推回输入框。
+    /// Seed from the installed StateObject in the mounted task, never by
+    /// reading `objects` during view initialization.
     @State var syncedDraft = ""
     @StateObject var attachments: AttachmentComposerModel
     /// Prevent a reentrant tap while local admission commits its Outbox row.
@@ -203,7 +205,6 @@ struct NativeChatView: View {
         _objects = StateObject(wrappedValue: ChatSessionObjects(
             sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope,
             readingStore: readingStore, historyStore: historyStore, registry: registry))
-        _syncedDraft = State(initialValue: objects.initialDraft)
     }
 
     var model: NativeChatModel { objects.model }
