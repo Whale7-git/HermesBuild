@@ -983,12 +983,12 @@ extension ModelTests {
         let sessionID = "outbox-draft-transfer"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let failDraftWrite = root.appendingPathComponent("reject-attachment-draft-delete")
+        let failDraftRemoval = root.appendingPathComponent("reject-attachment-draft-delete")
         let files = LocalDataFileStore(instanceID: "outbox-draft-transfer", accountScope: "account",
-            sessionID: sessionID, rootDirectory: root, destinationReadBackVerifier: { url, data in
+            sessionID: sessionID, rootDirectory: root, destinationRemoveVerifier: { url in
                 if url.lastPathComponent.hasPrefix("attachments-"),
-                   FileManager.default.fileExists(atPath: failDraftWrite.path) { return false }
-                return (try? Data(contentsOf: url)) == data
+                   FileManager.default.fileExists(atPath: failDraftRemoval.path) { return false }
+                return true
             })
         let store = ChatDraftStore(instanceID: "outbox-draft-transfer", accountScope: "account",
             sessionID: sessionID, fileStore: files)
@@ -1001,7 +1001,7 @@ extension ModelTests {
         let service = DeliveryPolicyService()
         let model = NativeChatModel(sessionID: sessionID, api: service, draftStore: store)
         model.readOnly = true
-        try Data().write(to: failDraftWrite)
+        try Data().write(to: failDraftRemoval)
         let admitted = await model.acceptMessage(localAttachments: draft)
         precondition(admitted, "a durable Outbox admission is independent of deleting its old draft")
         guard let row = model.queuedTurns.first else { preconditionFailure("missing durable draft admission") }
@@ -1015,7 +1015,7 @@ extension ModelTests {
             store.loadOutboxAttachment(turnID: row.id).value == stage,
             "upload and chat POST stay blocked while the matching old draft cannot be consumed")
 
-        try FileManager.default.removeItem(at: failDraftWrite)
+        try FileManager.default.removeItem(at: failDraftRemoval)
         let expected = ChatAttachmentPayload(name: "draft.txt", path: "/files/draft.txt",
             mime: "text/plain", size: body.count, isImage: false)
         let transferred = await model.flushQueuedIfNeeded(expectedTurnID: row.id)
