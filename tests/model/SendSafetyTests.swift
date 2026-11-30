@@ -293,7 +293,6 @@ import Foundation
             return
         }
         _ = try await onFrame(SSEFrame(event: "token", data: #"{"text":"B"}"#, id: "s:2"))
-        try await Task.sleep(nanoseconds: 70_000_000)
         active = nil
         _ = try await onFrame(SSEFrame(event: "stream_end", data: #"{"status":"completed"}"#, id: "s:3"))
     }
