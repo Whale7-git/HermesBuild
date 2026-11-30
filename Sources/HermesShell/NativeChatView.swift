@@ -124,11 +124,9 @@ struct NativeChatView: View {
     /// 「用户正在输入」：只有前者才需要把内容推回输入框。
     @State var syncedDraft = ""
     @StateObject var attachments: AttachmentComposerModel
-    /// Explicit send tap owns the entire lazy-upload preflight. Navigation and
-    /// background transitions cancel it before any chat submission.
+    /// Prevent a reentrant tap while local admission commits its Outbox row.
+    /// Attachment upload and chat submission belong to the model dispatcher.
     @State var preparingAttachmentSend = false
-    @State var attachmentSendTicket = UUID()
-    @State var attachmentSendTask: Task<Void, Never>?
     @State var scroll = ChatScrollState()
     @State var cellStates: [String: ChatCellState] = [:]
     @State var scrollCommand = ChatScrollCommand()
@@ -414,7 +412,6 @@ struct NativeChatView: View {
         .onChange(of: showRename) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: attachments.isImporting) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onDisappear {
-            attachmentSendTask?.cancel(); attachmentSendTask = nil
             attachments.detachPresentation()
             preparingAttachmentSend = false
             retirePagination()
@@ -564,7 +561,6 @@ struct NativeChatView: View {
             pendingUserTurnFocus = false
             focusedUserTurnID = nil
             focusedUserTurnProof = nil
-            attachmentSendTask?.cancel(); attachmentSendTask = nil
             preparingAttachmentSend = false
             // The old account's attachment state is no longer writable.
             cancelExport()
@@ -632,10 +628,8 @@ struct NativeChatView: View {
                     await restoreReadingPosition(position)
                 }
             } else if phase == .background {
-                // Background URLSession without a verified resumable gateway
-                // contract is unsafe: keep original bytes and require a new
-                // explicit send after foreground return.
-                attachmentSendTask?.cancel(); attachmentSendTask = nil
+                // A local admission cannot remain in progress across a scene
+                // transition; the Outbox owns any accepted delivery.
                 preparingAttachmentSend = false
                 cancelExport()
                 foregroundResumeTask?.cancel(); foregroundResumeTask = nil

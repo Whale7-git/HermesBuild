@@ -6,6 +6,15 @@ extension NativeChatModel {
     @discardableResult
     func acceptMessage(attachments: [ChatAttachmentPayload] = [],
                        localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
+        return admitMessage(attachments: attachments, localAttachments: localAttachments)
+    }
+
+    /// Local admission has no suspension point. A send tap must either commit
+    /// its Outbox row now or report a local failure now; it must not be lost
+    /// when a presentation task is cancelled before its first execution.
+    @discardableResult
+    func admitMessage(attachments: [ChatAttachmentPayload] = [],
+                      localAttachments: PersistedAttachmentBatch? = nil) -> Bool {
         guard canAcceptMessage else { return false }
         let original = draft
         let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
