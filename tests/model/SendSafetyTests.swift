@@ -1309,8 +1309,9 @@ import Foundation
         model.disconnect()
     }
 
-    // A restored queue is paused so relaunching the App cannot silently post a
-    // turn before the user sees it. Manual dispatch still works.
+    // A restored active Run blocks network mutation until authoritative history
+    // verifies it. A durable, never-submitted admission remains visible and can
+    // then use the Outbox dispatcher.
     do {
         let suite = "HermesQueuePause-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -1328,7 +1329,8 @@ import Foundation
             ["id": "original-answer", "role": "assistant", "content": "completed while away"]
         ]
         let restored = NativeChatModel(sessionID: "queue", api: nextService, draftStore: store)
-        precondition(restored.queueAutomaticDispatchPaused)
+        precondition(!restored.canSend && restored.queuedTurns.first?.text == "wait",
+                     "restored execution stays behind the network gate before history verification")
         await restored.load()
         restored.markQueuedTurnForManualDispatch(id: restored.queuedTurns[0].id)
         let sent = await restored.flushQueuedIfNeeded()
