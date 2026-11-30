@@ -207,33 +207,46 @@ var transcriptPublications = 0
     }
 
     @MainActor static func main() async throws {
-        try finalHistoryGateTests()
-        try await unresolvedProbeSafetyTests()
-        try await placeholderOriginTests()
-        try await cacheTests()
-        try await placeholderBindingTests()
-        try await runWindowTrimTests()
-        try await pendingRecoveryTests()
-        try await activityRecoveryTests()
-        historyClassificationTests()
-        try runSettlementTests()
-        outboxDeliveryTests()
-        try outboxTimelineOverlayTests()
-        outboxQueueMutationTests()
-        try await outboxAttachmentReceiptTests()
-        try await outboxSubmissionBoundaryTests()
-        try await acceptedRetirementBoundaryTests()
-        try await uncertainDeletionBoundaryTests()
-        try await outboxAttachmentAcceptanceTests()
-        officialContractTests()
-        try await automaticReconciliationTests()
-        try await runPagingBudgetTests()
-        runQueuePresentationTests()
-        await runSendModeTests()
-        try await runSendSafetyTests()
-        try await testCanonicalFIFOInterruptedAdmission()
-        try await testRetiredPostCompletions()
-        try await phaseTransitionTests()
+        let group = ProcessInfo.processInfo.environment["HERMES_MODEL_GROUP"] ?? "all"
+        func selected(_ name: String) -> Bool { group == "all" || group == name }
+        if selected("recovery") {
+            try finalHistoryGateTests()
+            try await unresolvedProbeSafetyTests()
+            try await placeholderOriginTests()
+            try await cacheTests()
+            try await placeholderBindingTests()
+            try await runWindowTrimTests()
+            try await pendingRecoveryTests()
+            try await activityRecoveryTests()
+            historyClassificationTests()
+            try runSettlementTests()
+        }
+        if selected("outbox") {
+            outboxDeliveryTests()
+            try outboxTimelineOverlayTests()
+            outboxQueueMutationTests()
+            try await outboxAttachmentReceiptTests()
+            try await outboxSubmissionBoundaryTests()
+            try await acceptedRetirementBoundaryTests()
+            try await uncertainDeletionBoundaryTests()
+            try await outboxAttachmentAcceptanceTests()
+        }
+        if selected("sendsafety") {
+            officialContractTests()
+        }
+        if selected("recovery") {
+            try await automaticReconciliationTests()
+            try await runPagingBudgetTests()
+        }
+        if selected("sendsafety") {
+            runQueuePresentationTests()
+            await runSendModeTests()
+            try await runSendSafetyTests()
+            try await testCanonicalFIFOInterruptedAdmission()
+            try await testRetiredPostCompletions()
+            try await phaseTransitionTests()
+        }
+        if selected("misc") {
         let foregroundService = FakeChatService()
         let foregroundModel = NativeChatModel(sessionID:"foreground",api:foregroundService)
         await foregroundModel.load()
@@ -1072,4 +1085,5 @@ enum CacheTestError: Error { case unauthorized }
         model.disconnect()
     }
     print("MODEL_PASS delayed POST success/failure cannot mutate new auth or run")
+        }
 }

@@ -769,13 +769,14 @@ extension ModelTests {
             let receipt = ActiveTurnRecovery(runID: "terminal-with-checkpoint", historyEnd: 1,
                 knownIDs: ["old"], text: "accepted terminal prompt", attachmentPaths: [],
                 terminalStatus: .completed, pendingSendID: "terminal-checkpoint-pending")
-            precondition(store.saveActiveRun(try JSONEncoder().encode(receipt)).succeeded)
+            let receiptData = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(receiptData).succeeded)
             var projection = ChatTranscript()
             projection.messages = [ChatMessage(id: receipt.pendingSendID!, role: "user",
                 content: receipt.text, delivery: .accepted)]
             let checkpoint = RunRecoveryCheckpoint(version: 1, scope: instanceID + "|account",
                 sessionID: "test", receipt: receipt, historyEnd: 1, olderOffset: 0,
-                cursor: nil, projection: projection, approvals: [], clarifies: [])
+                cursor: "", projection: projection, approvals: [], clarifies: [])
             switch fixture {
             case .unreadableEnvelope:
                 try Data("invalid protected checkpoint envelope".utf8).write(to: files.checkpointURL)

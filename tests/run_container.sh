@@ -125,25 +125,48 @@ run_all() {
   done
 
   compiled=$(date +%s)
-  if (( failed )); then
-    echo "COMPILE_FAILED after $((compiled - started))s" >&2
-    exit 1
+  local compile_failed=$failed
+  if (( compile_failed )); then
+    echo "COMPILE_FAILURES_RECORDED after $((compiled - started))s; running compiled suites" >&2
   fi
   echo "==> compiled $total suites in $((compiled - started))s"
 
-  # Execute in declaration order so failures read the same as before.
-  local exec_started; exec_started=$(date +%s)
+  # Execute every compiled suite. The model test binary is split into groups so
+  # one failing precondition cannot hide failures in the other model domains.
+  local exec_started run_failed=0
+  exec_started=$(date +%s)
   for name in "${suite_names[@]}"; do
-    local started_one
-    started_one=$(date +%s)
-    echo "[run] START $SHARD/$name"
-    if ! with_deadline "$EXEC_LIMIT" stdbuf -oL "$BUILD/$name"; then
-      echo "[run] FAIL $SHARD/$name after $(($(date +%s) - started_one))s" >&2
-      return 1
+    [[ -x "$BUILD/$name" ]] || { run_failed=1; continue; }
+    if [[ $name == model ]]; then
+      local group started_one
+      for group in recovery outbox sendsafety misc; do
+        started_one=$(date +%s)
+        echo "[run] START $SHARD/model/$group"
+        if ! with_deadline "$EXEC_LIMIT" env "HERMES_MODEL_GROUP=$group" \
+             stdbuf -oL "$BUILD/model"; then
+          echo "[run] FAIL $SHARD/model/$group after $(($(date +%s) - started_one))s" >&2
+          run_failed=1
+        else
+          echo "[run] PASS $SHARD/model/$group in $(($(date +%s) - started_one))s"
+        fi
+      done
+    else
+      local started_one
+      started_one=$(date +%s)
+      echo "[run] START $SHARD/$name"
+      if ! with_deadline "$EXEC_LIMIT" stdbuf -oL "$BUILD/$name"; then
+        echo "[run] FAIL $SHARD/$name after $(($(date +%s) - started_one))s" >&2
+        run_failed=1
+      else
+        echo "[run] PASS $SHARD/$name in $(($(date +%s) - started_one))s"
+      fi
     fi
-    echo "[run] PASS $SHARD/$name in $(($(date +%s) - started_one))s"
   done
   echo "==> shard=$SHARD: ran $total suites in $(( $(date +%s) - exec_started ))s"
+  if (( compile_failed || run_failed )); then
+    echo "OFFLINE_FAILURES_RECORDED shard=$SHARD compile_failed=$compile_failed run_failed=$run_failed" >&2
+    return 1
+  fi
 }
 run backendcapabilities "$S/BackendCapabilities.swift" tests/backendcapabilities/main.swift
 run core "$S/AttachmentHistory.swift" "$S/ChatCore.swift" tests/core/main.swift
