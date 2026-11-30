@@ -1036,14 +1036,24 @@ extension ModelTests {
             sessionID: fixture.sessionID, rootDirectory: fixture.root,
             destinationReadBackVerifier: { url, data in
                 if url.lastPathComponent.hasPrefix("outbox-attachment-"),
-                   FileManager.default.fileExists(atPath: failReceiptWrite.path) { return false }
+                   let phase = try? String(contentsOf: failReceiptWrite, encoding: .utf8),
+                   let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: data) {
+                    let readyCount = stage.batch.items.filter {
+                        if case .ready = $0.state { return true }
+                        return false
+                    }.count
+                    if (phase == "first" && readyCount == 1) ||
+                        (phase == "second" && readyCount == 2) {
+                        return false
+                    }
+                }
                 return (try? Data(contentsOf: url)) == data
             })
         let store = ChatDraftStore(instanceID: fixture.sessionID, accountScope: "account",
             sessionID: fixture.sessionID, fileStore: files)
         let first = OutboxAttachmentModel(sessionID: fixture.sessionID,
             store: store, service: fixture.service)
-        try Data().write(to: failReceiptWrite)
+        try Data("first".utf8).write(to: failReceiptWrite)
         let firstAttempt = await first.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
         precondition(!firstAttempt &&
             fixture.service.uploaded == [fixture.bodies[0]] && fixture.service.posts.isEmpty,
@@ -1054,10 +1064,10 @@ extension ModelTests {
             zip(stage.batch.items, fixture.bodies).allSatisfy { $0.data == $1 },
             "a failed receipt write leaves every original staged body intact")
         let originalStage = store.loadOutboxAttachment(turnID: fixture.turnID).value
-        try FileManager.default.removeItem(at: failReceiptWrite)
+        try Data("second".utf8).write(to: failReceiptWrite)
         let secondAttempt = await first.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
         precondition(!secondAttempt &&
-            fixture.service.uploaded == [fixture.bodies[0], fixture.bodies[0], fixture.bodies[1]] &&
+            fixture.service.uploaded == [fixture.bodies[0], fixture.bodies[1]] &&
             fixture.service.posts.isEmpty,
             "the runtime receipt avoids repeating the first upload while persisting the second file")
         stage = try fixture.stage(turnID: fixture.turnID, store: store)
@@ -1070,14 +1080,15 @@ extension ModelTests {
             "partial persistence retains the first receipt and all remaining original bodies")
         precondition(originalStage != store.loadOutboxAttachment(turnID: fixture.turnID).value)
         first.model.disconnect()
+        try FileManager.default.removeItem(at: failReceiptWrite)
 
         let recovered = OutboxAttachmentModel(sessionID: fixture.sessionID,
             store: store, service: fixture.service)
         precondition(recovered.model.queuedTurns.first?.stagedAttachments == fixture.references)
         let delivered = await recovered.model.flushQueuedIfNeeded(expectedTurnID: fixture.turnID)
         precondition(delivered &&
-            fixture.service.uploaded == [fixture.bodies[0], fixture.bodies[0],
-                fixture.bodies[1], fixture.bodies[1], fixture.bodies[2]] &&
+            fixture.service.uploaded == [fixture.bodies[0], fixture.bodies[1],
+                fixture.bodies[1], fixture.bodies[2]] &&
             fixture.service.posts == [fixture.expectedPayloads],
             "cold restart reuses the durable first receipt and submits all three files exactly once")
         precondition(store.loadOutboxAttachment(turnID: fixture.turnID).value == nil &&
