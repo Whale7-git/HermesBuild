@@ -10,6 +10,12 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
         value += 1
         return value
     }
+
+    func count() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
 }
 
 @MainActor final class PendingRecoveryService: NativeChatService {
@@ -367,7 +373,14 @@ extension ModelTests {
             let queueFiles = LocalDataFileStore(instanceID: "queue-fault", accountScope: "account",
                 sessionID: "test", rootDirectory: queueRoot,
                 destinationReadBackVerifier: { url, data in
-                    if url.lastPathComponent.hasPrefix("queue-"), writes.next() >= 3 { return false }
+                    // The queue writes are: seed two waiting rows, reserve
+                    // the first, publish `.submitting`, then retire it after
+                    // the accepted receipt is durable. Only that fourth write
+                    // fails. Do not reject `.submitting`: its recovery retry
+                    // must still be able to commit the same durable boundary.
+                    if url.lastPathComponent.hasPrefix("queue-"), writes.next() >= 4 {
+                        return false
+                    }
                     return (try? Data(contentsOf: url)) == data
                 })
             let queueStore = ChatDraftStore(instanceID: "queue-fault", accountScope: "account",
@@ -381,15 +394,22 @@ extension ModelTests {
             // instead of a deletion, which uses a different storage path.
             model.setQueuedTurns([
                 ChatQueuedTurn(id: "first", text: "first", attachments: [], composerText: "first",
-                    origin: .userInput, automaticAfterStreamID: nil),
+                    origin: .userInput, automaticAfterStreamID: nil, admittedAt: 1),
                 ChatQueuedTurn(id: "sibling", text: "sibling", attachments: [], composerText: "sibling",
-                    origin: .userInput, automaticAfterStreamID: nil)
+                    origin: .userInput, automaticAfterStreamID: nil, admittedAt: 2)
             ])
             _ = await model.flushQueuedIfNeeded()
-            precondition(service.startCalls == 1 && model.queuedTurns.count == 2 &&
-                         model.pendingSend != nil && model.activeTurnRecovery != nil &&
-                         model.queueAutomaticDispatchPaused,
-                         "failed queue retirement preserves all protected transaction evidence")
+            precondition(service.startCalls == 1, "queue retirement fault sends exactly once")
+            precondition(model.queuedTurns.count == 2,
+                         "failed queue retirement preserves both durable rows")
+            precondition(model.pendingSend != nil,
+                         "failed queue retirement preserves the pre-POST pending proof")
+            precondition(model.activeTurnRecovery != nil,
+                         "failed queue retirement preserves the accepted Run receipt")
+            precondition(model.queueAutomaticDispatchPaused,
+                         "failed queue retirement pauses automatic dispatch")
+            precondition(writes.count() == 4,
+                         "accepted receipt has exactly one settlement write attempt")
             let durableQueue = ChatSendQueueCodec.decode(queueStore.loadQueuedResult().value!)!
             let pending = try JSONDecoder().decode(NativeChatModel.PendingSend.self, from: queueStore.loadPending().value!)
             let receipt = try JSONDecoder().decode(ActiveTurnRecovery.self, from: queueStore.loadActiveRun().value!)
@@ -410,18 +430,38 @@ extension ModelTests {
         print("PENDING_PASS queue retirement fault and restart settlement without replay")
         // Corrupt pending data must not become sendable after a successful history GET.
         _ = durable.savePending(Data("invalid pending".utf8))
-        let corrupt = NativeChatModel(sessionID: "test", api: PendingRecoveryService(), draftStore: durable)
+        let corruptService = PendingRecoveryService()
+        let corrupt = NativeChatModel(sessionID: "test", api: corruptService, draftStore: durable)
         await corrupt.load()
-        precondition(corrupt.pendingRecoveryUnreadable && !corrupt.canSend)
+        precondition(corrupt.pendingRecoveryUnreadable &&
+                     corrupt.messageOutbox.attachmentOwnershipUnverified &&
+                     corrupt.outboxStorageHealth == .ok && !corrupt.canSend)
         precondition(!corrupt.validateLocalData().succeeded)
         precondition(!corrupt.retryQueuePersistence().succeeded)
         corrupt.abandonUnreadablePending()
+        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.pendingSend == nil &&
+                     !corrupt.messageOutbox.attachmentOwnershipUnverified &&
+                     corrupt.outboxStorageHealth == .ok &&
+                     !corrupt.canSend && corrupt.canAcceptMessage &&
+                     corruptService.startCalls == 0,
+                     "abandoning corrupt proof never authorizes replay before a fresh sync")
+        precondition(durable.loadPending().value == nil)
         await corrupt.load()
-        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.canSend)
+        precondition(!corrupt.pendingRecoveryUnreadable && corrupt.pendingSend == nil &&
+                     corrupt.canSend && corruptService.startCalls == 0,
+                     "a fresh authoritative sync may unlock new delivery after explicit abandonment")
         corrupt.disconnect()
         // An identical OLD user message is never proof that THIS POST arrived.
         let oldService = PendingRecoveryService()
-        let old = NativeChatModel(sessionID: "test", api: oldService)
+        let retrySuite = "HermesLegacyRetry-" + UUID().uuidString
+        let retryDefaults = UserDefaults(suiteName: retrySuite)!
+        defer { retryDefaults.removePersistentDomain(forName: retrySuite) }
+        let retryRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: retryRoot) }
+        let retryStore = ChatDraftStore(instanceID: "legacy-retry", accountScope: "account", sessionID: "test",
+            defaults: retryDefaults, fileStore: LocalDataFileStore(instanceID: "legacy-retry", accountScope: "account",
+                sessionID: "test", rootDirectory: retryRoot))
+        let old = NativeChatModel(sessionID: "test", api: oldService, draftStore: retryStore)
         await old.load()
         old.draft = "same"
         await old.send(attachments: [attachment])
@@ -432,6 +472,18 @@ extension ModelTests {
         precondition(old.transcript.messages.filter { $0.delivery == .unconfirmed }.count == 1)
         precondition(old.draft == "new draft" && oldService.startCalls == 1)
         oldService.failStart = false
+        let oldPendingID = old.pendingSend!.id
+        oldService.beforeStart = {
+            let queued = ChatSendQueueCodec.decode(retryStore.loadQueuedResult().value!)!.first!
+            let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
+                from: retryStore.loadPending().value!)
+            precondition(queued.id == "legacy-retry-" + oldPendingID && queued.delivery == .submitting &&
+                         queued.admission.isAdmitted &&
+                         queued.submittedAt.map({ abs($0 - pending.createdAt) <= 0.000_001 }) == true &&
+                         queued.submissionKey == pending.submissionKey &&
+                         pending.queuedTurnID == queued.id && pending.id == queued.localMessageID &&
+                         queued.attachments == [attachment], "legacy retry uses durable Outbox before network mutation")
+        }
         let resent = await old.resendPending()
         precondition(resent && oldService.startCalls == 2)
         precondition(oldService.sent.last?.0 == "same" && oldService.sent.last?.1 == [attachment])
@@ -494,7 +546,11 @@ extension ModelTests {
         precondition(hidden.pendingSend?.hiddenFromTranscript == true
                      && hidden.uncertain && !hidden.canSend
                      && hiddenService.startCalls == 1,
-                     "discard must preserve unverified delivery evidence")
+                     "discard must preserve unverified delivery evidence; " +
+                     "hidden=\(hidden.pendingSend?.hiddenFromTranscript == true) " +
+                     "disposition=\(hidden.submissionDisposition.label) " +
+                     "uncertain=\(hidden.uncertain) canSend=\(hidden.canSend) " +
+                     "startCalls=\(hiddenService.startCalls)")
         hidden.disconnect()
         let hiddenRestart = NativeChatModel(sessionID: "test",
             api: PendingRecoveryService(), draftStore: hiddenStore)
@@ -582,6 +638,12 @@ extension ModelTests {
             precondition(submitted && service.startCalls == 1)
             precondition(activeStore.loadActiveRun().value != nil,
                          "accepted run must persist separately from PendingSend")
+            guard let acceptedBytes = activeStore.loadActiveRun().value else {
+                preconditionFailure("accepted run receipt is missing")
+            }
+            let acceptedReceipt = try JSONDecoder().decode(ActiveTurnRecovery.self, from: acceptedBytes)
+            precondition(acceptedReceipt.historyEnd != nil,
+                         "accepted receipt must retain the pre-POST history boundary")
             precondition(activeStore.loadPending().value == nil,
                          "a stored accepted run allows clearing pre-POST pending data")
             model.disconnect()
@@ -686,6 +748,91 @@ extension ModelTests {
         }
         print("PENDING_PASS receipt-only run probe attaches alive and fails closed otherwise")
 
+        // A checkpoint is a display/resume hint, never the terminal authority.
+        // Preserve the exact accepted reply through the production settlement
+        // transaction even when that optional hint cannot be used.
+        enum CheckpointFixture {
+            case unreadableEnvelope
+            case invalidPayload
+            case wrongScope
+            case wrongSession
+        }
+        for fixture in [CheckpointFixture.unreadableEnvelope, .invalidPayload,
+                        .wrongScope, .wrongSession] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let instanceID = "terminal-checkpoint-\(String(describing: fixture))"
+            let files = LocalDataFileStore(instanceID: instanceID, accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: instanceID, accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let receipt = ActiveTurnRecovery(runID: "terminal-with-checkpoint", historyEnd: 1,
+                knownIDs: ["old"], text: "accepted terminal prompt", attachmentPaths: [],
+                terminalStatus: .completed, pendingSendID: "terminal-checkpoint-pending")
+            let receiptData = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(receiptData).succeeded)
+            var projection = ChatTranscript()
+            projection.messages = [ChatMessage(id: receipt.pendingSendID!, role: "user",
+                content: receipt.text, delivery: .accepted)]
+            let checkpoint = RunRecoveryCheckpoint(version: 1, scope: instanceID + "|account",
+                sessionID: "test", receipt: receipt, historyEnd: 1, olderOffset: 0,
+                cursor: "", projection: projection, approvals: [], clarifies: [])
+            switch fixture {
+            case .unreadableEnvelope:
+                try Data("invalid protected checkpoint envelope".utf8).write(to: files.checkpointURL)
+            case .invalidPayload:
+                precondition(store.saveCheckpoint(Data("invalid checkpoint payload".utf8)).succeeded)
+            case .wrongScope:
+                let other = RunRecoveryCheckpoint(version: 1,
+                    scope: "another-instance|account", sessionID: checkpoint.sessionID,
+                    receipt: checkpoint.receipt, historyEnd: checkpoint.historyEnd,
+                    olderOffset: checkpoint.olderOffset, cursor: checkpoint.cursor,
+                    projection: checkpoint.projection, approvals: checkpoint.approvals,
+                    clarifies: checkpoint.clarifies)
+                let encodedOther = try JSONEncoder().encode(other)
+                precondition(store.saveCheckpoint(encodedOther).succeeded)
+            case .wrongSession:
+                let other = RunRecoveryCheckpoint(version: 1, scope: checkpoint.scope,
+                    sessionID: "another-session", receipt: checkpoint.receipt,
+                    historyEnd: checkpoint.historyEnd, olderOffset: checkpoint.olderOffset,
+                    cursor: checkpoint.cursor, projection: checkpoint.projection,
+                    approvals: checkpoint.approvals, clarifies: checkpoint.clarifies)
+                let encodedOther = try JSONEncoder().encode(other)
+                precondition(store.saveCheckpoint(encodedOther).succeeded)
+            }
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.terminalReplyOutput = "protected terminal answer"
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: instanceID + "|account")
+            model.restoreAcceptedReceiptForTesting(receipt)
+            model.streamID = receipt.runID
+            model.observedRun.observe(.settled(runID: receipt.runID, outcome: .completed))
+            precondition(model.finalizeArchivedRun(runID: receipt.runID, outcome: .completed),
+                "a damaged or unrelated checkpoint cannot block exact terminal archiving")
+            precondition(store.loadActiveRun().value == nil && store.loadCheckpoint().value == nil)
+            let archives = store.loadRunArchives()
+            precondition(archives.result.succeeded && archives.value.count == 1)
+            let archive = try JSONDecoder().decode(RunReplyArchive.self, from: archives.value[0].payload)
+            precondition(archive.receipt == receipt && archive.outcome == .completed &&
+                archive.valid(scope: instanceID + "|account", sessionID: "test", runID: receipt.runID))
+            precondition(archive.messages.contains { $0.content == service.terminalReplyOutput })
+            precondition(archive.messages.filter { $0.role == "user" }.map(\.content) == [receipt.text])
+            precondition(model.queueRecoveryPaused && model.retryQueuePersistence().succeeded &&
+                !model.queueRecoveryPaused,
+                "queue proof can release a normal terminal pause after the receipt retires")
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store,
+                displayScope: instanceID + "|account")
+            await restored.load()
+            precondition(restored.activeTurnRecovery == nil &&
+                restored.archivedRunReplies.map(\.runID) == [receipt.runID] &&
+                service.probeCalls == 0 && service.startCalls == 0)
+            restored.disconnect()
+        }
+        print("PENDING_PASS damaged or unrelated checkpoints cannot block protected terminal settlement")
+
         // A verified Gateway terminal must unlock the next actual POST even
         // while history is missing. Preserve the protected archive on restart.
         do {
@@ -789,7 +936,7 @@ extension ModelTests {
             service.holdHistory = true
             let refresh = Task { await model.refresh(silent: true) }
             try await eventually { service.historyWait != nil }
-            precondition(model.canSend && model.phase == .idle && !model.uncertain,
+            precondition(model.canSend && model.dispatchIdle && !model.uncertain,
                          "message-only I/O cannot disable an authorized settled composer")
             let requests = service.historyCalls
             await model.refresh(silent: true)
@@ -814,6 +961,155 @@ extension ModelTests {
         }
         print("PENDING_PASS settled history request cannot lock or replace a new turn")
 
+        // Independent status must survive a subsequent unavailable message
+        // page. Admission stays local; no duplicate run is posted.
+        for unavailable in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = ChatDraftStore(instanceID: "status-content", accountScope: "account",
+                sessionID: "test", fileStore: LocalDataFileStore(instanceID: "status-content",
+                    accountScope: "account", sessionID: "test", rootDirectory: root))
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            service.active = unavailable ? nil : "still-running"
+            service.statusUnknown = unavailable
+            service.unavailableRunID = unavailable ? "expired" : nil
+            service.failHistory = true
+            await model.refresh(silent: true)
+            if unavailable {
+                precondition(model.observedRun == .unknown(runID: "expired"))
+                precondition(model.unavailableRunStatusID == "expired")
+            } else {
+                precondition(model.observedRun == .active(runID: "still-running"))
+            }
+            precondition(!model.historyFresh && !model.canSend && model.canAcceptMessage)
+            model.draft = "saved during history outage"
+            let accepted = await model.acceptMessage()
+            precondition(accepted && service.startCalls == 0)
+            precondition(model.queuedTurns.contains { $0.text == "saved during history outage" })
+            model.disconnect()
+        }
+        print("PENDING_PASS independent Run observations survive unavailable history")
+
+        // A previously authorized idle session need not have a terminal Run
+        // to separate its message GET from actual delivery.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "idle-content", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "idle-content", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            precondition(model.canSend && service.startCalls == 0)
+            service.failHistory = true
+            await model.refresh(silent: true)
+            precondition(model.canSend && !model.uncertain && !model.historyFresh,
+                         "a failed content GET cannot invent an unknown execution")
+            service.failHistory = false
+            service.holdHistory = true
+            let refresh = Task { await model.refresh(silent: true) }
+            try await eventually { service.historyWait != nil }
+            precondition(model.canSend && !model.uncertain)
+            model.draft = "message during independent content read"
+            let accepted = await model.acceptMessage()
+            precondition(accepted && model.draft.isEmpty)
+            try await eventually { service.startCalls == 1 && model.activeTurnRecovery == nil && model.canSend }
+            service.holdHistory = false
+            let waiting = service.historyWait
+            service.historyWait = nil
+            waiting?.resume(returning: try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
+                "session_id": "test", "messages": service.rows, "_messages_offset": 0
+            ])))
+            await refresh.value
+            precondition(service.startCalls == 1 && model.canSend &&
+                model.transcript.messages.contains { $0.content == "answer for run-1" })
+            model.disconnect()
+        }
+        print("PRODUCTION_OUTBOX_PASS idle content failure and stalled GET do not block actual delivery")
+
+        // A never-submitted admission is not an ambiguous POST. Recover it
+        // automatically on reconnect; user pause remains independently durable.
+        for userPaused in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "admitted-restart", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "admitted-restart", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.carriesRunSubmissionIdentity = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let first = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await first.load()
+            first.setQueueAutomaticDispatchPaused(userPaused)
+            first.suspended = true
+            first.draft = "durable offline follow-up"
+            let accepted = await first.acceptMessage()
+            precondition(accepted && service.startCalls == 0 &&
+                         first.queuedTurns.first?.isUnsubmittedAdmission == true)
+            first.disconnect()
+            let reopened = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await reopened.load()
+            if userPaused {
+                precondition(reopened.queueUserPaused && service.startCalls == 0 &&
+                    reopened.queuedTurns.count == 1)
+                reopened.setQueueAutomaticDispatchPaused(false)
+            }
+            try await eventually { service.startCalls == 1 && reopened.activeTurnRecovery == nil &&
+                reopened.queuedTurns.isEmpty && reopened.canSend }
+            precondition(service.sent.first?.0 == "durable offline follow-up")
+            reopened.disconnect()
+        }
+        print("PRODUCTION_OUTBOX_PASS restart delivers never-submitted entries and respects user pause")
+
+        // Recovered terminal releases a transient safety pause independently
+        // of history. The next admitted user message produces a real POST.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "verified-resume", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "verified-resume", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            let receipt = ActiveTurnRecovery(runID: "previous", historyEnd: 1,
+                knownIDs: ["old"], text: "earlier", attachmentPaths: [], terminalStatus: .completed)
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.restoreAcceptedReceiptForTesting(receipt)
+            model.observedRun.observe(.settled(runID: "previous", outcome: .completed))
+            model.pauseQueueForRecovery()
+            model.draft = "queued while resolving"
+            let accepted = await model.acceptMessage()
+            precondition(accepted && model.queueRecoveryPaused && service.startCalls == 0)
+            service.failHistory = true
+            service.terminalReplyOutput = "recovered answer"
+            await model.refresh(silent: true)
+            try await eventually { service.startCalls == 1 && model.activeTurnRecovery == nil &&
+                model.queuedTurns.isEmpty && model.canSend }
+            precondition(service.sent.first?.0 == "queued while resolving")
+            model.disconnect()
+        }
+        print("PRODUCTION_OUTBOX_PASS verified completion resumes admitted follow-up without history")
+
         // Independent execution evidence must settle an accepted receipt
         // before a failed content request can re-lock a writable session.
         do {
@@ -833,8 +1129,8 @@ extension ModelTests {
                 knownIDs: ["old"], text: "first", attachmentPaths: [], terminalStatus: .completed)
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
-            model.activeTurnRecovery = receipt
-            model.gate.observeRun(.settled(runID: "verified", outcome: .completed))
+            model.restoreAcceptedReceiptForTesting(receipt)
+            model.observedRun.observe(.settled(runID: "verified", outcome: .completed))
             service.terminalReplyOutput = "final without history"
             service.failHistory = true
             await model.refresh(silent: true)
@@ -845,6 +1141,61 @@ extension ModelTests {
             precondition(service.startCalls == 0, "terminal recovery is read-only")
             model.disconnect()
         }
+
+        // A verified STOP with a failed archive write must retain both the
+        // exact terminal receipt and the reply until protected storage works.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "stop-archive-fault", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "stop-archive-fault", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            model.setQueueAutomaticDispatchPaused(true)
+            let receipt = ActiveTurnRecovery(runID: "stopped", historyEnd: 1,
+                knownIDs: ["old"], text: "original", attachmentPaths: [])
+            let encoded = try JSONEncoder().encode(receipt)
+            precondition(store.saveActiveRun(encoded).succeeded)
+            model.restoreAcceptedReceiptForTesting(receipt)
+            model.streamID = receipt.runID
+            model.streamActivity = .stopping
+            model.stopAcknowledged = true
+            model.observedRun = .active(runID: receipt.runID)
+            model.buffer.messages.append(ChatMessage(id: "streaming:stopped", role: "assistant",
+                content: "partial reply"))
+            service.probeResults = [.terminal(.interrupted)]
+            service.failHistory = true
+            let historyCalls = service.historyCalls
+            let archivePath = files.runArchiveURL(runID: receipt.runID)
+            try Data("invalid archive fixture".utf8).write(to: archivePath)
+
+            await model.verifyPendingStop()
+            let persisted = try JSONDecoder().decode(ActiveTurnRecovery.self,
+                from: store.loadActiveRun().value!)
+            precondition(model.stopping && persisted.terminalStatus == .interrupted &&
+                model.activeTurnRecovery == persisted &&
+                model.observedRun == .settled(runID: receipt.runID, outcome: .interrupted))
+            precondition(model.localRecordIssues[.runArchive] != nil &&
+                model.canAcceptMessage && service.historyCalls == historyCalls && service.startCalls == 0)
+            model.draft = "queued while completing STOP"
+            let admitted = await model.acceptMessage()
+            precondition(admitted && model.queuedTurns.last?.text == "queued while completing STOP")
+
+            try FileManager.default.removeItem(at: archivePath)
+            await model.verifyPendingStop()
+            precondition(!model.stopping && model.activeTurnRecovery == nil &&
+                store.loadActiveRun().value == nil && model.localRecordIssues[.runArchive] == nil)
+            precondition(model.archivedRunReplies.first?.messages.contains { $0.content == "partial reply" } == true)
+            precondition(service.historyCalls == historyCalls && service.probeCalls == 1 &&
+                service.startCalls == 0 && model.queueUserPaused && model.queueRecoveryPaused)
+            model.disconnect()
+        }
+        print("PRODUCTION_STOP_PASS exact terminal stays durable across archive failure without a history read")
 
         // Explicit legacy missing-status recovery must preserve a streamed
         // answer that the server has not returned in history. No synthetic
@@ -865,9 +1216,9 @@ extension ModelTests {
                 knownIDs: ["old"], text: "original", attachmentPaths: [])
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
-            model.activeTurnRecovery = receipt
+            model.restoreAcceptedReceiptForTesting(receipt)
             model.unavailableRunStatusID = receipt.runID
-            model.gate.observeRun(.unknown(runID: receipt.runID))
+            model.observedRun.observe(.unknown(runID: receipt.runID))
             model.buffer.messages.append(ChatMessage(id: "streaming:missing", role: "assistant",
                 content: "locally retained reply"))
             service.statusUnknown = true
@@ -924,6 +1275,83 @@ extension ModelTests {
             precondition(service.startCalls == 0)
         }
 
+        // An observed terminal Run has no local acceptance receipt. Preserve
+        // exact content before any history GET, never synthesize a local user.
+        do {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "observed-terminal", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "observed-terminal", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            model.readOnly = false
+            model.streamID = "remote"
+            model.observedRun = .settled(runID: "remote", outcome: .completed)
+            model.buffer.messages = [
+                ChatMessage(id: "streaming:remote-answer", role: "assistant", content: "observed answer")
+            ]
+            precondition(!model.finalizeArchivedRun(runID: "wrong", outcome: .completed))
+            precondition(model.finalizeArchivedRun(runID: "remote", outcome: .completed))
+            precondition(model.activeTurnRecovery == nil && model.pendingSend == nil &&
+                model.archivedRunReplies.count == 1 && model.archivedRunReplies.first?.receipt == nil &&
+                model.archivedRunReplies.first?.messages.count == 1 &&
+                model.archivedRunReplies.first?.messages.first?.content == "observed answer")
+            precondition(model.awaitingObservedSuccessorOf == "remote" && !model.canSend &&
+                model.canAcceptMessage && service.historyCalls == 0 && service.startCalls == 0)
+            model.disconnect()
+            let restored = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            precondition(restored.archivedRunReplies.first?.runID == "remote")
+            precondition(restored.archivedRunReplies.first?.messages.first?.role == "assistant")
+            restored.disconnect()
+        }
+
+        // A later run cannot overwrite an observed terminal reply while
+        // its archive write is still failing.
+        do {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let files = LocalDataFileStore(instanceID: "observed-archive-fault", accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: "observed-archive-fault", accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            let historyCalls = service.historyCalls
+            model.streamID = "old-remote"
+            model.observedRun = .settled(runID: "old-remote", outcome: .failed)
+            model.buffer.messages.append(ChatMessage(id: "streaming:old-remote", role: "assistant",
+                content: "partial remote reply"))
+            let archivePath = files.runArchiveURL(runID: "old-remote")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try Data("invalid archive fixture".utf8).write(to: archivePath)
+            service.active = "new-remote"
+            service.failHistory = true
+
+            await model.load()
+            precondition(model.observedRun == .settled(runID: "old-remote", outcome: .failed) &&
+                model.streamID == "old-remote" && service.historyCalls == historyCalls)
+            precondition(model.archivedRunReplies.isEmpty && model.localRecordIssues[.runArchive] != nil &&
+                model.buffer.messages.last?.content == "partial remote reply" && model.canAcceptMessage)
+
+            try FileManager.default.removeItem(at: archivePath)
+            await model.load()
+            precondition(model.archivedRunReplies.first?.messages.first?.content == "partial remote reply" &&
+                model.localRecordIssues[.runArchive] == nil)
+            precondition(model.observedRun == .active(runID: "new-remote") &&
+                !model.canSend && model.canAcceptMessage && service.startCalls == 0)
+            model.disconnect()
+        }
+        print("PRODUCTION_ARCHIVE_PASS prior observed terminal output survives a later Run and storage failure")
+
         // Boundary-free archives from consecutive Runs are associated only
         // by a unique exact tool-call identity, never by repeated prompt text.
         do {
@@ -961,6 +1389,17 @@ extension ModelTests {
                 receipt: competingReceipt, outcome: .completed, projections: [], output: "answer")
             precondition(!archive.isRepresented(in: snap, competing: [archive, competitor]),
                          "two archives cannot claim one canonical user")
+            let observed = RunReplyArchive(version: 2, scope: "fixture", sessionID: "test",
+                receipt: nil, observedRunID: "external", outcome: .completed, createdAt: 1,
+                messages: [ChatMessage(id: "local-answer", role: "assistant", content: "answer")],
+                tools: archive.tools)
+            precondition(observed.valid(scope: "fixture", sessionID: "test", runID: "external"))
+            precondition(observed.isRepresented(in: snap),
+                "an observed Run can prove content by exact stable tool identity without a fake user")
+            let noTool = RunReplyArchive(version: 2, scope: "fixture", sessionID: "test",
+                receipt: nil, observedRunID: "external", outcome: .completed, createdAt: 1,
+                messages: observed.messages, tools: [])
+            precondition(!noTool.isRepresented(in: snap), "observed reply text alone cannot prove association")
             precondition(service.startCalls == 0)
         }
 
@@ -1033,9 +1472,11 @@ extension ModelTests {
             service.rows = newerRows
             precondition(model.uncertain && !model.canSend && service.startCalls == 0,
                          "repeated missing status is not permission to send")
-            model.draft = "must not send"
+            model.draft = "follow-up while offline"
             let sent = await model.send()
-            precondition(!sent && service.startCalls == 0)
+            precondition(sent && model.queuedTurns.last?.text == "follow-up while offline" &&
+                         model.draft.isEmpty && service.startCalls == 0,
+                         "missing status blocks network dispatch, not local message acceptance")
             service.statusUnknown = false
             service.unavailableRunID = nil
             try await eventually { model.unavailableRunStatusID == nil && model.canSend }
@@ -1100,36 +1541,60 @@ extension ModelTests {
             let encoded = try JSONEncoder().encode(receipt)
             precondition(store.saveActiveRun(encoded).succeeded)
             let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
             service.probeResults = [.terminal(.failed)]
             service.failHistoryAfterProbe = true
             let first = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await first.load()
-            try await eventually { first.activeTurnRecovery?.terminalStatus == .failed }
+            try await eventually {
+                first.activeTurnRecovery == nil &&
+                    first.archivedRunReplies.contains {
+                        $0.runID == "verified-run" && $0.outcome == .failed
+                    }
+            }
             // 终态由 exact-Run 接口确认并已落盘，这一轮就结束了。后面那次
             // 「取回复正文」的 GET 失败只影响显示，不该再让会话处于「不确定」
             // （任务书 4.4）。同一段里 783 行对同一份 receipt 的断言是 `canSend`
             // ——更不确定的 probe 反而放行，说明 772 钉的是错的那条。
             //
-            // 这里只断言 `!uncertain`：GET 失败时 `readOnly` 还停在初始值 true
-            // （从未被服务端确认过就当成只读），`canSend` 因此仍为 false。那是
-            // 「未知冒充只读」，属于 ChatFacts 拆分（S2）的范围，不在 S1 动。
-            precondition(!first.uncertain && service.startCalls == 0,
-                         "a confirmed terminal must not stay uncertain when the final GET fails")
+            // The protected archive preserves the exact terminal reply before
+            // the receipt retires. The forced content failure is display debt,
+            // not permission to relock a writable session.
+            precondition(!first.uncertain && first.canSend && service.startCalls == 0,
+                         "a confirmed terminal stays sendable when the final GET fails")
             first.disconnect()
-            let durable = try JSONDecoder().decode(ActiveTurnRecovery.self,
-                from: store.loadActiveRun().value!)
-            precondition(durable.terminalStatus == .failed)
+            precondition(store.loadActiveRun().value == nil,
+                         "the terminal receipt retires only after its protected archive is durable")
             let resumedService = PendingRecoveryService()
-            resumedService.probeResults = [.unknown]
+            resumedService.carriesRunSubmissionIdentity = true
+            resumedService.separatesRunAndHistory = true
+            resumedService.failHistory = true
             let resumed = NativeChatModel(sessionID: "test", api: resumedService, draftStore: store)
             await resumed.load()
-            try await eventually { resumed.activeTurnRecovery == nil }
-            precondition(resumed.notice == RunTerminalStatus.failed.notice)
+            precondition(resumed.activeTurnRecovery == nil &&
+                         resumed.archivedRunReplies.contains {
+                             $0.runID == "verified-run" && $0.outcome == .failed
+                         })
             precondition(resumed.canSend && resumedService.probeCalls == 0
                 && resumedService.startCalls == 0)
             resumed.disconnect()
         }
         print("PENDING_PASS exact terminal proof survives failed history and restart")
+
+        do {
+            let service = PendingRecoveryService()
+            service.separatesRunAndHistory = true
+            service.failHistory = true
+            let model = NativeChatModel(sessionID: "test", api: service)
+            await model.load()
+            try await eventually { service.historyCalls == 1 }
+            precondition(!model.historyFresh && model.canSend && model.canAcceptMessage &&
+                         service.startCalls == 0,
+                         "an independently absent Run keeps a content GET failure from locking send")
+            model.disconnect()
+        }
+        print("PENDING_PASS content failure without unresolved execution remains sendable")
 
         do {
             let defaults = UserDefaults(suiteName: "HermesDraftRace-" + UUID().uuidString)!
@@ -1162,8 +1627,18 @@ extension ModelTests {
             // 三十行之后（历史补齐）断言的是 `canSend`，此处若继续要求
             // `uncertain`，就是同一份终态证据给出两个相反结论。
             // 未同步的凭证必须留着（`loadActiveRun` 非空），这一条不变。
+            let state = "uncertain=\(model.uncertain) " +
+                "disposition=\(model.submissionDisposition.label) " +
+                "observedRun=\(model.observedRun.label) " +
+                "pendingSend=\(String(describing: model.pendingSend)) " +
+                "terminal=\(String(describing: model.activeTurnRecovery?.terminalStatus)) " +
+                "storage=\(model.outboxStorageHealth.label) " +
+                "stageCleanupFailed=\(model.stageCleanupFailed) " +
+                "attachmentOwnershipUnverified=\(model.messageOutbox.attachmentOwnershipUnverified) " +
+                "historyFresh=\(model.historyFresh) readOnly=\(model.readOnly) " +
+                "probeCalls=\(service.probeCalls)"
             precondition(!model.uncertain && store.loadActiveRun().value != nil,
-                         "a confirmed terminal must not stay uncertain while the reply is unsynced")
+                         "a confirmed terminal must not stay uncertain while the reply is unsynced: \(state)")
             service.rows = [
                 ["id": "sent", "role": "user", "content": "original"],
                 ["id": "reply", "role": "assistant", "content": "final"]
@@ -1188,13 +1663,13 @@ extension ModelTests {
             service.rows.append(["id": "answer", "role": "assistant", "content": "complete streamed answer"])
             service.failOlderPageOnce = true
             let model = NativeChatModel(sessionID: "test", api: service)
-            model.activeTurnRecovery = ActiveTurnRecovery(runID: "long-terminal", historyEnd: 0,
-                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed)
+            model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "long-terminal", historyEnd: 0,
+                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed))
             model.streamID = "long-terminal"
             model.buffer.messages = [ChatMessage(id: "streaming:long-terminal", role: "assistant",
                 content: "complete streamed answer")]
             model.buffer.terminal = true
-            model.gate.observeRun(.settled(runID: "long-terminal", outcome: .completed))
+            model.observedRun.observe(.settled(runID: "long-terminal", outcome: .completed))
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
             model.automaticDeepRecoveryRetryNanoseconds = 8_000_000
@@ -1226,8 +1701,8 @@ extension ModelTests {
             service.rows += [["id": "other-user", "role": "user", "content": "other"],
                              ["id": "other-reply", "role": "assistant", "content": "other answer"]]
             let model = NativeChatModel(sessionID: "test", api: service)
-            model.activeTurnRecovery = ActiveTurnRecovery(runID: "multi-page", historyEnd: 0,
-                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed)
+            model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "multi-page", historyEnd: 0,
+                knownIDs: [], text: "long task", attachmentPaths: [], terminalStatus: .completed))
             model.recoveryPagesPerPass = 1
             model.automaticReconciliationDelaysNanoseconds = [2_000_000]
             model.automaticReconciliationSteadyNanoseconds = 4_000_000
@@ -1250,8 +1725,8 @@ extension ModelTests {
             service.rows = [["id": "sent", "role": "user", "content": "original"],
                             ["id": "reply", "role": "assistant", "content": "answer"]]
             let model = NativeChatModel(sessionID: "test", api: service)
-            model.activeTurnRecovery = ActiveTurnRecovery(runID: "gateway-exact", historyEnd: 0,
-                knownIDs: [], text: "original", attachmentPaths: [])
+            model.restoreAcceptedReceiptForTesting(ActiveTurnRecovery(runID: "gateway-exact", historyEnd: 0,
+                knownIDs: [], text: "original", attachmentPaths: []))
             await model.load()
             if let probe = model.activeRunProbeTask { await probe.value }
             precondition(!model.canSend && model.activeTurnRecovery != nil && service.startCalls == 0)
@@ -1300,9 +1775,14 @@ extension ModelTests {
             service.failStart = false
             service.carriesRunSubmissionIdentity = true
             restored.draft = "a new explicit message"
-            _ = await restored.send()
-            precondition(service.startCalls == 1 && service.sent.last?.0 == "a new explicit message",
-                         "the original session can actually submit a new turn after recovery")
+            let accepted = await restored.send()
+            precondition(accepted && restored.queuedTurns.last?.text == "a new explicit message" &&
+                         service.startCalls == 0,
+                         "a user's paused queue still accepts new messages without sending")
+            restored.setQueueAutomaticDispatchPaused(false)
+            try await eventually { service.startCalls == 1 }
+            precondition(service.sent.last?.0 == "a new explicit message",
+                         "the original session can actually submit a new turn after explicit resume")
             restored.disconnect()
         }
         print("PENDING_PASS explicit same-session release of a missing Run, failure and restart")
@@ -1348,8 +1828,12 @@ extension ModelTests {
                             ["id": "answer", "role": "assistant", "content": "complete"]]
             let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
             await model.load()
-            precondition(model.pendingSend?.submissionKey == key &&
+            precondition(model.pendingSend?.id == "local-recovered-" + orphan.id &&
+                         model.pendingSend?.submissionKey == key &&
                          model.pendingSend?.queuedTurnID == orphan.id && !model.canSend &&
+                         model.pendingSend?.createdAt == orphan.submittedAt &&
+                         model.pendingSend?.historyEnd == orphan.historyEnd &&
+                         model.pendingSend?.knownIDs == orphan.knownIDs &&
                          model.pendingDeliveryIsVerified && service.startCalls == 0)
             let confirmed = await model.confirmDeliveredPendingEndedLocally()
             precondition(confirmed && model.canSend && model.pendingSend == nil &&

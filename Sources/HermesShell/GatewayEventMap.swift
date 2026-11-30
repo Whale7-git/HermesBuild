@@ -15,8 +15,8 @@ enum GatewayEventMap {
     ///   断线重连续传时必须靠同一个 id 判断「这帧已经渲染过」，漏了就会重复渲染。
     static func map(_ frame: SSEFrame) -> [SSEFrame] {
         // 网关 `/v1/runs/{id}/events` 不发 SSE 的 `event:` 行，事件名放在 data JSON 的
-        // `"event"` 字段里（`SSEParser` 得到的 frame.event 恒为 "message"）。WebUI 的
-        // chat/stream 端点则发 `event:` 行。这里两边都认：优先 data JSON 的 event 字段。
+        // `"event"` 字段里（`SSEParser` 得到的 frame.event 恒为 "message"）。
+        // 历史兼容输入可能使用 SSE event 行。两种格式都解析，优先 data JSON 的 event 字段。
         guard let body = object(from: frame.data) else { return [] }
         // 严格取字符串，不做任意类型强转；data JSON 的 event 与 SSE `event:` 行
         // 冲突时丢弃该帧（可能是代理改写或伪造），避免 confused deputy。
@@ -97,7 +97,7 @@ enum GatewayEventMap {
             // In particular, it can still be waiting for an approval. Never
             // translate it to a terminal apperror or advance the SSE cursor.
             return emit("replay_truncated",
-                        ["message": "回复续传窗口已过期，需要只读核对后台状态"], id: nil)
+                        ["message": "较早的回复内容暂未载入，请刷新会话查看完整内容。"], id: nil)
 
         case "approval.request":
             // 用户要看着这条描述做决定，描述按 description → command → tool 依次兜底。
@@ -182,7 +182,7 @@ enum GatewayEventMap {
     }
 
     /// 网关 runs 端点把事件名放在 data JSON 的 `"event"` 字段，SSE 的 `event:` 行只是
-    /// 兼容回退（WebUI chat/stream 用）。`map` 和 `GatewayBackend` 的 run 收尾判断都靠它。
+    /// 兼容历史输入的 SSE event 行。`map` 和 `GatewayBackend` 的 run 收尾判断都靠它。
     ///
     /// 与 `map` 保持同一套判定：JSON 与 SSE 行冲突时返回空串（不可信帧），
     /// 避免收尾逻辑被伪造帧单独驱动。

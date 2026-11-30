@@ -4,28 +4,29 @@ import UIKit
 extension NativeChatView {
     private var composerStatusMessage: String? {
         if preparingAttachmentSend && !attachments.batch.items.isEmpty {
-            return "正在上传附件，尚未发送消息…"
+            return "正在保存消息与附件…"
         }
-        if model.draftRecoveryUnreadable { return "本地草稿暂不可读，请在恢复中心重试读取。" }
-        if model.authenticationRequired { return "登录后即可继续发送。" }
-        if model.stopping { return "正在确认是否停止，暂不能发送。" }
+        if model.draftRecoveryUnreadable { return "暂时无法读取草稿，请在本地数据中重试。" }
+        if model.queueRecoveryUnreadable { return "暂时无法保存新消息，请重新读取本地记录。" }
+        if model.authenticationRequired { return "新消息可先保存。重新连接后即可发送。" }
+        if model.stopping { return "正在停止回复，新消息可排队。" }
         if model.activeTurnRecovery?.terminalStatus != nil && model.uncertain {
             return "回复已结束，正在补齐历史消息。"
         }
         if model.unavailableRunStatusID != nil {
-            return "任务状态暂不可用。可在恢复中心检查原会话。"
+            return "上一条回复暂时失去连接，新消息可先保存。"
         }
         if model.pendingDeliveryIsVerified {
-            return "消息已送达，任务状态待确认。可在恢复中心处理。"
+            return "上一条已送达，正在等待回复状态。新消息可先保存。"
         }
         if model.uncertain || model.recoveryRecordsUnreadable {
             if model.syncing || model.loading || model.reconciling {
-                return "正在同步消息，暂不能发送。"
+                return "正在同步消息，新消息可排队。"
             }
-            return "上一条消息尚未确认送达，正在自动同步。"
+            return "正在确认上一条消息，新消息会先保存在本机。"
         }
         if model.cachedHistoryDate != nil {
-            return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，联网后可发送。"
+            return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，新消息将在联网后发送。"
         }
         return nil
     }
@@ -49,30 +50,23 @@ extension NativeChatView {
                 composerFocused = false
                 showModelPicker = true
             },
-            readOnly: model.readOnly || model.draftRecoveryUnreadable,
+            readOnly: !model.canAcceptMessage,
             loading: model.loading,
             running: model.running,
             stopping: model.stopping,
             canStop: model.streamID != nil && !model.submitting,
-            canSend: !model.draftRecoveryUnreadable && (model.canSend || model.canSendWhileRunning) && attachments.canSend && !preparingAttachmentSend,
+            canSend: model.canAcceptMessage && attachments.canSend && !preparingAttachmentSend,
             preparingSubmission: preparingAttachmentSend && !attachments.batch.items.isEmpty,
             hasReadyAttachments: attachments.canSend && !attachments.batch.items.isEmpty,
             hasAttachmentItems: !attachments.batch.items.isEmpty || attachments.isImporting ||
                 attachments.errorMessage != nil || attachments.lastPersistenceResult?.failure != nil,
             onSend: { text in
-                // Prepare files only after the explicit send tap. Until every
-                // upload is confirmed, do not issue ANY Run/Session/chat POST.
-                // Lock the composer across this preflight to avoid a second
-                // tap or overwriting newly typed text during an await.
-                guard !preparingAttachmentSend, !model.draftRecoveryUnreadable, visible, attachments.canSend,
-                      (model.canSend || model.canSendWhileRunning),
+                guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend,
                       objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
                 let ticket = UUID()
-                let needsUpload = !attachments.batch.items.isEmpty
+                let localBatch = attachments.batch.persistedValue
                 attachmentSendTicket = ticket
                 preparingAttachmentSend = true
-                // Capture the exact submitted text before any suspension. A
-                // later composer publication must never replace this snapshot.
                 syncedDraft = text
                 model.draft = text
                 attachmentSendTask = Task {
@@ -82,93 +76,55 @@ extension NativeChatView {
                             attachmentSendTask = nil
                         }
                     }
-                    let payloads: [ChatAttachmentPayload]
-                    do {
-                        if needsUpload {
-                            payloads = try await attachments.prepareForSend(sessionID: sessionID)
-                                .map(ChatAttachmentPayload.init(uploaded:))
-                        } else {
-                            // Text-only sends have no upload preflight and must
-                            // not toggle the UIKit editor into a read-only state.
-                            payloads = []
-                        }
-                        try Task.checkCancellation()
-                        // A navigation/account change must never submit an
-                        // upload prepared under the previous session's identity.
-                        guard visible, attachmentSendTicket == ticket,
-                              attachments.batch.sessionID == sessionID,
-                              model.sessionID == sessionID, model.draft == text,
-                              objects.registry.owns(objects.runtimeKey,
-                                presentation: objects.presentation) else { return }
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        if visible { showToast(error.localizedDescription) }
-                        return
-                    }
-                    // The preflight is complete. Detach the chat POST from
-                    // cancellation on view disappearance: a submitted POST is
-                    // owned by the model's uncertain-delivery reconciliation.
-                    if attachmentSendTicket == ticket {
-                        attachmentSendTask = nil
-                        preparingAttachmentSend = false
-                    }
+                    guard !Task.isCancelled, visible, model.sessionID == sessionID,
+                          attachmentSendTicket == ticket, model.draft == text,
+                          objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
                     userIDBeforeSend = model.latestSubmissionFocus?.localID
                     pendingUserTurnFocus = !model.running
-                    // A rejected/uncertain POST preserves the draft and ready
-                    // attachment references. No automatic replay of the POST.
-                    let accepted = await model.send(attachments: payloads)
+                    let accepted = await model.acceptMessage(localAttachments: localBatch)
                     if !accepted { pendingUserTurnFocus = false }
-                    if objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-                       AttachmentResetPolicy.shouldReset(accepted: accepted,
-                        hasError: model.error != nil, uncertain: model.uncertain) {
-                        // The model and UI share exact accepted references.
-                        // Never clear a newly prepared sibling attachment.
-                        attachments.consumeSettledPaths(Set(payloads.map(\.path)))
-                    }
                 }
             },
             onStop: { Task { await model.stop() } },
-            onAttach: { showAttachInfo = true },
+            onAttach: {
+                pendingHomeAttachmentIntent = nil
+                showAttachInfo = true
+            },
             attachments: AnyView(
                 AttachmentComposerBar(model: attachments,
-                    isLocked: model.submitting || model.reconciling || !model.canSend || preparingAttachmentSend,
+                    isLocked: !model.canAcceptMessage || preparingAttachmentSend,
                     showsPicker: false)
                     .padding(.top, 8)
             ),
             attachmentMenu: AnyView(
                 AttachmentComposerBar(model: attachments,
-                    isLocked: model.submitting || model.reconciling || !model.canSend || preparingAttachmentSend,
-                    showsItems: false, launchPicker: attachmentPickerTrigger)
+                    isLocked: !model.canAcceptMessage || preparingAttachmentSend,
+                    showsItems: false, launchPicker: attachmentPickerTrigger,
+                    onLaunchPickerReset: { attachmentPickerTrigger = 0 },
+                    launchPickerIntent: pendingHomeAttachmentIntent,
+                    onLaunchPickerPresented: { intent in
+                        guard pendingHomeAttachmentIntent?.id == intent.id,
+                              app.currentSessionID == sessionID,
+                              intent.owns(instanceID: app.historyInstanceID,
+                                          accountScope: app.historyAccountScope,
+                                          sessionID: sessionID) else { return }
+                        app.acknowledgeHomeAttachmentIntent(intent.id)
+                    },
+                    onLaunchPickerFinished: { intent in
+                        guard pendingHomeAttachmentIntent?.id == intent.id,
+                              app.currentSessionID == sessionID else { return }
+                        pendingHomeAttachmentIntent = nil
+                        consumedHomeAttachmentIntent = intent.id
+                    })
             ),
             readOnlyMessage: composerStatusMessage,
-            // Silent verified cache warmup; the editor still stays read-only
-            // until the server GET establishes authority. Keep all problems
-            // visible as actionable, persistent UI states.
+            // Keep routine history sync quiet while preserving actionable notices.
             quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing
                 && model.error == nil && !model.uncertain && !model.hasPendingSend
                 && !model.authenticationRequired && !model.runRecoveryNoticeShown
-                && model.localPersistenceIssue == nil && !model.queuePersistenceFailed,
+                && model.localPersistenceIssue == nil && !model.queuePersistenceFailed
+                && !model.outboxStorageNeedsAttention,
             sendMode: Binding(get: { model.sendMode }, set: { model.sendMode = $0 }),
-            queuedText: model.queuedText,
-            canSendQueued: model.canSend,
-            onSendQueued: { Task { await model.flushQueuedIfNeeded() } },
-            queuedTurns: model.queuedTurns,
-            onSendQueuedTurn: { id in
-                Task {
-                    await model.dispatchSelectedQueuedTurn(id: id)
-                }
-            },
-            onEditQueuedTurn: { _ in
-                // Edit in the queue itself, never replace a separate draft.
-                composerFocused = false
-                showQueueManager = true
-            },
-            onManageQueue: {
-                composerFocused = false
-                showQueueManager = true
-            },
-            onRemoveQueuedTurn: { model.removeQueuedTurn(id: $0) },
             contextPressure: ChatContextPressure(usage: model.transcript.usage),
             onShowContextUsage: {
                 composerFocused = false
@@ -178,8 +134,7 @@ extension NativeChatView {
                 // The composer owns the insertion token; the parent only
                 // dismisses its own sheets before focus is restored.
                 showUsage = false
-            },
-            showsQueueSummary: false
+            }
         )
     }
 }

@@ -133,25 +133,10 @@ extension ModelTests {
                                       recoveredOutput: "断线前已经生成的回复"),
                "T03 a GET-confirmed terminal settles a reaped stream")
 
-        // MARK: - T04 结算后必须真的能发下一条
-
-        // 结算成功 = uncertain 清空；这里固定住「终态 + 无未决事务」时
-        // 新消息必须被允许，而不是只看某个布尔值。
-        let settledFacts = ChatFacts(readOnly: false, uncertain: false, suspended: false,
-                                     reconciling: false, hasPendingSend: false,
-                                     pendingAbsent: false,
-                                     sendingWhileRunning: false)
-        expect(ChatPhase.idle.allowsNewTurn(settledFacts),
-               "T04 a settled idle session must allow the next message")
-
-        // 仍然不确定时保持锁定（这是刻意保留的安全边界，不是遗漏）
-        let uncertainFacts = ChatFacts(readOnly: false, uncertain: true, suspended: false,
-                                       reconciling: false, hasPendingSend: false,
-                                       pendingAbsent: false,
-                                       sendingWhileRunning: false)
-        expect(!ChatPhase.idle.allowsNewTurn(uncertainFacts),
-               "T04 a genuinely unresolved session must still be locked")
-
+        // T04 is tested by the actual NativeChatModel and Outbox in
+        // PendingRecoveryTests: successful terminal handoff, real subsequent
+        // POST, and preserved unknown-delivery protection. The old pure
+        // ChatFacts predicate has no production owner.
         if failures.isEmpty {
             print("PASS runsettlement (\(checks) checks)")
         } else {

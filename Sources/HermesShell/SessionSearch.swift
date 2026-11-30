@@ -34,12 +34,12 @@ struct SessionSearchHit: Identifiable, Decodable {
 enum SessionDiscoveryError: LocalizedError {
     case invalidResponse
     case invalidRequest
-    /// 当前后端没有搜索/归档能力（例如未配置回落 WebUI 的网关实例）。
+    /// 当前 Gateway 没有搜索/归档能力。
     case unsupported
     var errorDescription: String? {
         switch self {
         case .invalidResponse: return "服务器会话响应不完整，请刷新重试。"
-        case .invalidRequest: return "搜索词或分页参数无效，请刷新重试。"
+        case .invalidRequest: return "搜索条件无效，请刷新后重试。"
         case .unsupported: return "当前后端不支持搜索与归档。"
         }
     }
@@ -114,7 +114,7 @@ struct SessionSearchResponse {
                 self.hits = result.hits
             } catch {
                 guard self.generation == ticket, !Task.isCancelled else { return }
-                self.errorText = error.localizedDescription
+                self.errorText = "搜索失败，请检查连接后重试。"
             }
         }
         return task
@@ -203,7 +203,7 @@ struct SessionSearchResponse {
             nextOffset = page.nextOffset
         } catch {
             guard generation == ticket, !Task.isCancelled else { return }
-            errorText = error.localizedDescription
+            errorText = "归档会话加载失败，请检查连接后重试。"
         }
     }
 }

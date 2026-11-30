@@ -14,20 +14,15 @@ import FoundationNetworking
 ///   WebUI 的 `/api/session/branch` 只复制进它自己的 sidecar，网关侧是空会话。
 /// - 聊天轮次 → 网关 `/v1/runs` + `/v1/runs/{id}/events`（两段式，与
 ///   `NativeChatService` 的「先拿 id 再订阅」天然对齐，且支持 `Last-Event-ID` 续传）。
-/// - 附件上传 / 模型目录 → 转发到配套 WebUI。网关没有 multipart 上传端点，
-///   `/v1/models` 也只返回一个占位条目，这两项只能回落。
+/// - 附件使用网关 Files API；模型目录使用网关的模型选项。
 @MainActor
-final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
-                            SessionDiscoveryService {
+final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscoveryService {
     let gatewayBaseURL: URL
-    let webuiBaseURL: URL?
     private let apiKey: String
     private let transport: GatewayTransport
     private let runStore: GatewayRunStore
     private let historyReader = GatewayHistoryReader()
     private let requests: GatewayRequests
-    /// 附件上传 / 模型目录的回落通道。配置了 webuiBaseURL 才有。
-    private let fallback: HermesAPI?
 
     var supportsReasoningEffort: Bool { true }
     var carriesRunSubmissionIdentity: Bool { true }
@@ -44,17 +39,15 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
     private var nextRunProbeAt: [String: TimeInterval] = [:]
     private static let maxFailedRunProbes = 5
 
-    init(gatewayBaseURL: URL, apiKey: String, webuiBaseURL: URL?, gatewayDataPath: String = "",
+    init(gatewayBaseURL: URL, apiKey: String, gatewayDataPath: String = "",
          recoveryScope: String? = nil, transport: GatewayTransport? = nil,
          runStore: GatewayRunStore? = nil) {
         self.gatewayBaseURL = gatewayBaseURL
         self.apiKey = apiKey
-        self.webuiBaseURL = webuiBaseURL
         self.requests = GatewayRequests(baseURL: gatewayBaseURL, apiKey: apiKey)
         self.transport = transport ?? GatewayURLTransport()
         self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope,
             protectedOutputRoot: LocalDataFileStore.defaultRoot)
-        self.fallback = webuiBaseURL.map { HermesAPI(baseURL: $0.absoluteString) }
         self.gatewayDataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -79,10 +72,6 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         return root["error"] as? String
     }
 
-    func performNative(_ request: URLRequest) async throws -> Data {
-        try await perform(request)
-    }
-
     // MARK: - 认证
 
     /// 网关只用 API key，没有登录态概念。这里做一次轻量连通性检查：
@@ -102,41 +91,15 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         }
     }
 
-    /// 网关模式没有网页登录流程：身份就是实例配置里的 API 密钥。
-    ///
-    /// A-17：原来这里是空实现（`{}`），静默成功。空实现的问题不是「少做了一件事」，
-    /// 而是**骗了调用方**：`AppState.signIn` 拿到成功返回后会走 `retireHistoryAccount()`
-    /// + `needsLogin = false`，等于宣布「登录态已建立」并轮换账号域，而实际上一条
-    /// 认证都没发生。现在明确抛 501，调用方会把它当成错误展示，不会误判成功。
-    /// 改密钥请走 `updateGatewayAPIKey`（先用新密钥做只读探测再保存）。
-    func login(password: String) async throws {
-        throw APIError.http(501, "网关模式使用 API 密钥认证，不支持密码登录")
-    }
-
     func requiresAuthentication(after error: Error) -> Bool {
         if case APIError.http(let code, _) = error { return code == 401 || code == 403 }
         return false
     }
 
-    /// 协议要求（`HermesBackend`），实现即「什么都不做」。
-    ///
-    /// 网关请求带的是 `Authorization: Bearer`，全程不碰 WebKit 的 cookie 罐；
-    /// 但 `HermesBackend` 是网关与 WebUI 共用的聚合协议，AppState 在切换实例后
-    /// 会无条件调用这两个方法，所以必须保留。空实现是正确语义，不是漏写。
-    func syncCookiesToWebKit() async {}
-    func syncCookiesFromWebKit() async {}
-
     var attachmentBaseURL: URL { gatewayBaseURL }
-    /// 网关自己提供 OpenAI Files API（`/v1/files`，由 attachments 插件注册）。
-    var attachmentUploadRoute: String { "v1/files" }
     /// 网关只认 `Authorization: Bearer`（`api_server._check_auth` 完全不看 cookie）。
     var attachmentAuthorization: AttachmentAuthorization { .bearer(apiKey) }
-    /// 预览落在哪一边，认证就跟哪一边：指向配套 WebUI 时用 cookie，
-    /// 落到网关地址时用 Bearer。
-    var attachmentPreviewAuthorization: AttachmentAuthorization {
-        // The preview base URL is always Gateway; its authentication must match.
-        .bearer(apiKey)
-    }
+    var attachmentPreviewAuthorization: AttachmentAuthorization { attachmentAuthorization }
 
     /// 附件上传走网关自带的 `/v1/files`。
     ///
@@ -164,24 +127,26 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         let (data, http) = try await transport.uploadData(for: authorized, onProgress: onProgress)
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 404 {
-                throw APIError.http(501, "Gateway 没有 /v1/files；请在服务端启用 Files API 插件，不会回退到 WebUI")
+                throw APIError.http(501, "当前网关不支持上传附件。")
             }
             throw APIError.http(http.statusCode, Self.errorMessage(from: data) ?? "附件上传失败")
         }
         return data
     }
 
-    /// 会话页只有 WebUI 有；配了配套 WebUI 就指向它，否则退回网关地址。
-    var webConsoleBaseURL: URL { webuiBaseURL ?? gatewayBaseURL }
-    var browserSessionURL: URL? { webuiBaseURL }
+    /// Authenticated Gateway Files upload for an already-admitted Outbox row.
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+        let multipart = try await Task.detached(priority: .userInitiated) {
+            try AttachmentMultipart(sessionID: sessionID, filename: name, mime: mime, data: bytes)
+        }.value
+        try Task.checkCancellation()
+        let request = try multipart.request(baseURL: gatewayBaseURL, authorization: attachmentAuthorization)
+        return try ChatAttachmentPayload(uploaded: UploadedAttachment(data: await uploadAttachment(request, onProgress: nil)))
+    }
 
     /// 网关是只读转发层：没有归档列表、不能从指定消息处分支、不搜索正文、
     /// 用 API 密钥而不是密码。整会话复制仍然支持。
     var capabilities: BackendCapabilities { .gateway }
-
-    /// Search scans gateway title/preview pages. Archive is explicitly unavailable
-    /// until the gateway offers a way to list archived rows.
-    var discovery: SessionDiscoveryService? { self }
 
     /// 本轮 run 恢复记录写盘失败（F-55d）。
     ///
@@ -402,6 +367,10 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
 
     func retireTerminalOutput(sessionID: String, runID: String) {
         runStore.retireTerminalOutput(sessionID: sessionID, runID: runID)
+    }
+
+    func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? {
+        runStore.terminalOutcome(sessionID: sessionID, runID: runID)
     }
 
     func settledTerminalRunID(sessionID: String) -> String? {
@@ -625,7 +594,8 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         }
         if let retryAt = nextRunProbeAt[runID],
            Date().timeIntervalSince1970 < retryAt {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         let data: Data
         do {
@@ -636,26 +606,30 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
                 if code == 404 {
                     _ = recordRunNotFound(runID: runID, sessionID: sessionID)
                     return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                        unavailableRunID: runStore.unresolvedRunID(for: sessionID))
+                        unavailableRunID: runID)
                 }
             }
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         } catch let error as CancellationError {
             throw error
         } catch {
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               root["run_id"] as? String == runID,
               root["session_id"] as? String == sessionID,
               let status = root["status"] as? String else {
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         guard runStore.runID(for: sessionID) == runID else {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
         let pendingControls = GatewayDecode.pendingControlSnapshot(from: root)
         switch status {
@@ -676,12 +650,14 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             guard let terminal = RunTerminalStatus(rawValue: status),
                   runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
                                           output: Self.terminalOutput(from: root)) else {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                    unavailableRunID: runID)
             }
             return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
         default:
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil)
+            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                unavailableRunID: runID)
         }
     }
 
@@ -753,11 +729,113 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         let data = try await perform(try requests.startRun(
             sessionID: sessionID, text: body, model: nil, provider: nil,
             reasoningEffort: reasoningEffort, submissionKey: submissionKey ?? RunSubmissionIdentity.make()))
+        return try recordAcceptedRun(data, sessionID: sessionID)
+    }
+
+    /// Only the new Outbox path can opt into this operation. Build one
+    /// immutable request, using this backend's fixed origin and credential.
+    /// Probe both before and after the failed attempt. No credential, body,
+    /// header or identity is regenerated, and no replay survives process
+    /// death until a durable exact-request recovery contract is implemented.
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard let result = try await submitAdmittedRequest(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort,
+            submissionKey: submissionKey, requireFIFO: false, isCurrent: isCurrent) else {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        return result
+    }
+
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
+        try await submitAdmittedRequest(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort,
+            submissionKey: submissionKey, requireFIFO: true, isCurrent: isCurrent)
+    }
+
+    private func submitAdmittedRequest(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, requireFIFO: Bool,
+        isCurrent: @MainActor () -> Bool) async throws -> String? {
+        guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        let before = try? await runRecoveryCapabilities()
+        if requireFIFO {
+            // Persisted idempotency and unknown resolution do not prove that
+            // this deployment serializes concurrent Runs. Without an explicit
+            // FIFO contract, keep the message on the one local Outbox FIFO.
+            return nil
+        }
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let request = try requests.startRun(sessionID: sessionID,
+            text: inputText(text: text, attachments: attachments),
+            model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
+        let started = ProcessInfo.processInfo.systemUptime
+        let data: Data
+        do {
+            data = try await perform(request)
+        } catch {
+            let originalFailure = error
+            guard isCurrent(), !Task.isCancelled,
+                  Self.isReplayableTransportFailure(error),
+                  let before, before.idempotencySupported,
+                  let oldRetention = before.durableStatusRetentionSeconds else { throw error }
+            let after = try? await runRecoveryCapabilities()
+            guard isCurrent(), !Task.isCancelled,
+                  let after, after.idempotencySupported,
+                  let newRetention = after.durableStatusRetentionSeconds else { throw originalFailure }
+            // Conservatively reserve an entire network resource timeout plus
+            // a margin. Monotonic time prevents a wall-clock jump from
+            // making an expired reservation appear retryable.
+            let elapsed = ProcessInfo.processInfo.systemUptime - started
+            guard elapsed >= 0, elapsed + 60 < Double(min(oldRetention, newRetention)) else {
+                throw originalFailure
+            }
+            // Exactly one recovery attempt, no recursion and no unkeyed fallback.
+            data = try await perform(request)
+        }
+        if requireFIFO { return try decodeAcceptedRun(data, sessionID: sessionID) }
+        return try recordAcceptedRun(data, sessionID: sessionID)
+    }
+
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
+        guard !runID.isEmpty, !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
+              runStore.runID(for: sessionID).map({ $0 == runID }) ?? true,
+              runStore.unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
+        if runStore.runID(for: sessionID) == runID ||
+            runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
+        runStore.remember(runID: runID, sessionID: sessionID)
+        return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
+    }
+
+    private static func isReplayableTransportFailure(_ error: Error) -> Bool {
+        if let url = error as? URLError {
+            switch url.code {
+            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
+                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return true
+            default: return false
+            }
+        }
+        if case APIError.http(let code, _) = error { return [500, 502, 503, 504].contains(code) }
+        return false
+    }
+
+    private func decodeAcceptedRun(_ data: Data, sessionID: String) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let runID = root["run_id"] as? String, !runID.isEmpty,
-              root["session_id"].map({ ($0 as? String) == sessionID }) ?? true else {
+              let runID = root["run_id"] as? String,
+              !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              root["session_id"] as? String == sessionID else {
             throw APIError.badResponse
         }
+        return runID
+    }
+
+    private func recordAcceptedRun(_ data: Data, sessionID: String) throws -> String {
+        let runID = try decodeAcceptedRun(data, sessionID: sessionID)
         runStore.remember(runID: runID, sessionID: sessionID)
         clearFailedRunProbes(runID: runID)
         return runID
@@ -809,6 +887,28 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
             if case .http(409, _) = error { return "not_running" }
             throw error
         }
+    }
+
+    /// Bind a steer receipt to the exact Run. Ownership errors can also
+    /// return 409, so only explicit non-admission permits an ordinary turn.
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult {
+        guard runStore.runID(for: sessionID) == runID else { return .refused }
+        let request = try requests.steerRun(runID: runID, text: text)
+        let (data, response) = try await transport.data(for: request)
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if response.statusCode == 409,
+           let detail = root?["error"] as? [String: Any],
+           let code = detail["code"] as? String,
+           ["run_not_accepting_steer", "steer_not_accepted"].contains(code) {
+            return .refused
+        }
+        guard (200...299).contains(response.statusCode) else {
+            throw APIError.http(response.statusCode, "补充指令提交失败")
+        }
+        guard root?["run_id"] as? String == runID,
+              root?["accepted"] as? Bool == true else { throw APIError.badResponse }
+        return .accepted
     }
 
     /// Canonical approval answers must carry prompt identity and generation.
@@ -896,46 +996,14 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
         }
     }
 
-    // MARK: - 回落到 WebUI 的两项
+    // MARK: - Gateway model catalog
 
-    /// 模型目录：网关 `/v1/models` 只有 `hermes-agent` 占位，必须读 WebUI 的真实目录。
-    /// 模型目录优先走网关自己的 `/api/model/options`（实测 52 个 provider、
-    /// 当前 provider 的模型全量返回）。只有它不可用时才回落 WebUI——
-    /// 这样不配回落地址的网关实例也能切模型。
     func availableModels() async throws -> ModelCatalog {
-        // 回落原因（F-48 要求「记一条诊断」）。本文件会被离线测试组单独编译，
-        // 那些测试没有链接运行时日志模块（日志单例在那个编译单元里根本不存在），
-        // 所以这里只用局部字符串拼进错误消息，绝不引用任何日志单例符号。
-        // 想加日志请加在调用方（AppState 一侧），不要加回这个文件。
-        var fallbackReason: String?
-        do {
-            let data = try await perform(requests.modelOptions())
-            if GatewayModelCatalog.hasUsableModels(data) { return try GatewayModelCatalog.options(data) }
-            // 200 但没有任何「带模型的 provider」：可能是 providers 缺失、全部为空，
-            // 或模型列表还没拉取。交给下面的回落路径，并记下原因。
-            fallbackReason = "网关返回的模型目录里没有任何可用模型"
-        } catch {
-            if error is CancellationError || requiresAuthentication(after: error) { throw error }
-            if let error = error as? URLError, error.code == .cancelled { throw error }
-            // F-48：回落条件不能只看 404/501。200 但结构异常（providers 缺失、
-            // 全部 provider 的 models 为空、顶层带 error 字段等）同样意味着
-            // 「这个网关版本给不出可用目录」，原来会直接抛错，模型选择器彻底不可用。
-            // 现在把解析失败也纳入回落，并留下一条可读诊断。
-            if case APIError.http(let code, _) = error, code == 404 || code == 501 {
-                fallbackReason = "网关没有 /api/model/options（HTTP \(code)）"
-            } else if error is GatewayDecodeError {
-                fallbackReason = "网关模型目录结构无法解析：\(error.localizedDescription)"
-            } else {
-                throw error
-            }
+        let data = try await perform(requests.modelOptions())
+        guard GatewayModelCatalog.hasUsableModels(data) else {
+            throw APIError.http(501, "网关未提供可用的模型目录。")
         }
-        guard let fallback else {
-            throw APIError.http(
-                501,
-                "网关没有返回可用的模型目录（\(fallbackReason ?? "原因未知")），"
-                    + "且实例未配置 WebUI 地址；请在实例设置里补充。")
-        }
-        return try await fallback.availableModels()
+        return try GatewayModelCatalog.options(data)
     }
 
     // MARK: - 搜索与归档（本地实现）
@@ -957,25 +1025,5 @@ final class GatewayBackend: ObservableObject, HermesBackend, DiscoveryProviding,
 
     func archivedSessions(offset: Int, limit: Int) async throws -> ArchivedSessionPage {
         throw APIError.http(501, "当前网关没有归档列表接口，不能将空结果当作没有归档；请在支持归档管理的终端查看。")
-    }
-}
-
-/// `HermesAPI`（WebUI）补齐到聚合协议。它本来就有这些方法，这里只是显式声明归属。
-extension HermesAPI: HermesBackend {
-    /// WebUI 是本地 Hermes 的完整能力：归档、定点分支、全文搜索、密码登录都有。
-    var capabilities: BackendCapabilities { .webUI }
-    var attachmentBaseURL: URL { chatRequests.baseURL }
-    /// WebUI 的上传端点一直是 `api/upload`。
-    var attachmentUploadRoute: String { "api/upload" }
-    /// WebUI 用登录 cookie，不额外加认证头。
-    var attachmentAuthorization: AttachmentAuthorization { .cookieOnly }
-    var webConsoleBaseURL: URL { chatRequests.baseURL }
-
-    func createSession(title: String?, model: String?) async throws -> String {
-        try await createNativeSession()
-    }
-
-    func forkSession(sessionID: String, keepCount: Int?) async throws -> String {
-        try await branchSession(sessionID: sessionID, keepCount: keepCount, title: nil)
     }
 }

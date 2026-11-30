@@ -49,3 +49,52 @@ enum HomeTurnPolicy {
         model == nil || matchingCount == 1
     }
 }
+
+/// A Plus tap remains an explicit request until the destination Session's
+/// real picker opens. It has no message-delivery or upload semantics.
+struct HomeAttachmentIntent: Equatable {
+    let id: UUID
+    let instanceID: String
+    let accountScope: String
+    let sessionID: String
+
+    func owns(instanceID: String, accountScope: String, sessionID: String) -> Bool {
+        self.instanceID == instanceID && self.accountScope == accountScope && self.sessionID == sessionID
+    }
+}
+
+/// A picker request and its presentation acknowledgement are separate events.
+/// The AppState handoff survives view construction until the real native
+/// source chooser reports that it is being presented.
+struct HomeAttachmentIntentState: Equatable {
+    var pending: HomeAttachmentIntent?
+    private(set) var presented: UUID?
+
+    mutating func present(_ id: UUID) {
+        guard pending?.id == id else { return }
+        pending = nil
+        presented = id
+    }
+
+    mutating func finishPresentation(_ id: UUID) {
+        guard presented == id else { return }
+        presented = nil
+    }
+
+    func shouldOpen(available: Bool, presenting: Bool, readOnly: Bool,
+                    recovering: Bool, importing: Bool) -> Bool {
+        guard let pending else { return false }
+        return available && !presenting && !readOnly && !recovering && !importing &&
+            presented != pending.id
+    }
+}
+
+enum HomeAttachmentIntentPolicy {
+    static func shouldOpen(_ intent: HomeAttachmentIntent,
+                           available: Bool, presenting: Bool, readOnly: Bool,
+                           recovering: Bool, importing: Bool) -> Bool {
+        let state = HomeAttachmentIntentState(pending: intent)
+        return state.shouldOpen(available: available, presenting: presenting,
+                                readOnly: readOnly, recovering: recovering, importing: importing)
+    }
+}

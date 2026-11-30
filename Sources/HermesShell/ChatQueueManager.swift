@@ -1,13 +1,23 @@
 import SwiftUI
 
-/// Full queue editor. Ordering, editing and dispatch stay on NativeChatModel;
+/// Full queue editor. Ordering, editing and delivery stay in the Outbox;
 /// this view only supplies a complete, bounded surface for all queued turns.
 struct ChatQueueManager: View {
     @ObservedObject var model: NativeChatModel
-    var onRecovery: (() -> Void)? = nil
-    @State private var editingID: String?
-    @State private var editingText = ""
-    @State private var editingOriginalText = ""
+    var onNewConversation: (() -> Void)? = nil
+    @ObservedObject var editor: QueueEditorPresentationState
+    private var editingID: String? {
+        get { editor.editingID }
+        nonmutating set { editor.editingID = newValue }
+    }
+    private var editingText: String {
+        get { editor.editingText }
+        nonmutating set { editor.editingText = newValue }
+    }
+    private var editingOriginalText: String {
+        get { editor.editingOriginalText }
+        nonmutating set { editor.editingOriginalText = newValue }
+    }
     @State private var confirmDiscardEdit = false
     @State private var editingError = false
     @State private var confirmingClear = false
@@ -15,12 +25,9 @@ struct ChatQueueManager: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var canDispatch: Bool {
-        model.canSend && !model.running && !model.loading && !model.readOnly && !model.stopping
-    }
     private var queueStatus: ChatQueueStatus { ChatQueueStatus(turns: model.queuedTurns) }
     private var hasSubmittingTurn: Bool {
-        model.queuedTurns.contains { $0.delivery == .submitting }
+        model.attachmentPreparationID != nil || model.queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .accepted }
     }
     private var hasUnsavedEdit: Bool {
         QueueEditorExitPolicy.needsDiscardConfirmation(
@@ -46,7 +53,7 @@ struct ChatQueueManager: View {
                             Text(editingID != nil
                                  ? "保存或取消不会自动发送这条消息。"
                                  : (recoveryLocked
-                                    ? "上一条回复或发送结果尚未确认。队列已暂停，你的手动暂停设置不会改变。"
+                                    ? "发送状态需要确认，自动发送暂时暂停。"
                                     : (model.queueAutomaticDispatchPaused
                                         ? "已按你的设置手动暂停自动续发。"
                                         : "当前回复结束后，将按顺序自动发送。")))
@@ -63,14 +70,13 @@ struct ChatQueueManager: View {
                                 ? "请先同步发送状态，确认后才能继续队列"
                                 : (editingID != nil ? "请先保存或取消队列编辑" : ""))
                     }
-                    if recoveryLocked, let onRecovery {
-                        Button("查看恢复状态", systemImage: "checkmark.shield") {
-                            onRecovery()
-                        }
-                        .disabled(editingID != nil)
-                        .frame(minHeight: 44, alignment: .leading)
-                        .accessibilityHint("打开恢复中心查看发送状态，不会自动重发消息")
+                    NavigationLink {
+                        OutboxDeliveryDetails(model: model, onNewConversation: onNewConversation)
+                    } label: {
+                        Label("发送与本地数据", systemImage: "checkmark.shield")
                     }
+                    .disabled(editingID != nil)
+                    .accessibilityHint("查看消息送达情况和本地保存问题，不会自动重发消息")
                     if let refusal = model.queueClearRefusal {
                         Label(refusal, systemImage: "exclamationmark.triangle")
                             .font(.caption)
@@ -103,7 +109,7 @@ struct ChatQueueManager: View {
                         .listRowBackground(Color.clear)
                     }
                     if hasSubmittingTurn {
-                        Label("有消息正在提交，暂不能清空队列；发送结果确认后可重试。",
+                        Label("队列中有正在提交或已提交的消息，暂不能清空。",
                               systemImage: "lock.shield")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -121,14 +127,14 @@ struct ChatQueueManager: View {
                                 .deleteDisabled(true)
                         } else {
                             queueRow(turn, index: index)
-                                .moveDisabled(editingID != nil || turn.delivery != .waiting)
-                                .deleteDisabled(editingID != nil || turn.delivery == .submitting)
+                                .moveDisabled(editingID != nil || model.attachmentPreparationID != nil || turn.delivery != .waiting)
+                                .deleteDisabled(editingID != nil || model.attachmentPreparationID == turn.id || turn.delivery == .submitting || turn.delivery == .accepted)
                         }
                     }
                     .onMove(perform: move)
                     .onDelete(perform: delete)
                 } header: {
-                    Text("待发送 · \(queueStatus.total) 条")
+                    Text("队列 · \(queueStatus.total) 条")
                 }
             }
             .environment(\.editMode, .constant(.active))
@@ -148,7 +154,8 @@ struct ChatQueueManager: View {
             // Empty/uncertain states are List rows. They must not cover
             // the auto-dispatch switch, toolbar, or queue action buttons.
             .interactiveDismissDisabled(editingID != nil)
-            .onDisappear { cancelEditing() }
+            // Closing the sheet detaches only its presentation. The session's
+            // editor lease and unsaved text remain intact for the next open.
             .alert("未保存队列修改", isPresented: $confirmDiscardEdit) {
                 Button("继续编辑", role: .cancel) {}
                 Button("放弃修改", role: .destructive) {
@@ -183,60 +190,106 @@ struct ChatQueueManager: View {
                     .lineLimit(4)
                 Spacer(minLength: 0)
             }
-            if !turn.attachments.isEmpty {
-                Label("\(turn.attachments.count) 个附件", systemImage: "paperclip")
+            if !turn.attachmentNames.isEmpty {
+                Label("\(turn.attachmentNames.count) 个附件", systemImage: "paperclip")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 42)
+            }
+            if turn.requiresAdmissionMigration {
+                Label("旧版队列消息，发送前会保存当前请求设置。",
+                      systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 42)
             }
             if turn.delivery != .waiting {
-                Label(turn.delivery == .submitting ? "正在提交，等待服务端受理"
-                      : "发送结果未确认；重试前请先同步会话",
-                      systemImage: turn.delivery == .submitting
-                          ? "clock" : "exclamationmark.triangle")
+                Label(turn.delivery == .accepted ? "已提交，等待回复" : turn.steerRunID != nil
+                      ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
+                      : (turn.delivery == .submitting ? "正在提交，等待服务端受理"
+                         : "发送结果未确认；重试前请先同步会话"),
+                      systemImage: turn.delivery == .uncertain ? "exclamationmark.triangle" : "clock")
                     .font(.caption2)
-                    .foregroundStyle(turn.delivery == .submitting
-                                     ? Color.secondary : AppTheme.warning)
+                    .foregroundStyle(turn.delivery == .uncertain
+                                     ? AppTheme.warning : Color.secondary)
                     .padding(.leading, 42)
             }
-            HStack(spacing: 4) {
-                Button {
-                    guard let snapshot = model.beginQueuedTurnEdit(id: turn.id) else { return }
-                    editingText = snapshot.composerText
-                    editingOriginalText = snapshot.composerText
-                    editingError = false
-                    editingID = snapshot.id
-                } label: {
-                    Label("编辑", systemImage: "square.and.pencil")
-                }
-                .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil)
-                .accessibilityHint(turn.delivery == .uncertain
-                    ? "发送结果未确认；确认未送达后才能编辑"
-                    : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
-                Spacer()
-                Button {
-                    recoveringID = turn.id
-                    Task {
-                        defer { recoveringID = nil }
-                        await model.dispatchSelectedQueuedTurn(id: turn.id)
-                    }
-                } label: {
-                    Label(recoveringID == turn.id
-                          ? "正在同步…"
-                          : (turn.delivery == .uncertain ? "确认后重试" : "立即发送"),
-                          systemImage: turn.delivery == .uncertain
-                              ? "arrow.clockwise" : "paperplane")
-                }
-                .disabled(turn.delivery == .submitting || recoveringID != nil || editingID != nil
-                          || (turn.delivery != .uncertain && !canDispatch))
+            if turn.delivery != .accepted {
+                queueActionRow(turn)
+                .font(.caption)
+                .buttonStyle(.borderless)
+                .padding(.leading, 42)
             }
-            .font(.caption)
-            .buttonStyle(.borderless)
-            .padding(.leading, 42)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("第 \(index + 1) 条\(deliveryLabel(turn))")
+    }
+
+    private func queueActionRow(_ turn: ChatQueuedTurn) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                queueActionButtons(turn)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            VStack(alignment: .leading, spacing: 0) {
+                queueActionButtons(turn)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func queueActionButtons(_ turn: ChatQueuedTurn) -> some View {
+        Button {
+            guard let snapshot = model.beginQueuedTurnEdit(id: turn.id) else { return }
+            editingText = snapshot.composerText
+            editingOriginalText = snapshot.composerText
+            editingError = false
+            editingID = snapshot.id
+        } label: {
+            Label("编辑", systemImage: "square.and.pencil")
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil)
+        .accessibilityHint(turn.delivery == .uncertain
+            ? "发送结果未确认；确认未送达后才能编辑"
+            : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
+
+        Button {
+            recoveringID = turn.id
+            Task {
+                defer { recoveringID = nil }
+                await model.dispatchSelectedQueuedTurn(id: turn.id)
+            }
+        } label: {
+            Label(recoveringID == turn.id
+                  ? "正在同步…"
+                  : (turn.delivery == .uncertain
+                        ? "确认后重试"
+                        : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")),
+                  systemImage: turn.delivery == .uncertain
+                      ? "arrow.clockwise" : "paperplane")
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil
+                  || !model.canDispatchSelectedQueuedTurn(id: turn.id)
+                  || (turn.delivery == .waiting && !model.canSend))
+        .accessibilityHint(turn.requiresAdmissionMigration
+            ? "先把当前会话设置保存到这条旧版消息，再按正常队列流程发送"
+            : "")
+
+        if model.canSteerQueuedTurn(id: turn.id) {
+            Button {
+                Task { await model.steerQueuedTurn(id: turn.id) }
+            } label: {
+                Label("补充给当前回复", systemImage: "arrow.turn.down.right")
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+        }
     }
 
     @ViewBuilder
@@ -244,12 +297,12 @@ struct ChatQueueManager: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("编辑第 \(index + 1) 条排队消息")
                 .font(.subheadline.weight(.semibold))
-            TextEditor(text: $editingText)
+            TextEditor(text: $editor.editingText)
                 .font(.body)
                 .frame(minHeight: 100, maxHeight: 220)
                 .accessibilityLabel("排队消息正文")
-            ForEach(Array(turn.attachments.enumerated()), id: \.offset) { _, attachment in
-                Label(attachment.name, systemImage: "paperclip")
+            ForEach(Array(turn.attachmentNames.enumerated()), id: \.offset) { _, name in
+                Label(name, systemImage: "paperclip")
                     .font(.caption)
             }
             Text("保留原附件和队列位置。编辑期间暂停派发；若回复已结束，可在保存后手动发送。")
@@ -276,7 +329,7 @@ struct ChatQueueManager: View {
                 }
                 .fontWeight(.semibold)
                 .disabled(editingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          && turn.attachments.isEmpty)
+                          && turn.attachmentNames.isEmpty)
             }
             .buttonStyle(.borderless)
             .frame(minHeight: 44)
@@ -307,6 +360,7 @@ struct ChatQueueManager: View {
         case .waiting: return "待发送消息"
         case .submitting: return "正在提交的消息"
         case .uncertain: return "发送结果未确认的消息"
+        case .accepted: return "已提交、等待回复的消息"
         }
     }
 
@@ -322,4 +376,13 @@ struct ChatQueueManager: View {
         }
         model.setQueuedTurns(next)
     }
+}
+
+/// Session-scoped presentation state. Dismissing the queue sheet cannot
+/// discard the editor lease or the user's uncommitted text.
+@MainActor
+final class QueueEditorPresentationState: ObservableObject {
+    @Published var editingID: String?
+    @Published var editingText = ""
+    @Published var editingOriginalText = ""
 }

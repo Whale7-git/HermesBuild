@@ -34,7 +34,7 @@ struct ChatFindBar: View {
     }
 
     private var detail: String {
-        if queryTooLong { return "关键词过长（最多 512 个 UTF-16 单元），请缩短后重试。" }
+        if queryTooLong { return "搜索词太长，请删减部分内容后重试。" }
         if !hasQuery { return "仅搜索已加载消息；可以主动读取更早历史。" }
         if searching { return "正在搜索已加载的消息…" }
         if let snippet { return snippet }

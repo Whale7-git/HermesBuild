@@ -75,9 +75,9 @@ expect(SessionRecencyBucket.bucket(for: date("2025-12-31T22:00:00Z"), now: date(
        "year-boundary grouping")
 expect(Set(SessionRecencyBucket.allCases.map(\.id)).count == 5, "stable distinct section identities")
 func task(_ progress: Bool = false, queued: Int = 0, submitting: Int = 0, uncertain: Int = 0,
-          verify: Bool = false, error: Bool = false, storage: Bool = false) -> ChatTaskSummary {
+          accepted: Int = 0, verify: Bool = false, error: Bool = false, storage: Bool = false) -> ChatTaskSummary {
     ChatTaskSummary(activity: "连接中断，正在恢复…", progressing: progress, queued: queued,
-                    submitting: submitting, uncertain: uncertain,
+                    submitting: submitting, uncertain: uncertain, accepted: accepted,
                     needsVerification: verify, hasError: error, storageIssue: storage)
 }
 expect(!task().visible, "idle adds no permanent chrome")
@@ -88,6 +88,13 @@ expect(task(submitting: 1).kind == .progress, "submitting is not uncertain")
 expect(!task(submitting: 1).needsActionBar, "submitting uses the same single progress surface")
 expect(task(queued: 2).kind == .queued && task(queued: 2).title == "待发送 2 条", "queue count visible")
 expect(task(queued: 2).needsActionBar, "queued messages keep an actionable task bar")
+let remoteOnly = task(accepted: 2)
+expect(remoteOnly.needsActionBar && remoteOnly.title == "已提交 2 条，等待回复",
+       "server-accepted queue stays discoverable without describing accepted messages as unsent")
+expect(task(queued: 1, accepted: 2).detail == "另有 2 条已提交，等待回复",
+       "mixed queue distinguishes local and server intake")
+expect(task(verify: true).title == "回复状态未确认",
+       "unknown execution does not imply a message failed to reach the server")
 expect(task(true, queued: 2).detail == "连接中断，正在恢复… · 查看消息队列",
        "one summary combines ordinary activity and queue")
 expect(task(true, queued: 2).needsActionBar, "a queue keeps its action even while another request runs")

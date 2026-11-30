@@ -13,7 +13,7 @@ enum GatewayRequestError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidBaseURL: return "网关地址无效：仅支持 http/https，且不能带用户信息、查询或片段"
-        case .invalidID: return "会话或运行标识无效"
+        case .invalidID: return "会话或任务编号无效"
         case .invalidReasoningEffort: return "无效的推理强度，消息未提交"
         case .invalidApprovalRequest: return "审批缺少服务端请求标识或执行代次，未发送"
         case .invalidSubmissionKey: return "发送标识无效，消息未提交"

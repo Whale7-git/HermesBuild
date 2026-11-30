@@ -78,6 +78,7 @@ struct StoredRunArchive: Codable, Equatable, Sendable {
 /// byte-compared before the caller is told that persistence succeeded.
 struct LocalDataFileStore: Sendable {
     typealias DestinationReadBackVerifier = @Sendable (_ url: URL, _ expected: Data) -> Bool
+    typealias DestinationRemoveVerifier = @Sendable (_ url: URL) -> Bool
 
     struct Statistics: Equatable, Sendable {
         let files: Int
@@ -114,17 +115,20 @@ struct LocalDataFileStore: Sendable {
     let namespaceHash: String
     private let sessionID: String
     private let destinationReadBackVerifier: DestinationReadBackVerifier
+    private let destinationRemoveVerifier: DestinationRemoveVerifier
 
     init(instanceID: String, accountScope: String, sessionID: String,
          rootDirectory: URL = LocalDataFileStore.defaultRoot,
          destinationReadBackVerifier: @escaping DestinationReadBackVerifier = {
              url, expected in (try? Data(contentsOf: url)) == expected
-         }) {
+         },
+         destinationRemoveVerifier: @escaping DestinationRemoveVerifier = { _ in true }) {
         root = rootDirectory
         self.sessionID = sessionID
         scopeHash = Self.digest([instanceID, accountScope, sessionID])
         namespaceHash = Self.digest([instanceID, accountScope])
         self.destinationReadBackVerifier = destinationReadBackVerifier
+        self.destinationRemoveVerifier = destinationRemoveVerifier
     }
 
     static var defaultRoot: URL {
@@ -363,6 +367,58 @@ struct LocalDataFileStore: Sendable {
         remove(gatewayOutputURL(runID: runID))
     }
 
+    private var outboxAttachmentPrefix: String { "outbox-attachment-\(namespaceHash)-" }
+
+    func outboxAttachmentURL(turnID: String) -> URL {
+        root.appendingPathComponent(outboxAttachmentPrefix + Self.digest([turnID]) + "-" + scopeHash + ".json")
+    }
+
+    func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
+        guard !turnID.isEmpty else { return (nil, .failed(.encoding)) }
+        switch loadData(outboxAttachmentURL(turnID: turnID), maxBytes: Self.maxAttachmentDraftBytes) {
+        case .missing: return (nil, .ok)
+        case .value(let value): return (value, .ok)
+        case .invalid: return (nil, .failed(.corruptFile))
+        }
+    }
+
+    func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
+        guard !turnID.isEmpty else { return .failed(.encoding) }
+        let url = outboxAttachmentURL(turnID: turnID)
+        guard let value else { return remove(url) }
+        return save(value, to: url, maxBytes: Self.maxAttachmentDraftBytes)
+    }
+
+    func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
+        !turnID.isEmpty && outboxAttachmentURL(turnID: turnID).lastPathComponent == fileName
+    }
+
+    /// Enumerate only this exact instance, account and session. Recovery must
+    /// inspect every candidate before deleting any stage: one unreadable file
+    /// keeps the whole reconciliation conservative.
+    func loadOutboxAttachments() -> (values: [String: Data], result: LocalStoreWriteResult) {
+        let names: [String]
+        do {
+            names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        } catch {
+            return Self.isMissingFile(error) ? ([:], .ok) : ([:], .failed(.diskWrite))
+        }
+        var values: [String: Data] = [:]
+        for name in names where name.hasPrefix(outboxAttachmentPrefix) &&
+            name.hasSuffix("-" + scopeHash + ".json") {
+            let url = root.appendingPathComponent(name)
+            switch loadData(url, maxBytes: Self.maxAttachmentDraftBytes) {
+            case .value(let data):
+                values[url.lastPathComponent] = data
+            case .missing:
+                continue
+            case .invalid:
+                return ([:], .failed(.corruptFile))
+            }
+        }
+        return (values, .ok)
+    }
+
     var attachmentDraftURL: URL {
         root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
     }
@@ -494,7 +550,7 @@ struct LocalDataFileStore: Sendable {
         catch {
             return Self.isMissingFile(error) ? .ok : .failed(.diskWrite)
         }
-        for name in names where name.hasPrefix(gatewayOutputPrefix) &&
+        for name in names where (name.hasPrefix(gatewayOutputPrefix) || name.hasPrefix(outboxAttachmentPrefix)) &&
             name.hasSuffix("-" + scopeHash + ".json") {
             let result = remove(root.appendingPathComponent(name))
             if !result.succeeded { return result }
@@ -567,7 +623,7 @@ struct LocalDataFileStore: Sendable {
             ("active-run", maxActiveRunBytes), ("attachments", maxAttachmentDraftBytes),
             ("checkpoint", maxCheckpointBytes), ("recovery-index", 16 * 1024),
             ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes),
-            ("gateway-output", maxRunArchiveBytes)
+            ("gateway-output", maxRunArchiveBytes), ("outbox-attachment", maxAttachmentDraftBytes)
         ]
         return types.first { name.hasPrefix($0.0 + "-" + namespace + "-") }?.1
     }
@@ -752,6 +808,9 @@ struct LocalDataFileStore: Sendable {
             guard attributes[.type] as? FileAttributeType == .typeRegular else {
                 return .failed(.diskWrite)
             }
+            guard destinationRemoveVerifier(url) else {
+                return .failed(.diskWrite)
+            }
             try manager.removeItem(at: url)
         } catch {
             guard Self.isMissingFile(error) else { return .failed(.diskWrite) }
@@ -828,6 +887,7 @@ struct LocalDataFileStore: Sendable {
             || name.hasPrefix("run-outcome-\(namespaceHash)-")
             || name.hasPrefix("run-archive-\(namespaceHash)-")
             || name.hasPrefix("gateway-output-\(namespaceHash)-")
+            || name.hasPrefix("outbox-attachment-\(namespaceHash)-")
     }
 
     private static func digest(_ components: [String]) -> String {

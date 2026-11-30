@@ -60,21 +60,13 @@ struct SessionRefreshTimeout: Error {}
 
 /// 认证探测与会话列表读取的唯一入口。
 ///
-/// 独立成纯协调器，便于用替身锁住三件事：WebUI 先探测认证；网关不重复请求；
-/// 不论认证端点还是分页列表，整轮刷新都受同一个总时限约束。
+/// Gateway 的会话列表响应同时提供认证结果；整轮分页受同一个总时限约束。
 @MainActor
 enum SessionRefreshLoader {
-    static func load(api: HermesBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
-        let mode = api.capabilities.authProbeMode
+    static func load(api: GatewayBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
         let timeoutNanoseconds = UInt64(max(0.001, policy.totalTimeout) * 1_000_000_000)
         return try await withThrowingTaskGroup(of: [SessionSummary].self) { group in
             group.addTask { @MainActor in
-                if mode == .dedicatedEndpoint {
-                    let status = try await api.authStatus()
-                    if status.loggedIn == false {
-                        throw APIError.http(401, "登录已失效，请重新登录")
-                    }
-                }
                 return try await api.sessions()
             }
             group.addTask {
@@ -164,7 +156,7 @@ final class AppState: ObservableObject {
             return true
         }
         sessionTaskPersistenceWarning =
-            "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新核对。"
+            "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新同步。"
         RuntimeLogRecorder.shared.recordApp(.error, "task-store",
             "task observation persistence failed")
         return false
@@ -213,7 +205,7 @@ final class AppState: ObservableObject {
     private var visibleRevision: UInt64 = 0
     private var damagedTaskStore = false
     private var taskDerivedState = SessionTaskDerivedState()
-    private let sessionRecovery = SessionRecoveryCoordinator()
+    private var dormantAdmission = DormantRuntimeAdmission()
     #if canImport(UIKit)
     let conversationRuntimes = ConversationRuntimeRegistry()
 
@@ -254,7 +246,9 @@ final class AppState: ObservableObject {
             }
         }
         if model.runRecoveryNoticeShown || model.localPersistenceIssue != nil ||
-            model.queuePersistenceFailed { signals.insert(.recoveryIssue) }
+            model.queuePersistenceFailed || model.outboxStorageNeedsAttention {
+            signals.insert(.recoveryIssue)
+        }
         // A live accepted Run or a durable pending POST must remain
         // discoverable after a cold process restart, even while SSE is healthy.
         if model.activeTurnRecovery != nil || model.hasPendingSend {
@@ -274,7 +268,7 @@ final class AppState: ObservableObject {
             if persisted.isEmpty { rows.removeValue(forKey: key.sessionID) }
             else { rows[key.sessionID] = SessionTaskObservation.updating(rows[key.sessionID], signals: persisted) }
             if !SessionTaskStore.save(rows, instanceID: key.instanceID, accountScope: key.accountScope) {
-                sessionTaskPersistenceWarning = "部分后台任务状态未能保存。"
+                sessionTaskPersistenceWarning = "部分任务状态未能保存到设备。"
             }
         }
     }
@@ -288,7 +282,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    private func restoreDormantRuntime(_ candidate: SessionRecoveryCoordinator.Candidate) -> Bool {
+    private func restoreDormantRuntime(_ candidate: DormantRuntimeAdmission.Candidate) -> Bool {
         let key = ConversationRuntimeRegistry.Key(instanceID: candidate.key.instanceID,
             accountScope: candidate.key.accountScope, sessionID: candidate.key.sessionID)
         guard appIsActive, !clearingHistory,
@@ -382,7 +376,8 @@ final class AppState: ObservableObject {
     private var homeTurnClaim = HomeTurnClaim()
     /// Exactly one pending first-open attachment request. Consumed only in
     /// its own Session, never on another host or following a restart.
-    private var homeAttachmentSessionID: String?
+    private(set) var homeAttachmentIntent: HomeAttachmentIntent?
+    var homeAttachmentSessionID: String? { homeAttachmentIntent?.sessionID }
     @Published private(set) var homeSendError: String?
 
     func forkMessage(_ plan: MessageForkPlan, from sessionID: String) async {
@@ -407,7 +402,7 @@ final class AppState: ObservableObject {
             currentSessionID = newID
         } catch {
             guard isCurrent(scope), currentSessionID == sessionID else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -445,7 +440,7 @@ final class AppState: ObservableObject {
         createGeneration = UUID()
         creating = false
         homeTurnClaim.cancel()
-        homeAttachmentSessionID = nil
+        homeAttachmentIntent = nil
     }
 
     private func retainKnownCreatedSession(_ sid: String, instanceID: String,
@@ -457,7 +452,7 @@ final class AppState: ObservableObject {
                 sessions.insert(.placeholder(id: sid), at: 0)
             }
             if !persisted {
-                homeSendError = "远端会话已创建，但恢复标识保存失败；请刷新会话列表核对。"
+                homeSendError = "会话已创建，但未能保存到设备；请刷新会话列表。"
             }
         }
     }
@@ -715,7 +710,7 @@ final class AppState: ObservableObject {
 
     private func scheduleUnopenedSessionRecovery() {
         guard appIsActive, !clearingHistory else { return }
-        var candidates: [SessionRecoveryCoordinator.Candidate] = []
+        var candidates: [DormantRuntimeAdmission.Candidate] = []
         let configured = instances
         for instance in configured {
             let selected = instance.id == active.id
@@ -728,7 +723,7 @@ final class AppState: ObservableObject {
             let unresolved = rows.filter { sessionID, observation in
                 (!selected || currentSessionID != sessionID) &&
                 !ownsRuntime(instanceID: instanceID, accountScope: account, sessionID: sessionID) &&
-                SessionRecoveryCoordinator.recoverySignal(for: observation) != nil
+                DormantRuntimeAdmission.recoverySignal(for: observation) != nil
             }
             guard !unresolved.isEmpty else { continue }
             let backend = selected ? api : Self.makeBackend(for: instance)
@@ -745,7 +740,10 @@ final class AppState: ObservableObject {
         #else
         let admissionLimit = 0
         #endif
-        sessionRecovery.schedule(candidates: candidates, limit: admissionLimit, isEligible: { [weak self] key, signal, version in
+        // Use a local value so the synchronous eligibility callbacks can
+        // consult AppState without overlapping a mutating access to self.
+        var admission = dormantAdmission
+        admission.schedule(candidates: candidates, limit: admissionLimit, isEligible: { [weak self] key, signal, version in
             guard let self, self.appIsActive, !self.clearingHistory,
                   let original = configured.first(where: {
                       ChatHistoryIdentity.instanceID(id: $0.id, baseURL: $0.baseURL) == key.instanceID
@@ -768,6 +766,7 @@ final class AppState: ObservableObject {
             return false
             #endif
         })
+        dormantAdmission = admission
     }
 
     /// The request identity index belongs to the current instance/account and
@@ -808,7 +807,7 @@ final class AppState: ObservableObject {
             modelCatalog = catalog
         } catch {
             guard isCurrent(scope) else { return }
-            errorText = error.localizedDescription
+            errorText = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -835,7 +834,7 @@ final class AppState: ObservableObject {
             return true
         } catch {
             guard isCurrent(scope) else { return false }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
             return false
         }
     }
@@ -874,7 +873,7 @@ final class AppState: ObservableObject {
             if openedSession?.sessionId == sessionID { openedSession = openedSession?.withTitle(trimmed) }
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -898,7 +897,7 @@ final class AppState: ObservableObject {
             }
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -934,7 +933,7 @@ final class AppState: ObservableObject {
             lastArchiveUndo = [ArchiveUndoTarget(sessionID: sessionID, title: title)]
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -956,7 +955,7 @@ final class AppState: ObservableObject {
             await refresh()
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -978,7 +977,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionArchived(sessionID: target.sessionID, archived: false)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             guard isCurrent(scope) else { return }
@@ -1028,7 +1029,7 @@ final class AppState: ObservableObject {
             })
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -1072,7 +1073,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionArchived(sessionID: target.sessionID, archived: true)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             guard isCurrent(scope) else {
@@ -1124,7 +1127,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.deleteSession(sessionID: id)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             // Disk cleanup runs independently of the immediate UI mutation.
@@ -1178,7 +1183,9 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionPinned(sessionID: id, pinned: pinned)
             } catch {
                 failed += 1
-                if firstError == nil { firstError = error.localizedDescription }
+                if firstError == nil {
+                    firstError = HermesErrorPresentation.userMessage(for: error)
+                }
                 continue
             }
             guard isCurrent(scope) else {
@@ -1215,12 +1222,12 @@ final class AppState: ObservableObject {
             await refresh()
         } catch {
             guard isCurrent(scope) else { return }
-            sessionActionError = error.localizedDescription
+            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
     var active: HermesInstance { instances[activeIndex] }
-    private(set) var api: HermesBackend
+    private(set) var api: GatewayBackend
     private let credentialStorage: any InstanceCredentialStorage
     @Published private(set) var clearingHistory = false
 
@@ -1231,7 +1238,7 @@ final class AppState: ObservableObject {
     var supportsArchive: Bool { api.capabilities.canArchive }
 
     static let archiveUnsupportedMessage =
-        "当前实例不支持归档：网关后端没有归档列表，归档后无法在 App 内查看或恢复。请改用支持归档的 WebUI 实例。"
+        "当前服务端不支持在 App 内查看和恢复归档会话，因此暂不提供归档操作。"
 
     /// 尚未配置实例时的提示。与 `InstanceStore.loadResult` 的首次启动文案一致，
     /// 用在「配置提示丢失了但仍未配置」的兜底路径上。
@@ -1681,8 +1688,6 @@ final class AppState: ObservableObject {
     }
 
     private func retireHistoryAccount() {
-        // 先清当前实例的 cookie（URLSession + WebKit），避免换账号后旧登录态残留。
-        if let webUI = api as? HermesAPI { webUI.clearCookies() }
         let instance = historyInstanceID
         #if canImport(UIKit)
         conversationRuntimes.retireScope(instanceID: instance)
@@ -1781,42 +1786,23 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 按实例配置造后端。WebUI 实例走老路径；网关实例走 GatewayBackend，
-    /// 未配置 WebUI 回落地址时附件/模型目录会被明确拒绝而不是静默失败。
-    static func makeBackend(for instance: HermesInstance) -> HermesBackend {
-        // 地址非法时不回落到任何硬编码主机——那会把 Bearer key 静默发给第三方。
-        // 返回一个必然连不上的占位后端，让调用方以「无可用后端」失败并提示用户。
-        guard let primary = normalizedBaseURL(instance.baseURL) else {
-            return HermesAPI(baseURL: HermesInstance.invalidPlaceholderBaseURL)
-        }
-        switch instance.backend {
-        case .webui:
-            return HermesAPI(baseURL: primary)
-        case .gateway:
-            #if canImport(WebKit)
-            guard let gateway = URL(string: primary) else {
-                return HermesAPI(baseURL: HermesInstance.invalidPlaceholderBaseURL)
-            }
-            // Gateway instances no longer use WebUI as an implicit fallback.
-            // Keep the deprecated stored field for lossless migration only.
-            return GatewayBackend(gatewayBaseURL: gateway,
-                                  apiKey: instance.apiKey,
-                                  webuiBaseURL: nil,
-                                  gatewayDataPath: instance.gatewayDataPath,
-                                  recoveryScope: {
-                                      let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-                                      return identity + "|" + ChatHistoryIdentity.accountScope(instanceID: identity)
-                                  }())
-            #else
-            // 离线测试目标不构造真实网关后端（它依赖 WebKit 版 HermesAPI）；
-            // 网关路径本身由 tests/gateway 覆盖纯逻辑部分。
-            return HermesAPI(baseURL: primary)
-            #endif
-        }
+    /// The only production connection is the authenticated HTTP Gateway.
+    /// Preserve retired legacy instance metadata for data recovery, but do
+    /// not interpret an old WebUI address or key as a Gateway connection.
+    static func makeBackend(for instance: HermesInstance) -> GatewayBackend {
+        let primary = instance.backend == .gateway
+            ? normalizedBaseURL(instance.baseURL) : nil
+        let endpoint = primary ?? HermesInstance.invalidPlaceholderBaseURL
+        let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
+        let accountScope = ChatHistoryIdentity.accountScope(instanceID: identity)
+        return GatewayBackend(gatewayBaseURL: URL(string: endpoint)!,
+                              apiKey: primary == nil ? "" : instance.apiKey,
+                              gatewayDataPath: instance.gatewayDataPath,
+                              recoveryScope: identity + "|" + accountScope)
     }
 
     /// AttachmentPreviewPolicy 以 try! 构造且拒绝 query/fragment/.. 的 baseURL；
-    /// 传给 HermesAPI 的地址必须先过同一约束，否则附件预览会崩溃。
+    /// 传给 GatewayBackend 的地址必须先过同一约束，否则附件预览会崩溃。
     static func normalizedBaseURL(_ raw: String) -> String? {
         var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while u.hasSuffix("/") { u.removeLast() }
@@ -1885,7 +1871,7 @@ final class AppState: ObservableObject {
     private func switchTo(_ index: Int, snapshotDeparting: Bool) {
         guard instances.indices.contains(index) else { return }
         homeTurnClaim.cancel()
-        homeAttachmentSessionID = nil
+        homeAttachmentIntent = nil
         homeSendError = nil
         // Snapshot the departing scope before replacing the API. Local list
         // mutations (delete/archive/rename) must not be undone on return.
@@ -1941,7 +1927,7 @@ final class AppState: ObservableObject {
     /// 校验并落盘一个新实例。校验规则与历史保持一致（HTTPS、无凭证/查询/锚点/穿越），
     /// 网关额外要求 API key 非空——没有密钥连列表都拉不到，加进去只会一直报错。
     @discardableResult
-    func addInstance(name: String, url: String, backend: BackendKind = .webui,
+    func addInstance(name: String, url: String, backend: BackendKind = .gateway,
                      apiKey: String = "", webuiBaseURL: String = "",
                      gatewayDataPath: String = "") -> AddInstanceResult {
         // 失败时同时写 errorText：设置页的表单读返回值，其它调用点沿用旧的横幅提示，
@@ -1955,16 +1941,12 @@ final class AppState: ObservableObject {
         guard let primary = Self.validatedInstanceURL(url) else {
             return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。")
         }
-        var fallback = ""
-        if !webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard let validated = Self.validatedInstanceURL(webuiBaseURL) else {
-                return fail("WebUI 回落地址无效（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。")
-            }
-            fallback = validated
+        guard backend == .gateway, webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return fail("仅支持直连 Hermes Gateway。")
         }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if backend == .gateway, key.isEmpty {
-            return fail("网关实例必须填 API_SERVER_KEY。")
+            return fail("网关实例必须填写访问密钥。")
         }
         if apiKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
             return fail("API 密钥不能包含换行或控制字符。")
@@ -1980,7 +1962,7 @@ final class AppState: ObservableObject {
         }()
         let newInstance = HermesInstance(name: trimmedName.isEmpty ? primary : trimmedName,
                                         baseURL: primary, backend: backend,
-                                        apiKey: key, webuiBaseURL: fallback,
+                                        apiKey: key, webuiBaseURL: "",
                                         gatewayDataPath: dataPath)
         // Replace only the inert first-launch record after secure persistence.
         // A failed save must leave the setup state available for another attempt.
@@ -1993,7 +1975,9 @@ final class AppState: ObservableObject {
             if replacingSetup { switchTo(0, snapshotDeparting: false) }
             errorText = warning
             credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
-        } catch { return fail("无法安全保存实例：\(error.localizedDescription)") }
+        } catch {
+            return fail("无法安全保存实例：\(HermesErrorPresentation.userMessage(for: error))")
+        }
         return .success
     }
 
@@ -2012,6 +1996,9 @@ final class AppState: ObservableObject {
         }
         let initial = instances
         let old = initial[index]
+        guard old.backend == .gateway else {
+            return fail("旧实例配置及本地数据已保留，请添加新的 Gateway 实例。")
+        }
         let token = activeChangeToken
         guard let primary = Self.validatedInstanceURL(url) else {
             return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询、锚点或路径穿越）。")
@@ -2022,7 +2009,7 @@ final class AppState: ObservableObject {
         let newKey = replacementAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let endpointChanged = primary != old.baseURL
         if old.backend == .gateway && endpointChanged && newKey.isEmpty {
-            return fail("网关地址变化时必须重新输入 API_SERVER_KEY，以免将旧密钥发送到新服务器。")
+            return fail("网关地址变化时必须重新输入访问密钥，以免将旧密钥发送到新服务器。")
         }
         var edited = old
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2031,7 +2018,7 @@ final class AppState: ObservableObject {
         if old.backend == .gateway {
             if !newKey.isEmpty { edited.apiKey = newKey }
             guard !edited.apiKey.isEmpty || (!endpointChanged && newKey.isEmpty) else {
-                return fail("网关实例必须配置 API_SERVER_KEY。")
+                return fail("网关实例必须配置访问密钥。")
             }
             let dataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
             // An empty editor field means "leave the legacy path unchanged";
@@ -2051,7 +2038,9 @@ final class AppState: ObservableObject {
                     api: Self.makeBackend(for: edited), policy: sessionRefreshPolicy)
             } catch {
                 guard !Task.isCancelled else { return .failure("编辑已取消。") }
-                return fail("新连接验证失败，原配置及本地数据已保留：\(error.localizedDescription)")
+                return fail(
+                    "新连接验证失败，原配置及本地数据已保留：" +
+                    HermesErrorPresentation.userMessage(for: error))
             }
         }
         // A remote probe may suspend while user switches/removes instances.
@@ -2064,7 +2053,11 @@ final class AppState: ObservableObject {
         updated[index] = edited
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch { return fail("无法安全保存实例，原配置未更改：\(error.localizedDescription)") }
+        catch {
+            return fail(
+                "无法安全保存实例，原配置未更改：" +
+                HermesErrorPresentation.userMessage(for: error))
+        }
         let wasActive = activeIndex == index
         if endpointChanged || keyChanged || edited.gatewayDataPath != old.gatewayDataPath {
             #if canImport(UIKit)
@@ -2152,7 +2145,10 @@ final class AppState: ObservableObject {
         guard !updated.isEmpty else { errorText = "至少保留一个实例"; return }
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch { errorText = "无法移除实例：\(error.localizedDescription)"; return }
+        catch {
+            errorText = "无法移除实例：\(HermesErrorPresentation.userMessage(for: error))"
+            return
+        }
         let oldID = active.id
         // The old active index cannot be trusted after removing entries: a
         // shifted index may refer to a different host. Snapshot under the
@@ -2208,7 +2204,7 @@ final class AppState: ObservableObject {
     /// Blank setup records and invalid legacy addresses never issue requests.
     /// Credentials are checked separately once a user has configured an endpoint.
     var needsInstanceSetup: Bool {
-        Self.normalizedBaseURL(active.baseURL) == nil
+        active.backend != .gateway || Self.normalizedBaseURL(active.baseURL) == nil
             || active.baseURL == HermesInstance.invalidPlaceholderBaseURL
     }
 
@@ -2281,10 +2277,9 @@ final class AppState: ObservableObject {
         refreshTask = nil
     }
 
-    private func fetchSessions(api requestAPI: HermesBackend, scope: ActionScope, generation: UUID) async {
+    private func fetchSessions(api requestAPI: GatewayBackend, scope: ActionScope, generation: UUID) async {
         defer { if refreshGeneration == generation, isCurrent(scope) { loadingSessions = false } }
         do {
-            await requestAPI.syncCookiesFromWebKit()
             guard isCurrent(scope), refreshGeneration == generation, !Task.isCancelled else { return }
             let rows = try await SessionRefreshLoader.load(
                 api: requestAPI, policy: sessionRefreshPolicy)
@@ -2339,7 +2334,7 @@ final class AppState: ObservableObject {
         } catch {
             guard isCurrent(scope), refreshGeneration == generation,
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
-            errorText = error.localizedDescription
+            errorText = HermesErrorPresentation.userMessage(for: error)
             if case APIError.http(let code, _) = error, code == 401 || code == 403 {
                 needsLogin = true
             }
@@ -2351,26 +2346,6 @@ final class AppState: ObservableObject {
         if error is CancellationError { return true }
         if let urlError = error as? URLError, urlError.code == .cancelled { return true }
         return false
-    }
-
-    func signIn(password: String) async {
-        // 登录前**不**退役：密码错了就退役，等于一次输错清空本地草稿/历史。
-        // 只有凭证被服务端接受之后才轮换账号域（见下方 login ok 分支）。
-        let scope = actionScope
-        let requestAPI = api
-        do {
-            try await requestAPI.login(password: password)
-            guard isCurrent(scope), !Task.isCancelled else { return }
-            RuntimeLogRecorder.shared.recordApp(.info, "auth", "login ok")
-            retireHistoryAccount()
-            needsLogin = false
-            errorText = nil
-            await refresh()
-        } catch {
-            guard isCurrent(scope), !Task.isCancelled else { return }
-            errorText = error.localizedDescription
-            RuntimeLogRecorder.shared.recordApp(.error, "auth", "login fail err=\(error.localizedDescription)")
-        }
     }
 
     /// Correct the current gateway credential without requiring removal of an
@@ -2412,7 +2387,10 @@ final class AppState: ObservableObject {
         updated[originalIndex].apiKey = key
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch { errorText = "无法安全保存 API 密钥：\(error.localizedDescription)"; return }
+        catch {
+            errorText = "无法安全保存 API 密钥：\(HermesErrorPresentation.userMessage(for: error))"
+            return
+        }
         instances = updated
         credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
         // 只有验证通过才轮换账号域、清理旧数据。
@@ -2422,15 +2400,6 @@ final class AppState: ObservableObject {
         let newScope = actionScope
         await refresh()
         if isCurrent(newScope), !Task.isCancelled, errorText == nil { errorText = warning }
-    }
-
-    /// The paired WebUI cookie can select a different attachment account even
-    /// when the gateway API key stays the same. Retire all old local references
-    /// before rebuilding the backend that will perform future uploads.
-    func didAuthenticateAttachmentWebUI() async {
-        guard active.backend == .gateway, !Task.isCancelled else { return }
-        retireHistoryAccount()
-        await refresh()
     }
 
     /// First home message: create a server Session once, write its exact
@@ -2447,9 +2416,8 @@ final class AppState: ObservableObject {
             : HomeTurnPolicy.canStartAttachment(creating: creating,
                                                 needsSetup: needsInstanceSetup)
         guard eligible, !clearingHistory, !needsLogin else { return false }
-        if let option, api.capabilities != .webUI {
-            // Gateway create accepts only a model ID. WebUI activation is a
-            // separate provider-aware request after Session creation.
+        if let option {
+            // Gateway create accepts only a model ID; reject ambiguous providers.
             let count = modelCatalog?.options.filter { $0.model == option.model }.count ?? 0
             guard HomeTurnPolicy.modelIsUnambiguous(option.model, matchingCount: count) else {
                 homeSendError = "同名模型无法区分 provider；请先新建会话，再选择模型。"
@@ -2468,7 +2436,7 @@ final class AppState: ObservableObject {
         var createdSID: String?
         do {
             let sid = try await requestAPI.createSession(
-                title: nil, model: requestAPI.capabilities == .webUI ? nil : option?.model)
+                title: nil, model: option?.model)
             createdSID = sid
             guard isCurrent(scope), createGeneration == generation,
                   !Task.isCancelled else {
@@ -2476,39 +2444,27 @@ final class AppState: ObservableObject {
                                           accountScope: accountScope)
                 return false
             }
-            if let option, requestAPI.capabilities == .webUI {
-                // The WebUI create endpoint ignores model/provider. Only a
-                // verified session-update + authoritative history snapshot
-                // may arm the first automatic chat POST.
-                try await HomeModelActivation.confirmWebUI(
-                    backend: requestAPI, sessionID: sid, option: option)
-                guard isCurrent(scope), createGeneration == generation,
-                      !Task.isCancelled else {
-                    retainKnownCreatedSession(sid, instanceID: instanceID,
-                                              accountScope: accountScope)
-                    return false
-                }
-            }
             let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-                sessionID: sid, legacyBaseURL: requestAPI.webConsoleBaseURL.absoluteString,
+                sessionID: sid, legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString,
                 fileStore: LocalDataFileStore(instanceID: instanceID,
                     accountScope: accountScope, sessionID: sid))
             let saved = store.save(text)
             guard saved.succeeded else {
                 retainKnownCreatedSession(sid, instanceID: instanceID,
                                           accountScope: accountScope)
-                homeSendError = "远端会话已创建，但草稿保存失败；消息未发送。请保留输入内容，并在会话列表中核对新会话。"
+                homeSendError = "会话已创建，但草稿保存失败，消息未发送。请保留输入内容，并在会话列表查看新会话。"
                 return false
             }
             if sendImmediately {
-                homeAttachmentSessionID = nil
+                homeAttachmentIntent = nil
                 homeTurnClaim.arm(.init(instanceID: instanceID, accountScope: accountScope,
                                         sessionID: sid, text: text))
             } else {
                 // Attachment intent stages a draft in the new Session; it must
                 // NOT send it until the user has added attachments and taps Send.
                 homeTurnClaim.cancel()
-                homeAttachmentSessionID = sid
+                homeAttachmentIntent = .init(id: UUID(), instanceID: instanceID,
+                    accountScope: accountScope, sessionID: sid)
             }
             // A new Session must be visible in the drawer immediately, even if
             // the list GET lags behind the server-side create response.
@@ -2523,9 +2479,10 @@ final class AppState: ObservableObject {
                                           accountScope: accountScope)
             }
             guard isCurrent(scope), createGeneration == generation else { return false }
+            let message = HermesErrorPresentation.userMessage(for: error)
             homeSendError = createdSID == nil
-                ? "新建结果不明确，远端可能已创建会话。请先刷新会话列表核对，勿直接重复发送：\(error.localizedDescription)"
-                : "会话已创建，但后续处理未完成；原消息未发送。请在会话列表核对：\(error.localizedDescription)"
+                ? "暂时无法确认会话是否已创建。请先刷新会话列表，不要重复创建：\(message)"
+                : "会话已创建，但后续处理未完成，原消息未发送。请查看会话列表：\(message)"
             return false
         }
     }
@@ -2538,16 +2495,23 @@ final class AppState: ObservableObject {
 
     func consumeHomeAttachmentRequest(for sessionID: String) -> Bool {
         guard currentSessionID == sessionID,
-              homeAttachmentSessionID == sessionID else { return false }
-        homeAttachmentSessionID = nil
+              let intent = homeAttachmentIntent,
+              intent.owns(instanceID: historyInstanceID, accountScope: historyAccountScope,
+                          sessionID: sessionID) else { return false }
+        homeAttachmentIntent = nil
         return true
+    }
+
+    func acknowledgeHomeAttachmentIntent(_ id: UUID) {
+        guard homeAttachmentIntent?.id == id else { return }
+        homeAttachmentIntent = nil
     }
 
     /// 新建失败明确报错，绝不退回网页或静默换会话。
     func createSession() async {
         guard !creating, !clearingHistory, !needsLogin else { return }
         homeTurnClaim.cancel()
-        homeAttachmentSessionID = nil
+        homeAttachmentIntent = nil
         let scope = actionScope
         let instanceID = historyInstanceID
         let accountScope = historyAccountScope
@@ -2569,7 +2533,100 @@ final class AppState: ObservableObject {
             currentSessionID = sid
         } catch {
             guard isCurrent(scope), createGeneration == generation else { return }
-            errorText = "新建会话结果不明确，请刷新会话列表核对后再操作：\(error.localizedDescription)"
+            errorText = "暂时无法确认会话是否已创建，请先刷新会话列表：" +
+                HermesErrorPresentation.userMessage(for: error)
+        }
+    }
+}
+
+
+/// AppState's admission bookkeeping for the existing runtime registry.
+/// It owns no task, network request, receipt or message history.
+@MainActor
+struct DormantRuntimeAdmission {
+    struct Key: Hashable {
+        let instanceID: String
+        let accountScope: String
+        let sessionID: String
+    }
+    struct Candidate {
+        let key: Key
+        let observation: SessionTaskObservation
+        let api: GatewayBackend
+    }
+    private var attempted: [Key: TimeInterval] = [:]
+    private var admissionOrder: [Key: TimeInterval] = [:]
+
+    static func recoverySignal(for observation: SessionTaskObservation) -> SessionTaskSignal? {
+        if observation.signals.contains(.needsVerification) { return .needsVerification }
+        if observation.signals.contains(.recoveryTracked) { return .recoveryTracked }
+        if observation.signals.contains(.running) { return .running }
+        return nil
+    }
+
+    static func eligibleKeys(_ keys: [Key], attempted: [Key: TimeInterval],
+                             now: TimeInterval, cooldown: TimeInterval = 30,
+                             limit: Int = 5, admissionOrder: [Key: TimeInterval] = [:]) -> [Key] {
+        keys.filter { key in
+            attempted[key].map { now - $0 >= cooldown } ?? true
+        }.sorted { lhs, rhs in
+            let l = max(attempted[lhs] ?? -.infinity, admissionOrder[lhs] ?? -.infinity)
+            let r = max(attempted[rhs] ?? -.infinity, admissionOrder[rhs] ?? -.infinity)
+            if l != r { return l < r }
+            if lhs.instanceID != rhs.instanceID { return lhs.instanceID < rhs.instanceID }
+            if lhs.accountScope != rhs.accountScope { return lhs.accountScope < rhs.accountScope }
+            return lhs.sessionID < rhs.sessionID
+        }.prefix(max(0, limit)).map { $0 }
+    }
+
+    /// Fair discovery only. Each eligible durable session is transferred to
+    /// the same registry-owned Runtime used by a visible conversation.
+    /// No history, status or receipt retirement occurs in this discovery layer.
+    mutating func schedule(candidates: [Candidate], limit: Int = 5,
+                  now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                  isEligible: (Key, SessionTaskSignal, Double) -> Bool,
+                  onRestore: (Candidate) -> Bool) {
+        let indexed = Dictionary(candidates.map { ($0.key, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        guard limit > 0 else { return }
+        attempted = attempted.filter { now - $0.value < 3600 }
+        admissionOrder = admissionOrder.filter { now - $0.value < 3600 }
+        // Revalidate lazily: eligibility can read protected storage. Do not
+        // scan every session on every wake when only a few can be admitted.
+        // Rejected admission does not start a recovery cooldown.
+        var admissionAttempts = 0
+        for key in Self.eligibleKeys(Array(indexed.keys), attempted: attempted, now: now,
+                                     limit: indexed.count, admissionOrder: admissionOrder) {
+            guard admissionAttempts < limit else { break }
+            guard let candidate = indexed[key],
+                  let signal = Self.recoverySignal(for: candidate.observation),
+                  isEligible(key, signal, candidate.observation.version(for: signal)) else { continue }
+            admissionAttempts += 1
+            // Refusal does not impose a cooldown, but rotate it behind
+            // untried work so a full instance cannot starve another.
+            admissionOrder[key] = now
+            if onRestore(candidate) { attempted[key] = now }
+        }
+    }
+}
+
+/// Model catalog errors originate in a server response, but `Models.swift`
+/// remains independently compilable for storage-only test targets. Attach the
+/// shared presentation contract where both types are available.
+extension ModelCatalogError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        switch self {
+        case .malformed:
+            return "模型目录格式无法识别"
+        case .server(let detail):
+            return HermesErrorPresentation.sanitizedServerMessage(detail)
+        }
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .malformed: return "model-catalog:malformed"
+        case .server: return "model-catalog:server"
         }
     }
 }

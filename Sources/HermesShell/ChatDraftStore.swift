@@ -6,7 +6,21 @@ struct ChatDraftStore {
     private let defaults: UserDefaults
     private let fileStore: LocalDataFileStore?
     private let key: String
-    /// v1 key to clear on save when migrating away from the account-less layout.
+    let sessionID: String
+    /// Test and legacy UserDefaults stores have no file-backed outbox-stage
+    /// owner. Treating that absence as a cleanup failure would turn an
+    /// unsupported test capability into unresolved delivery state.
+    var supportsProtectedOutboxAttachments: Bool { fileStore != nil }
+    /// Stable identity always determines the original local namespace. Network
+    /// backend addresses never select a draft migration source.
+    static func legacyBaseURL(instanceID: String) -> String? {
+        guard let data = Data(base64Encoded: instanceID),
+              let tuple = try? JSONDecoder().decode([String].self, from: data),
+              tuple.count == 2, UUID(uuidString: tuple[0]) != nil else { return nil }
+        return tuple[1]
+    }
+
+    /// Legacy call-site metadata. The stable instance identity owns key lookup.
     private let legacyKey: String?
 
     /// Legacy two-parameter initializer (v1). Kept for the drafts/model test
@@ -14,6 +28,7 @@ struct ChatDraftStore {
     init(instanceID: String, sessionID: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.fileStore = nil
+        self.sessionID = sessionID
         self.key = "HermesNative.chatDraft.v1." + Self.encodedTuple([instanceID, sessionID])
         self.legacyKey = nil
     }
@@ -24,8 +39,9 @@ struct ChatDraftStore {
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.fileStore = nil
+        self.sessionID = sessionID
         self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
-        if let legacy = legacyBaseURL {
+        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
             self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
         } else {
             self.legacyKey = nil
@@ -40,8 +56,9 @@ struct ChatDraftStore {
          fileStore: LocalDataFileStore) {
         self.defaults = defaults
         self.fileStore = fileStore
+        self.sessionID = sessionID
         self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
-        if let legacy = legacyBaseURL {
+        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
             self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
         } else {
             self.legacyKey = nil
@@ -152,6 +169,26 @@ struct ChatDraftStore {
         guard let bytes = try? JSONEncoder().encode(records) else { return .failed(.encoding) }
         defaults.set(bytes, forKey: key + ".runArchives")
         return defaults.data(forKey: key + ".runArchives") == bytes ? .ok : .failed(.diskWrite)
+    }
+
+    func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
+        guard let fileStore else { return (nil, .failed(.diskWrite)) }
+        return fileStore.loadOutboxAttachment(turnID: turnID)
+    }
+
+    func loadOutboxAttachments() -> (values: [String: Data], result: LocalStoreWriteResult) {
+        guard let fileStore else { return ([:], .failed(.diskWrite)) }
+        return fileStore.loadOutboxAttachments()
+    }
+
+    func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
+        fileStore?.isOutboxAttachmentFile(fileName, turnID: turnID) == true
+    }
+
+    @discardableResult
+    func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
+        guard let fileStore else { return .failed(.diskWrite) }
+        return fileStore.saveOutboxAttachment(turnID: turnID, value: value)
     }
 
     func loadAttachmentDraft() -> (value: Data?, result: LocalStoreWriteResult) {
@@ -293,12 +330,7 @@ struct ChatDraftStore {
                           fileRootDirectory: URL = LocalDataFileStore.defaultRoot) -> LocalStoreWriteResult {
         // A v1 key stores the original base URL instead of a scoped identity.
         // Decode the exact stable instance identity, never sweep other hosts.
-        let legacyBaseURL: String? = {
-            guard let data = Data(base64Encoded: instanceID),
-                  let tuple = try? JSONDecoder().decode([String].self, from: data),
-                  tuple.count == 2, UUID(uuidString: tuple[0]) != nil else { return nil }
-            return tuple[1]
-        }()
+        let legacyBaseURL = legacyBaseURL(instanceID: instanceID)
         for name in defaults.dictionaryRepresentation().keys {
             let isLegacy = name.hasPrefix(legacyPrefix)
             guard name.hasPrefix(prefix) || isLegacy else { continue }
@@ -333,6 +365,10 @@ struct ChatDraftStore {
         defaults.removeObject(forKey: key + ".runArchives")
         defaults.removeObject(forKey: key + ".attachments")
         defaults.removeObject(forKey: key + ".queueUserPaused")
+        if let legacyBaseURL = legacyBaseURL(instanceID: instanceID) {
+            let legacyKey = legacyPrefix + encodedTuple([legacyBaseURL, sessionID])
+            defaults.removeObject(forKey: legacyKey)
+        }
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                            sessionID: sessionID, rootDirectory: fileRootDirectory)
         return fileStore.remove()

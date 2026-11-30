@@ -54,6 +54,12 @@ expect(!ChatComposerActionPolicy.showsStop(running: false),
 expect(!ChatComposerActionPolicy.showsSend(running: true, sendEnabled: false,
                                            hasReadyAttachments: false),
        "empty running composer hides send")
+expect(ChatComposerActionPolicy.showsActionRail(readOnly: true, running: true),
+       "Unreadable local draft or Outbox must leave the active reply's Stop action visible")
+expect(!ChatComposerActionPolicy.showsActionRail(readOnly: true, running: false),
+       "Read-only idle composer has no available rail actions")
+expect(ChatComposerActionPolicy.showsActionRail(readOnly: false, running: false),
+       "Writable idle composer keeps the draft action rail")
 expect(ChatComposerActionPolicy.showsStop(running: true),
        "empty running composer always exposes stop, even before a stream id")
 expect(ChatComposerActionPolicy.showsSend(running: true, sendEnabled: true,
@@ -92,11 +98,11 @@ expect(ChatComposerActionPolicy.showsSend(running: true, sendEnabled: false,
        && ChatComposerActionPolicy.showsStop(running: true),
        "attachments do not obscure stop while running")
 for (readOnly, loading, stopping, composing, canSend, hasContent, token) in [
-    (true, false, false, false, true, true, "只读"),
+    (true, false, false, false, true, true, "无法保存"),
     (false, false, true, false, true, true, "停止"),
     (false, true, false, false, true, true, "读取"),
     (false, false, false, true, true, true, "输入法"),
-    (false, false, false, false, false, true, "核对状态"),
+    (false, false, false, false, false, true, "草稿或附件"),
     (false, false, false, false, true, false, "附件"),
     (false, false, false, false, true, true, "发送当前")
 ] {
@@ -105,7 +111,13 @@ for (readOnly, loading, stopping, composing, canSend, hasContent, token) in [
         composing: composing, canSend: canSend, hasContent: hasContent)
     expect(hint.contains(token), "composer hint respects \(token) condition")
 }
-expect(ChatComposerFeedbackPolicy.stopHint(stopping: true, canStop: false).contains("确认终态"),
+for (loading, stopping) in [(true, false), (false, true), (true, true)] {
+    let hint = ChatComposerFeedbackPolicy.sendHint(readOnly: false, loading: loading,
+        stopping: stopping, composing: false, canSend: true, hasContent: true)
+    expect(hint.contains("保存排队") && !hint.contains("不能发送"),
+           "independent stop or history loading never misrepresents local admission")
+}
+expect(ChatComposerFeedbackPolicy.stopHint(stopping: true, canStop: false).contains("确认回复结束"),
        "stop acknowledgement must not be described as completed")
 expect(ChatComposerFeedbackPolicy.stopHint(stopping: false, canStop: false).contains("连接"),
        "unavailable stop explains connection gating")

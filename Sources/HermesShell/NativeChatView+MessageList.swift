@@ -10,7 +10,7 @@ extension NativeChatView {
                 snapshot: ChatListSnapshot(
                     items: items, itemsStamp: timeline.itemsStamp, states: cellStates,
                     actionsEnabled: model.canSend && !app.sessionActionBusy,
-                    capabilities: app.api.capabilities,
+                    capabilities: objects.gateway.capabilities,
                     status: statusSnapshot, olderOffset: model.olderOffset,
                     loadingOlder: isLoadingOlder,
                     canLoadOlder: model.canLoadOlderHistory && !isLoadingOlder,
@@ -27,10 +27,10 @@ extension NativeChatView {
                     AnyView(ChatRowCell(
                         item: item,
                         actionsEnabled: model.canSend && !app.sessionActionBusy,
-                        capabilities: app.api.capabilities,
-                        baseURL: app.api.attachmentBaseURL,
+                        capabilities: objects.gateway.capabilities,
+                        baseURL: objects.gateway.attachmentBaseURL,
                         sessionID: sessionID,
-                        attachmentAuthorization: app.api.attachmentPreviewAuthorization,
+                        attachmentAuthorization: objects.gateway.attachmentPreviewAuthorization,
                         placeholderScope: displayScope,
                         imageRatios: imageRatios, imageRatioScope: displayScope,
                         onAction: forkAction,
@@ -63,7 +63,6 @@ extension NativeChatView {
                         activeFindOrdinal: findOrdinal(for: item.id),
                         canResendPending: model.canResendPending,
                         pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting,
-                        onReconcilePending: { _ in reconcilePending() },
                         onResendPending: { _ in
                             Task { _ = await model.resendPending() }
                         },
@@ -80,10 +79,7 @@ extension NativeChatView {
                     .environment(\.colorScheme, colorScheme))
                 },
                 footer: {
-                    AnyView(ChatStatusFooter(
-                        state: statusSnapshot,
-                        webURL: app.api.browserSessionURL?.appendingPathComponent("session")
-                            .appendingPathComponent(sessionID))
+                    AnyView(ChatStatusFooter(state: statusSnapshot)
                     .tint(AppTheme.accent)
                     // Hosted rows inherit live UIKit content size traits.
                     .environment(\.colorScheme, colorScheme))
@@ -109,12 +105,14 @@ extension NativeChatView {
                 onFindLocationUnavailable: { showToast("该命中暂未能精确定位，请查看消息高亮") }
             )
 
-            if model.transcript.messages.isEmpty && !model.loading && !model.running && model.error == nil {
-                emptyState
-            } else if model.loading && model.transcript.messages.isEmpty {
-                ProgressView("读取历史…")
-            } else if showsFullPageFailure {
-                failedState
+            if items.isEmpty {
+                if model.loading {
+                    ProgressView("正在同步…")
+                } else if showsFullPageFailure {
+                    failedState
+                } else if !model.running {
+                    emptyState
+                }
             }
         }
         // Never change the scroll viewport height as a consequence of
@@ -142,8 +140,9 @@ extension NativeChatView {
 
     /// 与草稿/阅读位置同一作用域键，账号与实例切换后互不可见。
     var cellStateStore: ChatCellStateStore {
-        ChatCellStateStore(instanceID: app.historyInstanceID,
-                           accountScope: app.historyAccountScope, sessionID: sessionID)
+        let key = objects.runtimeKey
+        return ChatCellStateStore(instanceID: key.instanceID,
+                                  accountScope: key.accountScope, sessionID: key.sessionID)
     }
 
     func restoreCollapsedCells() {
@@ -236,7 +235,7 @@ extension NativeChatView {
     /// 首屏失败：错误不能只留在页脚，否则整页只剩空白。
     private var failedState: some View {
         ContentUnavailableView {
-            Label("连不上后端", systemImage: "wifi.exclamationmark")
+            Label("暂时无法连接", systemImage: "wifi.exclamationmark")
         } description: {
             Text(model.error ?? "请检查网络后再试。")
         } actions: {
@@ -308,12 +307,15 @@ extension NativeChatView {
                 ? MessageForkPlan.regenerate(messageID: message.id, messages: model.transcript.messages)
                 : MessageForkPlan.edit(messageID: message.id, messages: model.transcript.messages)
             Task { await app.forkMessage(plan, from: sessionID) }
-        } catch { showToast(error.localizedDescription) }
+        } catch { showToast(HermesErrorPresentation.userMessage(for: error)) }
     }
 
     private func quote(_ message: ChatMessage) {
-        guard model.canSend, !model.readOnly, !app.sessionActionBusy,
-              let reference = ChatQuote.reference(for: message) else {
+        guard model.canAcceptMessage else {
+            showToast("暂时无法保存草稿")
+            return
+        }
+        guard let reference = ChatQuote.reference(for: message) else {
             showToast("这条消息没有可引用的文字")
             return
         }
@@ -347,7 +349,7 @@ extension NativeChatView {
             try text.write(to: file, atomically: true, encoding: .utf8)
             return SharedTemporaryFile(url: file)
         } catch {
-            showToast("生成分享文件失败：\(error.localizedDescription)")
+            showToast("生成分享文件失败：\(HermesErrorPresentation.userMessage(for: error))")
             return nil
         }
     }
@@ -365,17 +367,6 @@ extension NativeChatView {
         scrollCommand.findOrdinal = nil
         scrollCommand.sequence &+= 1
         scrollCommand.animated = animated && !reduceMotion
-    }
-    /// 发送结果未确认时：先只读核对后台历史，确认没有这条之后才允许重发，
-    /// 避免服务端已受理时重复执行工具调用。
-    private func reconcilePending() {
-        Task {
-            switch await model.reconcilePending() {
-            case .delivered: showToast("已在历史中找到这条消息")
-            case .absent: showToast("当前历史未发现这条消息，可选择重发")
-            case .failed: showToast("暂不能确认发送结果，请稍后再同步")
-            }
-        }
     }
     func cancelAutomaticTurnFocus() {
         pendingUserTurnFocus = false

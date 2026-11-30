@@ -4,6 +4,13 @@ import Foundation
 @MainActor private final class SendSafetyService: NativeChatService {
     var active: String?
     var startCalls = 0
+    var uploadedNames: [String] = []
+    var failUploadName: String?
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+        uploadedNames.append(name)
+        if name == failUploadName { throw URLError(.notConnectedToInternet) }
+        return ChatAttachmentPayload(name: name, path: "/files/" + name, mime: mime, size: bytes.count, isImage: false)
+    }
     var steerCalls = 0
     var sent: [(String, [ChatAttachmentPayload])] = []
     var failHistory = false
@@ -18,6 +25,12 @@ import Foundation
     var historyPageSize: Int?
     var holdSteer = false
     var pendingSteer: CheckedContinuation<String?, Error>?
+    var admittedSteerResult: AdmittedSteerResult = .accepted
+    var failAdmittedSteer = false
+    var admittedSteers: [(String, String, String)] = []
+    var admittedStartCalls = 0
+    var beforeAdmittedStart: (() -> Void)?
+    var onAdmittedSteer: (() -> Void)?
     var pendingApproval: CheckedContinuation<String?, Error>?
     var holdApproval = true
     var approvalOutcome: String?
@@ -27,11 +40,65 @@ import Foundation
     var frames: [SSEFrame] = []
     var pendingControlSnapshot: GatewayPendingControlSnapshot?
     var historyCalls = 0
+    var runEvidenceCalls = 0
+    var activateOnOlderPage = false
     var recoveryUnavailable = false
     var runRecoveryUnavailable: Bool { recoveryUnavailable }
+    var canonicalFIFO = false
+    var carriesRunSubmissionIdentity: Bool { canonicalFIFO }
+    var separatesRunAndHistory: Bool { canonicalFIFO }
+    var holdCanonicalStart = false
+    var pendingCanonicalStart: CheckedContinuation<Void, Never>?
+    var holdCanonicalFIFO = false
+    var pendingCanonicalFIFO: CheckedContinuation<String?, Error>?
+    var canonicalFIFOCompletion: (() -> Void)?
+    var canonicalFIFORequests: [(sessionID: String, submissionKey: String)] = []
+    var canonicalSubmissionKeys: [String] = []
+    var acceptedFIFO: [String] = []
+    var adoptedFIFO: [String] = []
+    func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        guard canonicalFIFO else { return nil }
+        return RunRecoveryCapabilities(idempotencySupported: true,
+            durableStatusRetentionSeconds: 86400, unknownResolutionSupported: true)
+    }
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        runEvidenceCalls += 1
+        return SessionRunEvidence(sessionID: sessionID,
+            evidence: active.map(ActiveRunEvidence.active) ?? .absent, pendingControls: nil)
+    }
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
+        guard canonicalFIFO, isCurrent() else { return nil }
+        guard RunSubmissionIdentity.valid(submissionKey),
+              !canonicalSubmissionKeys.contains(submissionKey) else {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        if holdCanonicalFIFO {
+            defer { canonicalFIFOCompletion?() }
+            return try await withCheckedThrowingContinuation {
+                pendingCanonicalFIFO = $0
+                canonicalFIFORequests.append((sessionID, submissionKey))
+            }
+        }
+        canonicalSubmissionKeys.append(submissionKey)
+        startCalls += 1
+        sent.append((text, attachments))
+        let run = "run-\(startCalls)"
+        acceptedFIFO.append(run)
+        return run
+    }
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
+        guard canonicalFIFO, acceptedFIFO.contains(runID),
+              active == nil || active == runID else { return false }
+        active = runID
+        adoptedFIFO.append(runID)
+        return true
+    }
 
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
         historyCalls += 1
+        if activateOnOlderPage && before != nil { active = "another-run" }
         if failHistory { throw URLError(.notConnectedToInternet) }
         let end = min(max(0, before ?? historyRows.count), historyRows.count)
         let offset = historyPageSize.map { max(0, end - $0) } ?? 0
@@ -42,6 +109,13 @@ import Foundation
         return try ChatSnapshot(data: JSONSerialization.data(withJSONObject: object),
                                 gatewayPendingControls: pendingControlSnapshot)
     }
+    func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        let page = try await history(sessionID: sessionID, before: before)
+        guard canonicalFIFO else { return page }
+        return try ChatSnapshot(page: page, run: SessionRunEvidence(
+            sessionID: sessionID, evidence: .unknown, pendingControls: nil))
+    }
+
     func startNativeTurn(sessionID: String, text: String) async throws -> String {
         try await startNativeTurn(sessionID: sessionID, text: text, attachments: [])
     }
@@ -52,6 +126,36 @@ import Foundation
         let next = "run-\(startCalls)"
         active = next
         return next
+    }
+    // Canonical fixtures advertise submission identity, so they must supply
+    // the matching protocol witness. The default intentionally rejects keys.
+    func startNativeTurn(sessionID: String, text: String,
+                         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+                         submissionKey: String?) async throws -> String {
+        guard reasoningEffort == nil else { throw NativeChatServiceError.reasoningUnsupported }
+        if canonicalFIFO {
+            guard let key = submissionKey, RunSubmissionIdentity.valid(key),
+                  !canonicalSubmissionKeys.contains(key) else {
+                throw NativeChatServiceError.submissionIdentityUnsupported
+            }
+            canonicalSubmissionKeys.append(key)
+            if holdCanonicalStart {
+                await withCheckedContinuation { pendingCanonicalStart = $0 }
+            }
+        } else if submissionKey != nil {
+            throw NativeChatServiceError.submissionIdentityUnsupported
+        }
+        return try await startNativeTurn(sessionID: sessionID, text: text, attachments: attachments)
+    }
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+                                 attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+                                 submissionKey: String?,
+                                 isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        admittedStartCalls += 1
+        beforeAdmittedStart?()
+        return try await startNativeTurn(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
     }
     func stopNativeTurn(streamID: String) async throws {
         stopCalls += 1
@@ -78,6 +182,13 @@ import Foundation
         steerCalls += 1
         if holdSteer { return try await withCheckedThrowingContinuation { pendingSteer = $0 } }
         return nil
+    }
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult {
+        onAdmittedSteer?()
+        admittedSteers.append((sessionID, runID, text))
+        if failAdmittedSteer { throw URLError(.networkConnectionLost) }
+        return admittedSteerResult
     }
     func approveNativeTurn(runID: String, choice: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {
@@ -132,7 +243,194 @@ import Foundation
     }
 }
 
+/// Recovery transport for the unproven-finish regression. Keeping this fixture
+/// with its only consumer avoids coupling the isolated SendSafety model group
+/// to symbols declared in the shared executable entry file.
+@MainActor private final class SendSafetyRecoveryService: NativeChatService {
+    var startCalls = 0
+    var streamCalls = 0
+    var historyCalls = 0
+    var active: String?
+    var lastSubmittedText: String?
+    var throwsOnDisconnect = false
+    var historyWithoutAnswer = false
+    var dropsActiveOnDisconnect = false
+
+    func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        historyCalls += 1
+        let includeAnswer = active == nil && streamCalls > 0 && !historyWithoutAnswer
+        let completedRows: [[String: Any]] = [
+            ["id": "sent-user", "role": "user", "content": lastSubmittedText ?? ""],
+            ["id": "answer", "role": "assistant", "content": "AB"]
+        ]
+        var session: [String: Any] = [
+            "session_id": sessionID,
+            "messages": includeAnswer ? completedRows : [],
+            "read_only": false
+        ]
+        if let active { session["active_stream_id"] = active }
+        return try ChatSnapshot(data: JSONSerialization.data(withJSONObject: ["session": session]))
+    }
+
+    func startNativeTurn(sessionID: String, text: String) async throws -> String {
+        startCalls += 1
+        lastSubmittedText = text
+        active = "s"
+        return "s"
+    }
+
+    func stopNativeTurn(streamID: String) async throws { active = nil }
+
+    func streamNativeTurn(streamID: String, lastEventID: String?,
+                          onFrame: (SSEFrame) async throws -> Bool) async throws {
+        streamCalls += 1
+        _ = try await onFrame(SSEFrame(event: "token", data: #"{"text":"A"}"#, id: "s:1"))
+        if streamCalls == 1 {
+            if throwsOnDisconnect {
+                if dropsActiveOnDisconnect { active = nil }
+                throw URLError(.networkConnectionLost)
+            }
+            return
+        }
+        _ = try await onFrame(SSEFrame(event: "token", data: #"{"text":"B"}"#, id: "s:2"))
+        active = nil
+        _ = try await onFrame(SSEFrame(event: "stream_end", data: #"{"status":"completed"}"#, id: "s:3"))
+    }
+}
+
+@MainActor func testCanonicalFIFOInterruptedAdmission() async throws {
+    for scenario in ["user-pause", "disconnect", "retired-callback"] {
+        let suite = "HermesFIFOInterruption-" + scenario + "-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
+            sessionID: "s", rootDirectory: root)
+        let oldStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+            sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
+        service.holdCanonicalFIFO = true
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
+        var successor: NativeChatModel?
+        let key = ConversationRuntimeRegistry.Key(instanceID: "fifo-interruption",
+            accountScope: "account", sessionID: "s")
+        let registry = ConversationRuntimeRegistry()
+        _ = registry.claim(key, presentation: UUID()) { model }
+        await model.load()
+        model.draft = "first"
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
+        try await ModelTests.eventually { service.pendingCanonicalStart != nil }
+        service.holdCanonicalStart = false
+        service.pendingCanonicalStart?.resume()
+        service.pendingCanonicalStart = nil
+        try await ModelTests.eventually { model.streamID == "run-1" && model.running }
+
+        model.draft = "queued during active run"
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted)
+        try await ModelTests.eventually { service.pendingCanonicalFIFO != nil }
+        precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                     model.queuedTurns.first?.delivery == .submitting,
+                     "the one in-flight FIFO request must have durable pre-POST evidence")
+        let queuedID = model.queuedTurns[0].id
+        let submissionKey = model.queuedTurns[0].submissionKey
+        var fifoFinished = false
+        service.canonicalFIFOCompletion = { fifoFinished = true }
+
+        switch scenario {
+        case "user-pause":
+            model.setQueueAutomaticDispatchPaused(true)
+            service.pendingCanonicalFIFO?.resume(returning: "run-2")
+            service.pendingCanonicalFIFO = nil
+            try await ModelTests.eventually { fifoFinished }
+            try await ModelTests.eventually { model.queuedTurns.first?.delivery == .accepted }
+            precondition(model.queuedTurns.first?.acceptedRunID == "run-2" && model.queueUserPaused &&
+                         model.streamID == "run-1" && service.active == "run-1",
+                         "a late FIFO receipt records only its own Run and preserves the user's pause")
+        case "disconnect":
+            model.disconnect()
+            service.pendingCanonicalFIFO?.resume(returning: "run-2")
+            service.pendingCanonicalFIFO = nil
+            try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
+            // A suspended transport may either report refusal before its POST
+            // or return a receipt which the old runtime persists without
+            // adopting. Both are valid; the reopened model is the durable
+            // recovery boundary and must never turn the row into waiting.
+            let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: oldStore)
+            await reopened.load()
+            _ = await reopened.flushQueuedIfNeeded(expectedTurnID: queuedID)
+            reopened.requestOutboxDispatch()
+            await Task.yield()
+            let recovered = reopened.queuedTurns.first
+            precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                         recovered?.id == queuedID && recovered?.submissionKey == submissionKey &&
+                         (recovered?.delivery == .uncertain || recovered?.delivery == .accepted),
+                         "restart retains either an accepted receipt or uncertain delivery without replay")
+            precondition(recovered?.delivery != .uncertain || reopened.queueRecoveryPaused,
+                         "an uncertain restored row remains locked for recovery")
+            reopened.retireRuntime()
+        default:
+            let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
+            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", fileStore: nextFiles)
+            registry.retire(key)
+            successor = registry.claim(key, presentation: UUID()) {
+                NativeChatModel(sessionID: "s", api: SendSafetyService(), draftStore: nextStore)
+            }
+            successor?.draft = "new session draft"
+            successor?.streamID = "successor-run"
+            successor?.streamActivity = .streaming(connected: true)
+            model.retireRuntime()
+            service.pendingCanonicalFIFO?.resume(returning: "run-2")
+            service.pendingCanonicalFIFO = nil
+            try await ModelTests.eventually { fifoFinished && model.serverQueueDeliveryID == nil }
+        }
+
+        // An explicit queue request and a late receipt may race in production.
+        // Neither is permission to submit this row again.
+        model.requestOutboxDispatch()
+        _ = await model.flushQueuedIfNeeded()
+        await Task.yield()
+        precondition(service.startCalls == 1 && service.canonicalFIFORequests.count == 1 &&
+                     Set(service.canonicalFIFORequests.map(\.submissionKey)).count == 1,
+                     "\(scenario): the interrupted admission must not produce another chat POST")
+        let restored = MessageOutbox.restore(from: oldStore)
+        precondition(restored.result.succeeded && restored.entries?.count == 1 &&
+                     restored.entries?.first?.id == queuedID &&
+                     restored.entries?.first?.submissionKey == submissionKey,
+                     "the original queue row and frozen request identity remain recoverable")
+
+        if successor == nil {
+            let nextFiles = LocalDataFileStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", rootDirectory: root.appendingPathComponent("successor"))
+            let nextStore = ChatDraftStore(instanceID: "fifo-interruption", accountScope: "account",
+                sessionID: "s", fileStore: nextFiles)
+            registry.retire(key)
+            successor = registry.claim(key, presentation: UUID()) {
+                NativeChatModel(sessionID: "s", api: SendSafetyService(), draftStore: nextStore)
+            }
+            successor?.draft = "new session draft"
+            successor?.streamID = "successor-run"
+            successor?.streamActivity = .streaming(connected: true)
+        }
+        model.requestOutboxDispatch()
+        await Task.yield()
+        precondition(successor?.sessionID == "s" && successor?.draft == "new session draft" &&
+                     successor?.streamID == "successor-run" && successor?.queuedTurns.isEmpty == true,
+                     "old FIFO callbacks cannot mutate a replacement session")
+        successor?.disconnect()
+        model.retireRuntime()
+    }
+    print("CANONICAL_FIFO_INTERRUPTION_PASS pause, disconnect and retired callbacks do not replay POST")
+}
+
 @MainActor func runSendSafetyTests() async throws {
+    try await testStagedOutboxAttachments()
     let image = ChatAttachmentPayload(name: "queued.jpg", path: "/attachments/queued.jpg",
                                       mime: "image/jpeg", size: 42, isImage: true)
 
@@ -248,24 +546,25 @@ import Foundation
         // root is a different safety case and must never permit a new send.
         try FileManager.default.removeItem(at: root)
         try Data("not-a-directory".utf8).write(to: root)
-        model.transition(to: .streaming(connected: true))
-        model.sendMode = .queue; model.draft = "wait"; _ = await model.send()
+        model.streamActivity = .streaming(connected: true)
+        model.sendMode = .queue; model.draft = "wait"; let locallyAccepted = await model.send()
         precondition(model.localPersistenceIssue?.kind == .queue)
         precondition(model.localPersistenceIssue?.failure == .diskWrite)
         precondition(model.queueSaveFailed)
-        precondition(model.queuedTurns.count == 1,
-                     "the complete queued turn remains usable in memory after the verified write fails")
+        precondition(!locallyAccepted && model.queuedTurns.isEmpty && model.draft == "wait",
+                     "failed queue persistence must retain the draft and must not report acceptance")
         // Fail closed if storage is still broken when the turn becomes eligible.
         // A pending POST without durable evidence cannot be safely retried.
-        model.transition(to: .idle)
+        model.streamActivity = .detached
         model.streamID = nil
-        precondition(model.canSend, "test setup must allow an otherwise valid send")
+        precondition(!model.canSend,
+                     "confirmed queue write failure must keep the network mutation blocked")
         let callsBeforeFailure = service.startCalls
         let blockedDispatch = await model.flushQueuedIfNeeded()
         precondition(!blockedDispatch && service.startCalls == callsBeforeFailure,
                      "queue persistence failure must prevent the network POST")
-        precondition(model.queuedTurns.first?.delivery == .waiting,
-                     "failed pre-POST storage cannot leave a submitting state in memory")
+        precondition(model.queuedTurns.isEmpty && model.draft == "wait",
+                     "failed local acceptance must not leave a submitting record or consume the draft")
         precondition(!model.retryQueuePersistence().succeeded,
                      "an explicit retry reports the same verified failure")
         try FileManager.default.removeItem(at: root)
@@ -356,13 +655,261 @@ import Foundation
         model.disconnect()
     }
 
+    // A previous Run's missing status must not block local acceptance, and
+    // an accepted local message must survive reopening without another POST.
+    do {
+        let suite = "HermesMessageAcceptance-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesOutbox-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "outbox", accountScope: "account",
+                                      sessionID: "s", rootDirectory: root)
+        let store = ChatDraftStore(instanceID: "outbox", accountScope: "account",
+                                   sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.observedRun.observe(.unknown(runID: "old-run"))
+        model.setQueueAutomaticDispatchPaused(true)
+        precondition(model.canAcceptMessage && !model.canSend)
+        for number in 1...20 {
+            model.draft = "follow-up \(number)"
+            let accepted = await model.send()
+            precondition(accepted && model.draft.isEmpty && service.startCalls == 0)
+        }
+        precondition(model.queuedTurns.count == 20)
+        let expected = model.queuedTurns.map(\.id)
+        model.disconnect()
+        let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        precondition(reopened.queuedTurns.map(\.id) == expected &&
+                     reopened.queuedTurns.map(\.text) == (1...20).map { "follow-up \($0)" })
+        precondition(reopened.queueUserPaused && service.startCalls == 0)
+        reopened.disconnect()
+        print("LOCAL_ACCEPTANCE_PASS twenty durable messages without another POST")
+    }
+
+    // Exercise the production composer entry point, not the legacy direct
+    // send helper. Local acknowledgement must precede the real HTTP attempt.
+    do {
+        let suite = "HermesProductionOutbox-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesProductionOutbox-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "production", accountScope: "account",
+                                      sessionID: "s", rootDirectory: root)
+        let store = ChatDraftStore(instanceID: "production", accountScope: "account",
+                                   sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        let firstText = "first durable production message"
+        precondition(store.save(firstText).succeeded)
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        precondition(model.draft == firstText && model.canAcceptMessage && !model.canSend,
+                     "a saved Home draft can enter Outbox before the first history request")
+        let accepted = await model.acceptMessage()
+        precondition(accepted && model.draft.isEmpty && !model.canSend &&
+                     model.queuedTurns.count == 1 && service.startCalls == 0,
+                     "local admission completes without network authority or a POST")
+        let persisted = MessageOutbox.restore(from: store)
+        precondition(persisted.result.succeeded && persisted.entries?.count == 1 &&
+                     persisted.entries?.first?.admittedAt != nil &&
+                     persisted.entries?.first?.text == "first durable production message")
+        let localID = model.queuedTurns.first!.localMessageID
+        let rows = model.messageOutbox.displayMessages(excluding: model.transcript.messages)
+        precondition(rows.count == 1 && rows.first?.id == localID &&
+                     rows.first?.delivery == .queued && model.transcript.messages.isEmpty,
+                     "local message is visible without modifying confirmed history")
+        await model.load()
+        try await ModelTests.eventually { service.startCalls == 1 && model.running }
+        precondition(service.sent.first?.0 == "first durable production message")
+        precondition(model.transcript.messages.contains { $0.id == localID && $0.delivery == .accepted } &&
+                     model.messageOutbox.displayMessages(excluding: model.transcript.messages).isEmpty,
+                     "accepted bubble retains the same identity and is not duplicated")
+        precondition(model.queuedTurns.isEmpty && model.pendingSend == nil)
+        model.disconnect()
+        print("PRODUCTION_OUTBOX_PASS durable admission before real POST")
+    }
+
+    // Real composer path: canonical service accepts several followers while
+    // the first stream is active. Persist each ID, survive restart and adopt
+    // already accepted Runs without a second submission or clearing pause.
+    do {
+        let suite = "HermesServerFIFO-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = LocalDataFileStore(instanceID: "server-fifo", accountScope: "account",
+            sessionID: "s", rootDirectory: root)
+        let store = ChatDraftStore(instanceID: "server-fifo", accountScope: "account",
+            sessionID: "s", defaults: defaults, fileStore: files)
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.draft = "first"
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
+        try await ModelTests.eventually { service.pendingCanonicalStart != nil }
+        model.draft = "second"
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted && service.startCalls == 0 &&
+                     model.queuedTurns.map(\.text) == ["first", "second"],
+                     "local acceptance must not wait for the first POST receipt")
+        service.holdCanonicalStart = false
+        let continuation = service.pendingCanonicalStart
+        service.pendingCanonicalStart = nil
+        continuation?.resume()
+        try await ModelTests.eventually { model.streamID == "run-1" && model.running }
+        var fifoProbes = 0
+        try await ModelTests.eventually {
+            fifoProbes += 1
+            if fifoProbes == 1 || fifoProbes % 1000 == 0 {
+                let states = model.queuedTurns.map { "\($0.delivery.rawValue):\($0.acceptedRunID ?? "-")" }
+                print("FIFO_DIAGNOSTIC states=\(states) posts=\(service.startCalls) canDeliver=\(model.canSendWhileRunning) run=\(model.observedRun.label) pending=\(model.submissionDisposition.label) store=\(model.outboxStorageHealth.label) pendingReceipt=\(model.pendingSend != nil) paused=\(model.queueAutomaticDispatchPaused) userPause=\(model.queueUserPaused) recoveryPause=\(model.queueRecoveryPaused) submittingFIFO=\(model.serverQueueDeliveryID != nil) readonly=\(model.readOnly) reconciling=\(model.reconciling) sendingControl=\(model.sendingWhileRunning) error=\(model.error ?? "-")")
+            }
+            return model.queuedTurns.map(\.acceptedRunID) == ["run-2"]
+        }
+        model.draft = "third"
+        let thirdAccepted = await model.acceptMessage()
+        precondition(thirdAccepted)
+        try await ModelTests.eventually { model.queuedTurns.map(\.acceptedRunID) == ["run-2", "run-3"] }
+        precondition(service.active == "run-1" && model.activeTurnRecovery?.runID == "run-1" &&
+                     service.startCalls == 3 && service.canonicalSubmissionKeys.count == 3 &&
+                     Set(service.canonicalSubmissionKeys).count == 3,
+                     "queued admission must keep distinct submission keys and not overwrite the active Run")
+        precondition(MessageOutbox.restore(from: store).entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
+        model.setQueueAutomaticDispatchPaused(true)
+        let protected = model.queuedTurns
+        let durableBefore = store.loadQueuedResult()
+        precondition(durableBefore.result.succeeded && durableBefore.value != nil)
+        let restoredBefore = MessageOutbox.restore(from: store)
+        precondition(restoredBefore.result.succeeded && restoredBefore.entries?.map(\.acceptedRunID) == ["run-2", "run-3"])
+        // Colliding durable identities must never survive an Outbox write
+        // or a cold restore, even when the UI row IDs are distinct.
+        for field in ["submission_key", "accepted_run_id"] {
+            var colliding = protected
+            if field == "submission_key" {
+                colliding[1].submissionKey = colliding[0].submissionKey
+            } else {
+                colliding[1].acceptedRunID = colliding[0].acceptedRunID
+            }
+            precondition(ChatSendQueueCodec.encode(colliding) == nil)
+            precondition(!MessageOutbox.persist(colliding, to: store).succeeded)
+            let durableAfter = store.loadQueuedResult()
+            precondition(durableAfter.result.succeeded && durableAfter.value == durableBefore.value,
+                         "invalid mutation must preserve every byte of the last durable queue")
+            precondition(MessageOutbox.restore(from: store).entries == restoredBefore.entries,
+                         "rejected writes must not change restored receipts")
+            // Bypass the checked writer to simulate a corrupt on-disk snapshot.
+            let valid = ChatSendQueueCodec.encode(protected)!
+            var object = try JSONSerialization.jsonObject(with: valid) as! [String: Any]
+            var rows = object["items"] as! [[String: Any]]
+            rows[1][field] = rows[0][field]
+            object["items"] = rows
+            let corrupted = try JSONSerialization.data(withJSONObject: object)
+            precondition(ChatSendQueueCodec.decode(corrupted) == nil)
+        }
+        model.removeQueuedTurn(id: protected[0].id)
+        model.setQueuedTurns([])
+        precondition(model.queuedTurns == protected, "locally deleting a server admission cannot cancel it")
+        model.disconnect()
+
+        let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await reopened.load()
+        try await ModelTests.eventually { reopened.streamID == "run-1" && reopened.running }
+        precondition(reopened.queueUserPaused)
+        for index in 1...3 {
+            service.active = nil
+            service.frames.append(SSEFrame(event: "stream_end",
+                data: "{\"status\":\"completed\",\"output\":\"answer \(index)\"}",
+                id: "finish-\(index)"))
+            if index < 3 {
+                try await ModelTests.eventually { reopened.streamID == "run-\(index + 1)" && reopened.running }
+            } else {
+                try await ModelTests.eventually { !reopened.running && reopened.activeTurnRecovery == nil }
+            }
+        }
+        precondition(service.startCalls == 3 && service.adoptedFIFO == ["run-2", "run-3"] &&
+                     reopened.queuedTurns.isEmpty && reopened.queueUserPaused,
+                     "observe accepted followers despite pause, without any additional POST")
+        reopened.disconnect()
+        print("PRODUCTION_SERVER_FIFO_PASS multiple receipts survive restart and are adopted without replay")
+    }
+
+    // Exercise the production steer receipt and restart, not legacy steer.
+    for (outcome, fromQueue) in ["accepted", "refused", "unknown"].flatMap({ outcome in
+        [(outcome, false), (outcome, true)]
+    }) {
+        let suite = "HermesSteerReceipt-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ChatDraftStore(instanceID: "steer", accountScope: "account",
+            sessionID: "s", defaults: defaults, fileStore: LocalDataFileStore(
+                instanceID: "steer", accountScope: "account", sessionID: "s", rootDirectory: root))
+        let service = SendSafetyService()
+        let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        await model.load()
+        model.draft = "first"
+        let first = await model.acceptMessage()
+        precondition(first)
+        try await ModelTests.eventually { model.running && service.startCalls == 1 && model.queuedTurns.isEmpty }
+        model.sendMode = fromQueue ? .queue : .steer
+        if fromQueue { model.setQueueAutomaticDispatchPaused(true) }
+        service.admittedSteerResult = outcome == "refused" ? .refused : .accepted
+        service.failAdmittedSteer = outcome == "unknown"
+        model.draft = "guidance"
+        let accepted = await model.acceptMessage()
+        precondition(accepted && model.draft.isEmpty && service.admittedSteers.isEmpty)
+        if fromQueue {
+            let turn = model.queuedTurns[0]
+            precondition(turn.isWaiting && model.canSteerQueuedTurn(id: turn.id))
+            let stale = await model.steerQueuedTurn(id: "a row no longer in the queue")
+            precondition(!stale && service.admittedSteers.isEmpty)
+            service.onAdmittedSteer = {
+                let saved = MessageOutbox.restore(from: store).entries?.first
+                precondition(saved?.id == turn.id && saved?.steerRunID == "run-1",
+                             "queue conversion must preserve durable message and Run identity before Steer")
+            }
+            let converted = await model.steerQueuedTurn(id: turn.id)
+            precondition(converted && model.queueUserPaused)
+        } else {
+            precondition(MessageOutbox.restore(from: store).entries?.first?.steerRunID == "run-1")
+        }
+        try await ModelTests.eventually { !model.sendingWhileRunning && service.admittedSteers.count == 1 }
+        precondition(service.admittedSteers[0].0 == "s" &&
+                     service.admittedSteers[0].1 == "run-1" && service.startCalls == 1)
+        if outcome == "accepted" { precondition(model.queuedTurns.isEmpty) }
+        else if outcome == "refused" {
+            precondition(model.queuedTurns.first?.steerRunID == nil && model.queuedTurns.first?.isWaiting == true)
+        } else {
+            precondition(model.queuedTurns.first?.steerRunID == "run-1" &&
+                         model.queuedTurns.first?.delivery == .uncertain)
+        }
+        model.disconnect()
+        let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+        if outcome == "unknown", let turn = reopened.queuedTurns.first {
+            precondition(turn.steerRunID == "run-1" && turn.delivery == .uncertain)
+            let retry = await reopened.prepareQueuedTurnForRetry(id: turn.id)
+            precondition(!retry && service.admittedSteers.count == 1 && service.startCalls == 1)
+        }
+        reopened.disconnect()
+    }
+    print("PRODUCTION_STEER_PASS exact Run receipt, explicit refusal, lost response and restart")
+
     // Recovery and enqueue must never silently override a user's pause.
     do {
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "paused-queue", api: service)
         await model.load()
-        model.setQueueAutomaticDispatchPaused(true)
         model.draft = "initial"; _ = await model.send()
+        model.setQueueAutomaticDispatchPaused(true)
         model.sendMode = .queue
         model.draft = "queued"; _ = await model.send()
         precondition(model.queueUserPaused && model.queueAutomaticDispatchPaused,
@@ -607,6 +1154,22 @@ import Foundation
         precondition(!model.commitQueuedTurnEdit(id: second.id, composerText: "  "))
         model.cancelQueuedTurnEdit(id: second.id)
         precondition(model.queuedTurns[1] == second)
+        precondition(model.queueEditingTurnID == nil && !model.queueUserPaused,
+                     "cancelling an editor releases only its own lease, not a user pause")
+        model.setQueueAutomaticDispatchPaused(true)
+        precondition(model.beginQueuedTurnEdit(id: second.id) != nil)
+        model.cancelQueuedTurnEdit(id: second.id)
+        precondition(model.queueEditingTurnID == nil && model.queueUserPaused,
+                     "closing the queue editor preserves the independent user pause")
+        model.setQueueAutomaticDispatchPaused(false)
+        precondition(model.beginQueuedTurnEdit(id: second.id) != nil)
+        // ChatQueueManager disappearance only detaches its view. It must not
+        // call cancelQueuedTurnEdit or otherwise clear this runtime lease.
+        precondition(model.queueEditingTurnID == second.id)
+        precondition(model.queuedTurns[1] == second)
+        precondition(ChatQueueDispatchPlan.make(turns: model.queuedTurns,
+            completedStreamID: "exact-run", paused: false, editing: true) == .blocked)
+        model.cancelQueuedTurnEdit(id: second.id)
         var unknown = second
         unknown.delivery = .uncertain
         model.setQueuedTurns([unknown])
@@ -692,8 +1255,8 @@ import Foundation
         let status = ChatQueueStatus(turns: [waitingA, submitting, uncertain, waitingB])
         precondition(status.total == 4 && status.waiting == 2
                      && status.submitting == 1 && status.uncertain == 1)
-        precondition(status.summary == "2 条待发送 · 1 条正在提交 · 1 条待核对")
-        precondition(status.compactSummary == "4 条 · 1 条待核对")
+        precondition(status.summary == "2 条待发送 · 1 条正在提交 · 1 条发送结果未确认")
+        precondition(status.compactSummary == "4 条 · 1 条发送结果未确认")
         let prioritized = ChatQueueOrdering.prioritize(
             [waitingA, submitting, uncertain, waitingB])
         precondition(prioritized.map(\.id) == [
@@ -747,8 +1310,9 @@ import Foundation
         model.disconnect()
     }
 
-    // A restored queue is paused so relaunching the App cannot silently post a
-    // turn before the user sees it. Manual dispatch still works.
+    // A restored active Run blocks network mutation until authoritative history
+    // verifies it. A durable, never-submitted admission remains visible and can
+    // then use the Outbox dispatcher.
     do {
         let suite = "HermesQueuePause-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -766,11 +1330,19 @@ import Foundation
             ["id": "original-answer", "role": "assistant", "content": "completed while away"]
         ]
         let restored = NativeChatModel(sessionID: "queue", api: nextService, draftStore: store)
-        precondition(restored.queueAutomaticDispatchPaused)
+        precondition(!restored.canSend && restored.queuedTurns.first?.text == "wait" &&
+                     nextService.startCalls == 0,
+                     "restored execution stays behind the network gate before history verification")
         await restored.load()
+        precondition(restored.conversationStore.executionAuthorityVerified &&
+                     restored.queueRecoveryPaused &&
+                     nextService.startCalls == 0 &&
+                     restored.queuedTurns.first?.text == "wait",
+                     "history verification records authority while recovered Run settlement keeps the row paused")
         restored.markQueuedTurnForManualDispatch(id: restored.queuedTurns[0].id)
         let sent = await restored.flushQueuedIfNeeded()
-        precondition(sent && nextService.sent.last?.0 == "wait")
+        precondition(sent && nextService.startCalls == 1 && nextService.sent.last?.0 == "wait",
+                     "the exact manual dispatch performs the restored row's only POST")
         restored.disconnect()
     }
 
@@ -915,23 +1487,38 @@ import Foundation
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = ChatDraftStore(instanceID: "instance", accountScope: "account",
                                    sessionID: "queue-evidence-absent", defaults: defaults)
-        let turn = ChatQueuedTurn(
-            id: "restart-absent", text: "send once", attachments: [],
-            composerText: "send once", origin: .userInput,
-            automaticAfterStreamID: nil, delivery: .submitting,
-            historyEnd: 1, knownIDs: ["older"], submittedAt: 1_700_000_000)
-        store.saveQueued(ChatSendQueueCodec.encode([turn]))
+        let turnData = try JSONSerialization.data(withJSONObject: [
+            "version": 4,
+            "items": [[
+                "id": "restart-absent", "text": "send once",
+                "composer_text": "send once", "attachments": [],
+                "system_placeholder": false, "automatic_after_stream_id": NSNull(),
+                "delivery": "waiting", "history_end": 1, "known_ids": ["older"],
+                "submitted_at": 1_700_000_000
+            ]]
+        ])
+        precondition(store.saveQueued(turnData).succeeded)
         let service = SendSafetyService()
+        service.canonicalFIFO = true
         service.historyRows = [
             ["id": "older", "role": "user", "content": "previous"]
         ]
         let model = NativeChatModel(sessionID: "queue-evidence-absent",
                                     api: service, draftStore: store)
+        precondition(model.queuedTurns.first?.delivery == .uncertain &&
+                     model.queuedTurns.first?.admission == .legacyRestored,
+                     "a pre-admission reservation restores as uncertain instead of a ready row")
         let ready = await model.prepareQueuedTurnForRetry(id: "restart-absent")
-        precondition(ready && model.queuedTurns.first?.delivery == .waiting)
+        precondition(ready && model.queuedTurns.first?.delivery == .waiting &&
+                     model.queuedTurns.first?.admission.isAdmitted == true &&
+                     model.queuedTurns.first?.submittedAt == nil &&
+                     model.queuedTurns.first?.historyEnd == nil &&
+                     model.queuedTurns.first?.knownIDs.isEmpty == true,
+                     "proven absence atomically creates a fresh admitted request")
         precondition(service.startCalls == 0, "reconciliation itself never POSTs")
         let sent = await model.flushQueuedIfNeeded()
-        precondition(sent && service.startCalls == 1 && service.sent.last?.0 == "send once")
+        precondition(sent && service.startCalls == 1 && service.admittedStartCalls == 1 &&
+                     service.sent.last?.0 == "send once")
         precondition(model.queuedTurns.isEmpty)
         model.disconnect()
     }
@@ -951,6 +1538,32 @@ import Foundation
         let ready = await model.prepareQueuedTurnForRetry(id: turn.id)
         precondition(!ready && model.queuedTurns.isEmpty && service.startCalls == 0 && service.historyCalls == 4,
                      "three contiguous history pages plus head verification prove delivery without POST")
+        model.disconnect()
+    }
+
+    // Migrated unkeyed receipts use content-only pagination, not one
+    // status GET per page. A changed Run at the final head revokes proof.
+    for changesRun in [false, true] {
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.historyPageSize = 60
+        service.activateOnOlderPage = changesRun
+        service.historyRows = [["id": "older", "role": "user", "content": "previous"],
+            ["id": "old-accepted", "role": "user", "content": "migrated queue"]]
+        service.historyRows += (0..<145).map {
+            ["id": "assistant-\($0)", "role": "assistant", "content": "step \($0)"]
+        }
+        let model = NativeChatModel(sessionID: "independent-proof", api: service)
+        let turn = ChatQueuedTurn(id: "legacy-proof", text: "migrated queue", attachments: [],
+            composerText: "migrated queue", origin: .userInput, automaticAfterStreamID: nil,
+            delivery: .uncertain, historyEnd: 1, knownIDs: ["older"], submittedAt: 1_700_000_000)
+        model.setQueuedTurns([turn])
+        let ready = await model.prepareQueuedTurnForRetry(id: turn.id)
+        precondition(!ready && service.startCalls == 0 && service.historyCalls == 4 &&
+                     service.runEvidenceCalls == 2,
+                     "pagination reads content only, with two exact head authority checks")
+        precondition(model.queuedTurns.isEmpty == !changesRun,
+                     "a changed Run must preserve the uncertain receipt")
         model.disconnect()
     }
 
@@ -977,6 +1590,10 @@ import Foundation
         precondition(service.historyCalls == 0 && service.startCalls == 0,
                      "a legacy record without boundary evidence stays fail-closed")
         precondition(model.error?.contains("旧版本") == true)
+        let dispatched = await model.dispatchSelectedQueuedTurn(id: "legacy")
+        precondition(!dispatched && service.startCalls == 0 &&
+                     model.queuedTurns.first?.admission == .legacyRestored,
+                     "an evidence-free legacy POST cannot be migrated into a new request")
         let edited = model.updateQueuedTurn(id: "legacy", text: "edited around the check")
         precondition(!edited && model.queuedTurns.first?.text == "old",
                      "an uncertain legacy turn cannot be edited around reconciliation")
@@ -1048,6 +1665,7 @@ import Foundation
         let service = SendSafetyService(); service.holdSteer = true
         let model = NativeChatModel(sessionID: "steer-lock", api: service)
         await model.load(); model.draft = "first"; _ = await model.send()
+        model.sendMode = .steer
         model.draft = "guide"
         let first = Task { await model.send() }
         try await ModelTests.eventually { service.pendingSteer != nil }
@@ -1081,11 +1699,11 @@ import Foundation
         service.frames.append(SSEFrame(event: "cancel", data: "{}", id: "cancel"))
         try await ModelTests.eventually { !model.running && !model.reconciling }
         precondition(service.startCalls == 1 && model.queuedText == "wait")
-        model.draft = "a new explicit turn"; _ = await model.send()
-        service.completeCurrentTurn(id: "new-turn-end")
-        try await ModelTests.eventually { !model.running && !model.reconciling }
-        precondition(service.startCalls == 2 && model.queuedText == "wait",
-                     "a later unrelated completion cannot dispatch a queue held after cancellation")
+        model.draft = "a new explicit turn"; let accepted = await model.send()
+        precondition(accepted && model.queuedTurns.map(\.text) == ["wait", "a new explicit turn"],
+                     "new messages are accepted in FIFO order behind the held queue")
+        precondition(service.startCalls == 1,
+                     "accepting a new message must not bypass a queue held after cancellation")
         model.disconnect()
     }
 
@@ -1115,15 +1733,109 @@ import Foundation
         restored.disconnect()
     }
 
+    // A waiting row persisted before request admission stays readable but
+    // cannot create a PendingSend or POST until an explicit action atomically
+    // migrates it to the current admission contract.
+    do {
+        let legacyData = try JSONSerialization.data(withJSONObject: [
+            "version": 4,
+            "items": [[
+                "id": "legacy-waiting", "text": "old queued message",
+                "composer_text": "old queued message", "attachments": [],
+                "system_placeholder": false, "automatic_after_stream_id": NSNull(),
+                "delivery": "waiting", "history_end": 0, "known_ids": [],
+                "submitted_at": NSNull()
+            ]]
+        ])
+        let successRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesLegacyAdmission-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: successRoot) }
+        let successFiles = LocalDataFileStore(
+            instanceID: "legacy-admission", accountScope: "account",
+            sessionID: "legacy-admission", rootDirectory: successRoot)
+        let successStore = ChatDraftStore(
+            instanceID: "legacy-admission", accountScope: "account",
+            sessionID: "legacy-admission", fileStore: successFiles)
+        precondition(successStore.saveQueued(legacyData).succeeded)
+        let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.beforeAdmittedStart = {
+            let persisted = MessageOutbox.restore(from: successStore).entries?.first
+            let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self,
+                from: successStore.loadPending().value!)
+            let key = pending.submissionKey
+            precondition(persisted?.admission.isAdmitted == true &&
+                         persisted?.delivery == .submitting &&
+                         persisted?.submittedAt.map({
+                             abs($0 - pending.createdAt) <= 0.000_001
+                         }) == true &&
+                         persisted?.submissionKey == pending.submissionKey &&
+                         key != nil && RunSubmissionIdentity.valid(key!),
+                         "legacy migration is durable before the admitted POST")
+        }
+        let model = NativeChatModel(sessionID: "legacy-admission",
+                                    api: service, draftStore: successStore)
+        await model.load()
+        precondition(model.queuedTurns.first?.admission == .legacyRestored &&
+                     model.queueAutomaticDispatchPaused)
+        precondition(ChatQueueDispatchPlan.make(
+            turns: model.queuedTurns, completedStreamID: nil,
+            paused: model.queueAutomaticDispatchPaused) == .admissionRequired(index: 0))
+        let blockedFlush = await model.flushQueuedIfNeeded()
+        precondition(!blockedFlush && service.startCalls == 0 && model.pendingSend == nil,
+                     "ordinary queue dispatch fails closed before legacy admission")
+        let migrated = await model.dispatchSelectedQueuedTurn(id: "legacy-waiting")
+        precondition(migrated && service.admittedStartCalls == 1 && service.startCalls == 1 &&
+                     !model.queueRecoveryPaused &&
+                     model.queuedTurns.isEmpty && model.pendingSend == nil,
+                     "explicit legacy admission uses only the admitted POST owner")
+        service.beforeAdmittedStart = nil
+        model.disconnect()
+
+        let failureRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesLegacyAdmissionFailure-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: failureRoot) }
+        let failQueueWrite = failureRoot.appendingPathComponent("fail-queue-write")
+        let failureFiles = LocalDataFileStore(
+            instanceID: "legacy-admission-failure", accountScope: "account",
+            sessionID: "legacy-admission-failure", rootDirectory: failureRoot,
+            destinationReadBackVerifier: { url, data in
+                if url.lastPathComponent.hasPrefix("queue-"),
+                   FileManager.default.fileExists(atPath: failQueueWrite.path) { return false }
+                return (try? Data(contentsOf: url)) == data
+            })
+        let failureStore = ChatDraftStore(
+            instanceID: "legacy-admission-failure", accountScope: "account",
+            sessionID: "legacy-admission-failure", fileStore: failureFiles)
+        precondition(failureStore.saveQueued(legacyData).succeeded)
+        try Data().write(to: failQueueWrite)
+        let failureService = SendSafetyService()
+        let failedModel = NativeChatModel(sessionID: "legacy-admission-failure",
+                                          api: failureService, draftStore: failureStore)
+        await failedModel.load()
+        let failedMigration = await failedModel.dispatchSelectedQueuedTurn(id: "legacy-waiting")
+        let durableLegacy = MessageOutbox.restore(from: failureStore).entries?.first
+        precondition(!failedMigration && failureService.startCalls == 0 &&
+                     failedModel.pendingSend == nil &&
+                     failedModel.queuedTurns.first?.admission == .legacyRestored &&
+                     durableLegacy?.admission == .legacyRestored &&
+                     durableLegacy?.submittedAt == nil &&
+                     failureStore.loadPending().value == nil,
+                     "failed admission migration preserves the legacy row and sends nothing")
+        failedModel.disconnect()
+    }
+
     // Explicit manual queue actions must never dispatch a stale row's sibling.
     do {
         let service = SendSafetyService()
         let model = NativeChatModel(sessionID: "queue-exact-selection", api: service)
         await model.load()
         let first = ChatQueuedTurn(id: "first", text: "first", attachments: [],
-            composerText: "first", origin: .userInput, automaticAfterStreamID: nil)
+            composerText: "first", origin: .userInput, automaticAfterStreamID: nil,
+            admittedAt: 1)
         let second = ChatQueuedTurn(id: "second", text: "second", attachments: [],
-            composerText: "second", origin: .userInput, automaticAfterStreamID: nil)
+            composerText: "second", origin: .userInput, automaticAfterStreamID: nil,
+            admittedAt: 2)
         model.setQueuedTurns([first, second])
         let stale = await model.dispatchSelectedQueuedTurn(id: "removed")
         let wrongFirst = await model.flushQueuedIfNeeded(expectedTurnID: "second")
@@ -1347,20 +2059,30 @@ import Foundation
     // 删了就只剩两种坏选择：当没发（可能重复执行）或永久卡住。
     do {
         let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
         let model = NativeChatModel(sessionID: "queue-clear", api: service)
-        await model.load(); model.draft = "active"; _ = await model.send()
-        model.sendMode = .queue
-        model.draft = "waiting-one"; _ = await model.send()
-        model.draft = "waiting-two"; _ = await model.send()
+        await model.load()
 
-        // 手工把第一条标成「正在提交」，模拟 POST 在途。
-        // 不能走 `setQueuedTurns`：那个入口本身就会拒绝含 `.submitting` 的新数组
-        // （那是它的另一条既有守卫），所以这里直接改模型持有的队列。
-        precondition(model.queuedTurns.count == 2)
+        // Use the production admission path and suspend its network step. The
+        // persisted row is genuinely `.submitting`; the test never writes the
+        // read-only Outbox projection directly.
+        model.draft = "active"
+        let firstAccepted = await model.acceptMessage()
+        precondition(firstAccepted)
+        model.setQueueAutomaticDispatchPaused(true)
+        model.draft = "waiting-one"
+        let secondAccepted = await model.acceptMessage()
+        precondition(secondAccepted && model.queuedTurns.count == 2)
+        model.setQueueAutomaticDispatchPaused(false)
+        try await ModelTests.eventually {
+            service.pendingCanonicalStart != nil &&
+                model.queuedTurns.first?.delivery == .submitting
+        }
+        model.setQueueAutomaticDispatchPaused(true)
         let inFlight = model.queuedTurns[0]
-        model.queuedTurns[0].delivery = .submitting
         precondition(model.queuedTurns[0].delivery == .submitting,
-                     "the test fixture could not mark a turn as submitting")
+                     "the production path must expose the durable in-flight row")
 
         // 清空全部：必须整体拒绝，而不是静默清空。
         model.setQueuedTurns([])
@@ -1373,7 +2095,12 @@ import Foundation
 
         // 在途项结束后（POST 有了结果，delivery 回到 waiting），清空应当恢复可用。
         // 这验证了拒绝是「因为确实在途」而不是永久锁死。
-        model.queuedTurns[0].delivery = .waiting
+        service.pendingCanonicalStart?.resume()
+        service.pendingCanonicalStart = nil
+        try await ModelTests.eventually {
+            model.queuedTurns.count == 1 &&
+                model.queuedTurns.first?.id != inFlight.id
+        }
         model.setQueuedTurns([])
         precondition(model.queuedTurns.isEmpty,
                      "once nothing is in flight, clearing works (got \(model.queuedTurns.count) rows)")
@@ -1388,7 +2115,7 @@ import Foundation
     // `activeStreamID == nil` 时直接 idle 返回，绕过完成计数与队列 flush 判定：
     // 一旦误判，`canSend` 变真，排队的那条被自动发出，两个轮次并发。
     do {
-        let service = RecoveryService()
+        let service = SendSafetyRecoveryService()
         service.throwsOnDisconnect = true
         // 断线时服务端把 run 摘掉（active 归 nil），但历史里没有 assistant 消息：
         // 既没有 active stream，也无法证实上一轮已结束。
@@ -1484,12 +2211,12 @@ import Foundation
             composerText: "same", origin: .userInput, automaticAfterStreamID: nil,
             delivery: .uncertain, historyEnd: 0, knownIDs: [], submittedAt: 1)
         model.setQueuedTurns([queued])
-        model.pendingSend = NativeChatModel.PendingSend(id: "unrelated", text: "same",
+        model.restorePendingSendForTesting(NativeChatModel.PendingSend(id: "unrelated", text: "same",
             attachments: [], composerText: "same", historyEnd: 0, knownIDs: [],
-            createdAt: 1, origin: .userInput)
+            createdAt: 1, origin: .userInput))
         let receipt = ActiveTurnRecovery(runID: "accepted", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "earlier", queuedTurnID: queued.id)
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         precondition(model.settleAcceptedReceipt(receipt))
         precondition(model.pendingSend?.id == "unrelated" && model.queuedTurns.isEmpty)
         precondition(model.clearPendingSend(expectedID: "earlier") == false)
@@ -1510,7 +2237,7 @@ import Foundation
         let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
         await model.load()
         model.setQueuedTurns([ChatQueuedTurn(id: "keyed-queue", text: "queued", attachments: [],
-            composerText: "queued", origin: .userInput, automaticAfterStreamID: nil)])
+            composerText: "queued", origin: .userInput, automaticAfterStreamID: nil, admittedAt: 1)])
         service.beforeStart = {
             let pending = try! JSONDecoder().decode(NativeChatModel.PendingSend.self, from: store.loadPending().value!)
             let queue = ChatSendQueueCodec.decode(store.loadQueuedResult().value!)!
@@ -1537,17 +2264,17 @@ import Foundation
             delivery: .uncertain, historyEnd: 0, knownIDs: [], submittedAt: 1,
             submissionKey: key)
         model.setQueuedTurns([queued])
-        model.pendingSend = NativeChatModel.PendingSend(id: "same-pending", text: "same",
+        model.restorePendingSendForTesting(NativeChatModel.PendingSend(id: "same-pending", text: "same",
             attachments: [], composerText: "same", historyEnd: 0, knownIDs: [],
-            createdAt: 1, origin: .userInput, queuedTurnID: queued.id, submissionKey: key)
+            createdAt: 1, origin: .userInput, queuedTurnID: queued.id, submissionKey: key))
         var receipt = ActiveTurnRecovery(runID: "run", historyEnd: 0, knownIDs: [],
             text: "same", attachmentPaths: [], pendingSendID: "same-pending",
             queuedTurnID: queued.id, submissionKey: other)
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         precondition(!model.settleAcceptedReceipt(receipt) && model.queuedTurns == [queued] &&
                      model.pendingSend?.submissionKey == key)
         receipt.submissionKey = key
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         precondition(model.settleAcceptedReceipt(receipt) && model.queuedTurns.isEmpty && model.pendingSend == nil)
         model.disconnect()
     }
@@ -1556,25 +2283,32 @@ import Foundation
     // recovery evidence; the warning expires on a successful mutation.
     do {
         let service = SendSafetyService()
+        service.canonicalFIFO = true
+        service.holdCanonicalStart = true
         let model = NativeChatModel(sessionID: "queue-clear-feedback", api: service)
         await model.load()
-        let pending = ChatQueuedTurn(id: "submitting-queue", text: "keep",
-            attachments: [image], composerText: "keep", origin: .userInput,
-            automaticAfterStreamID: nil)
-        model.setQueuedTurns([pending])
-        model.queuedTurns[0].delivery = .submitting
+        model.draft = "keep"
+        let accepted = await model.acceptMessage(attachments: [image])
+        precondition(accepted)
+        try await ModelTests.eventually {
+            service.pendingCanonicalStart != nil &&
+                model.queuedTurns.first?.delivery == .submitting
+        }
+        let pending = model.queuedTurns[0]
         model.setQueuedTurns([])
         precondition(model.queuedTurns.count == 1
                      && model.queuedTurns[0].id == pending.id
                      && model.queuedTurns[0].attachments == [image])
         precondition(model.queueClearRefusal?.contains("正在发送") == true,
                      "in-flight refusal must be visible to queue UI")
-        model.queuedTurns[0].delivery = .waiting
+        service.pendingCanonicalStart?.resume()
+        service.pendingCanonicalStart = nil
+        try await ModelTests.eventually { model.queuedTurns.isEmpty }
         model.setQueuedTurns([])
         precondition(model.queuedTurns.isEmpty && model.queueClearRefusal == nil,
                      "a successful clear retires stale refusal feedback")
         model.setQueueAutomaticDispatchPaused(true)
-        model.gate.pending = .awaitingDecision // An unresolved POST owns the recovery lock.
+        model.submissionDisposition = .awaitingDecision // An unresolved POST owns the recovery lock.
         model.pauseQueueForRecovery()
         model.setQueueAutomaticDispatchPaused(false)
         precondition(model.queueRecoveryPaused && model.queueAutomaticDispatchPaused
@@ -1591,7 +2325,7 @@ import Foundation
 
     // Cold recovery rebuilds approval and clarification cards only from a
     // complete, exact-Run Gateway snapshot. Missing capability preserves known
-    // cards; an explicit empty set removes them; malformed state keeps sending locked.
+    // cards; an explicit empty set removes them; malformed state pauses delivery.
     do {
         let service = SendSafetyService()
         service.active = "run-1"
@@ -1661,15 +2395,101 @@ import Foundation
         precondition(model.pendingApprovals.count == 1
                      && model.pendingClarifies.count == 2
                      && model.uncertain && model.queueRecoveryPaused,
-                     "partial projection preserves existing prompts and locks sending")
+                     "partial projection preserves existing prompts and pauses delivery")
 
         try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
             frames: [], hasIncompleteControl: true)))
-        precondition(model.uncertain && model.queueRecoveryPaused
-                     && model.notice?.contains("暂时未能完整加载") == true,
-                     "incomplete control data fails closed and preserves the send lock")
+        precondition(model.pendingApprovals.count == 1 && model.pendingClarifies.count == 2
+                     && model.uncertain && model.queueRecoveryPaused,
+                     "incomplete control data preserves known prompts and pauses delivery")
+        precondition(model.notice?.contains("暂时无法完整加载") == true,
+                     "the incomplete control notice explains why delivery is paused")
+        precondition(model.canAcceptMessage, "incomplete controls still allow local admission")
+        let previousPosts = service.startCalls
+        model.draft = "Saved while controls are incomplete"
+        let admitted = await model.acceptMessage()
+        precondition(admitted && model.draft.isEmpty
+                     && model.queuedTurns.last?.text == "Saved while controls are incomplete",
+                     "local admission keeps the message in the outbox")
+        let dispatched = await model.flushQueuedIfNeeded()
+        precondition(!dispatched && service.startCalls == previousPosts,
+                     "incomplete controls prevent a new POST")
+        precondition(model.submissionDisposition == .none,
+                     "an incomplete control read must not invent an unresolved delivery")
+        model.setQueueAutomaticDispatchPaused(true)
+        model.pauseQueueForRecovery()
+        model.draft = "A second durable queue proof while controls stay incomplete"
+        let secondAdmission = await model.acceptMessage()
+        precondition(secondAdmission && model.pendingControlsAreIncomplete &&
+                     model.messageOutbox.recoveryPaused,
+                     "a successful queue write cannot retire recovery pause owned by incomplete current-Run controls")
+        try model.applySnapshot(try snapshot(GatewayPendingControlSnapshot(
+            frames: [], hasIncompleteControl: false)))
+        precondition(!model.pendingControlsAreIncomplete && model.queueRecoveryPaused && model.queueUserPaused,
+                     "an exact complete control read clears only its own pause reason")
+        model.resumeQueueAfterRecovery()
+        precondition(!model.queueRecoveryPaused && model.queueAutomaticDispatchPaused,
+                     "clearing recovery never clears a user's saved pause")
         model.disconnect()
     }
 
     print("SEND_SAFETY_PASS complete queue payload, no overwrite, persistence, steer lock, interrupt verification, cancellation, approval identity and clarify reply contract")
+}
+
+
+@MainActor private func testStagedOutboxAttachments() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let files = LocalDataFileStore(instanceID: "staged", accountScope: "account", sessionID: "s", rootDirectory: root)
+    let store = ChatDraftStore(instanceID: "staged", accountScope: "account", sessionID: "s", fileStore: files)
+    let service = SendSafetyService()
+    var batch = AttachmentBatch(sessionID: "s")
+    _ = try batch.append(name: "first.txt", mime: "text/plain", data: Data("one".utf8))
+    _ = try batch.append(name: "second.txt", mime: "text/plain", data: Data("two".utf8))
+    let draft = batch.persistedValue
+    let encodedDraft = try JSONEncoder().encode(draft)
+    precondition(store.saveAttachmentDraft(encodedDraft).succeeded)
+    let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+    model.readOnly = true
+    let accepted = await model.acceptMessage(localAttachments: draft)
+    precondition(accepted && service.startCalls == 0 && service.uploadedNames.isEmpty &&
+        model.queuedTurns.count == 1)
+    let row = model.queuedTurns[0]
+    precondition(row.stagedAttachments.count == 2 && row.attachments.isEmpty &&
+        store.loadAttachmentDraft().value == nil)
+    let restored = MessageOutbox.restore(from: store)
+    precondition(restored.result.succeeded && restored.entries?.count == 1)
+    var restoredRow = restored.entries![0]
+    // Foundation JSONSerialization can round an epoch Double by one ULP
+    // on Linux; all request and attachment identities must still match exactly.
+    precondition(abs(restoredRow.admittedAt! - row.admittedAt!) < 0.000001)
+    restoredRow.admittedAt = row.admittedAt
+    precondition(restoredRow == row)
+    let staged = try JSONDecoder().decode(OutboxAttachmentStage.self,
+        from: store.loadOutboxAttachment(turnID: row.id).value!)
+    precondition(staged.batch == draft && staged.turnID == row.id)
+    model.disconnect()
+
+    let reopened = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+    reopened.readOnly = false
+    service.failUploadName = "second.txt"
+    let dispatched = await reopened.flushQueuedIfNeeded(expectedTurnID: row.id)
+    precondition(!dispatched && service.startCalls == 0 &&
+        service.uploadedNames == ["first.txt", "second.txt"])
+    precondition(reopened.queuedTurns.first?.stagedAttachments == row.stagedAttachments)
+    let partial = try JSONDecoder().decode(OutboxAttachmentStage.self,
+        from: store.loadOutboxAttachment(turnID: row.id).value!)
+    guard case .ready = partial.batch.items[0].state else { preconditionFailure("first receipt lost") }
+    precondition(partial.batch.items[0].data.isEmpty && partial.batch.items[1].data == Data("two".utf8))
+    reopened.disconnect()
+
+    let retry = NativeChatModel(sessionID: "s", api: service, draftStore: store)
+    retry.readOnly = false
+    service.failUploadName = nil
+    let sent = await retry.flushQueuedIfNeeded(expectedTurnID: row.id)
+    precondition(sent && service.startCalls == 1 &&
+        service.uploadedNames == ["first.txt", "second.txt", "second.txt"] &&
+        service.sent.first?.1.map(\.name) == ["first.txt", "second.txt"])
+    precondition(store.loadOutboxAttachment(turnID: row.id).value == nil)
+    retry.disconnect()
 }

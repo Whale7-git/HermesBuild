@@ -301,7 +301,7 @@ test(15, "导出明确限定范围与缓存状态") {
     check(doc.markdown.contains("导出时仍在生成"), "生成中的导出是快照")
 }
 test(16, "投递状态与新附件引用不会丢失") {
-    for state in [ChatDeliveryState.submitting, .accepted, .unconfirmed] {
+    for state in [ChatDeliveryState.submitting, .accepted, .unconfirmed, .queued, .outboxUncertain] {
         var message = userMessage
         message.delivery = state
         message.attachmentPaths = ["/attachments/报告.pdf", "https://example.com/raw/photo.HEIC?token=not-a-mime"]
@@ -311,7 +311,9 @@ test(16, "投递状态与新附件引用不会丢失") {
         check(doc.markdown.contains("MIME 未提供") && !doc.markdown.contains("application/pdf"), "不凭扩展名编造服务端 MIME")
         check(doc.markdown.contains("引用信息，不含文件本体"), "引用不冒充文件备份")
         if state == .unconfirmed { check(doc.markdown.contains("可能尚未送达"), "未知结果不冒充已送达") }
-        if state == .accepted { check(doc.markdown.contains("服务端已受理"), "已受理区别于未知") }
+        if state == .accepted { check(doc.markdown.contains("已提交，等待回复"), "已提交区别于未知") }
+        if state == .queued { check(doc.markdown.contains("尚未发送"), "本地待发不冒充服务端受理") }
+        if state == .outboxUncertain { check(doc.markdown.contains("不会自动重发"), "未知投递保留不重发提示") }
     }
 }
 test(17, "流式回答和进行中工具状态") {
@@ -326,15 +328,15 @@ test(17, "流式回答和进行中工具状态") {
 test(18, "完整分页与部分历史分别标注") {
     let complete = TranscriptExporter.document(title: "t", messages: [userMessage], tools: [], usage: nil,
         context: .init(completeHistory: true))
-    check(complete.markdown.contains("已分页获取至会话起点，共 1 条消息"), "只有成功到起点才说明完整范围")
+    check(complete.markdown.contains("已加载至会话起点，共 1 条消息"), "只有成功到起点才说明完整范围")
     check(!complete.markdown.contains("不保证包含完整会话"), "完整结果不混用已加载提示")
     let partial = TranscriptExporter.document(title: "t", messages: [userMessage], tools: [], usage: nil,
         context: .init(partialReason: "达到分页上限"))
     check(partial.markdown.contains("属于部分历史") && partial.markdown.contains("达到分页上限"), "保留部分原因")
-    check(!partial.markdown.contains("已分页获取至会话起点"), "不把上限当成完整")
+    check(!partial.markdown.contains("已加载至会话起点"), "不把上限当成完整")
     let invalidComplete = TranscriptExporter.document(title: "t", messages: [userMessage], tools: [], usage: nil,
         context: .init(cached: true, generating: true, completeHistory: true))
-    check(!invalidComplete.markdown.contains("已分页获取至会话起点"), "缓存或生成中不能声称完整")
+    check(!invalidComplete.markdown.contains("已加载至会话起点"), "缓存或生成中不能声称完整")
 }
 
 if failures == 0 {

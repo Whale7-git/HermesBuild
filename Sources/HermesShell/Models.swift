@@ -90,11 +90,8 @@ struct AuthStatus: Decodable {
     }
 }
 
-/// 一个实例的后端形态。
-///
-/// - `webui`：原有的 WebUI 通道（cookie 登录，附件 + 模型目录 + 会话全在这边）。
-/// - `gateway`：直连 Hermes 网关（Bearer API key）。会话与聊天走网关，
-///   只有附件上传和模型目录回落到配套的 WebUI（见 `webuiBaseURL`）。
+/// 持久化实例的历史连接形态。生产网络只使用 `gateway`；`webui` 仅用于
+/// 识别旧配置并保留本地数据，不能用于创建旧协议连接。
 enum BackendKind: String, Codable, CaseIterable, Identifiable {
     case webui
     case gateway
@@ -103,14 +100,14 @@ enum BackendKind: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .webui: return "WebUI"
+        case .webui: return "旧版连接"
         case .gateway: return "网关直连"
         }
     }
 
     var hint: String {
         switch self {
-        case .webui: return "浏览器同款通道，附件与模型目录都在这边"
+        case .webui: return "旧连接已停用；原配置和本地数据保留"
         case .gateway: return "直连 Hermes 网关，分支会带上完整历史"
         }
     }
@@ -120,12 +117,11 @@ struct HermesInstance: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var baseURL: String
-    /// 后端形态。老实例解码时缺这个键 → webui，保证升级不改变既有行为。
-    var backend: BackendKind = .webui
-    /// 网关模式的 Bearer 密钥。WebUI 模式不用。
+    /// 后端形态。老实例缺少这个键时解码为 webui，以阻止旧地址被当成 Gateway。
+    var backend: BackendKind = .gateway
+    /// 网关模式的 Bearer 密钥。旧实例的该字段仅作元数据保留，不用于网络认证。
     var apiKey: String = ""
-    /// 网关模式下附件上传与模型目录的回落地址（必须是 WebUI）。
-    /// 留空则该网关实例不支持附件与模型目录。
+    /// 旧配置的配套地址，仅用于无损读取元数据。生产附件和模型目录均走 Gateway。
     var webuiBaseURL: String = ""
     /// 网关容器里对应 WebUI `~/.hermes` 的路径。
     ///
@@ -140,7 +136,7 @@ struct HermesInstance: Identifiable, Codable, Hashable {
     static let invalidPlaceholderBaseURL = "https://invalid.invalid"
 
     init(id: UUID = UUID(), name: String, baseURL: String,
-         backend: BackendKind = .webui, apiKey: String = "", webuiBaseURL: String = "",
+         backend: BackendKind = .gateway, apiKey: String = "", webuiBaseURL: String = "",
          gatewayDataPath: String = "") {
         self.id = id
         self.name = name
@@ -160,7 +156,7 @@ struct HermesInstance: Identifiable, Codable, Hashable {
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         baseURL = try c.decode(String.self, forKey: .baseURL)
-        // 老版本没有这三个键：缺 backend 一律当 webui，保持原行为不变。
+        // 老版本没有这些键：缺 backend 一律当 webui，禁止旧 URL 成为新连接。
         backend = try c.decodeIfPresent(BackendKind.self, forKey: .backend) ?? .webui
         apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
         webuiBaseURL = try c.decodeIfPresent(String.self, forKey: .webuiBaseURL) ?? ""

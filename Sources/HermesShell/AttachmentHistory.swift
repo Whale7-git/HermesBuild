@@ -1,21 +1,13 @@
 import Foundation
 
-/// 附件请求的认证方式。
-///
-/// WebUI 用登录 cookie（由 `HTTPCookieStorage` 自动附加），网关只认
-/// `Authorization: Bearer`（见 `api_server._check_auth`：它完全不看 cookie）。
-/// 附件下载器原先只带 cookie，于是网关实例每次下载都 401。
-///
-/// 定义在这个文件里是因为它是唯一同时被 `appstate`（带 `HermesBackend`、
-/// 不带附件模型）与 `attachments`（带附件模型、不带 `HermesBackend`）
-/// 两个编译清单包含的文件。放到任何一边都会让另一边「cannot find type in scope」。
+/// Authorization for anonymous resources and scoped Gateway file requests.
 struct AttachmentAuthorization: Sendable, Equatable {
     /// Bearer identity must survive a temporarily missing/empty API key.
-    /// A nil header alone must never downgrade a Gateway to WebUI cookie mode.
+    /// Distinguish a missing Gateway key from an anonymous request.
     var header: String?
     var requiresBearer: Bool = false
 
-    static let cookieOnly = AttachmentAuthorization(header: nil, requiresBearer: false)
+    static let anonymous = AttachmentAuthorization(header: nil, requiresBearer: false)
 
     static func bearer(_ token: String) -> AttachmentAuthorization {
         let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)

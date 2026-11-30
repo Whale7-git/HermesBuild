@@ -6,11 +6,11 @@ struct ChatRowCell: View {
     let item: ChatRowItem
     var actionsEnabled: Bool = false
     /// 后端能力表：决定「分支」这类入口是可用、禁用还是根本不支持。
-    var capabilities: BackendCapabilities = .webUI
+    var capabilities: BackendCapabilities = .gateway
     var baseURL: URL? = nil
     var sessionID: String = ""
     /// 附件预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var attachmentAuthorization: AttachmentAuthorization = .cookieOnly
+    var attachmentAuthorization: AttachmentAuthorization = .anonymous
     /// 纯图占位标记的账号作用域；空串时不做隐藏（保守）。
     var placeholderScope: String = ""
     /// 图片比例快照（会话内冻结）与其作用域。
@@ -27,10 +27,9 @@ struct ChatRowCell: View {
     /// 消息内查找：渲染后文本的检索词，以及本行内第 N 个命中为当前项。
     var findQuery: String = ""
     var activeFindOrdinal: Int? = nil
-    /// 投递未确认时的动作行接线；默认空实现，现有调用点不需要改动。
+    /// 投递未确认时的动作行接线；同步入口由页面顶部提示条唯一承担。
     var canResendPending: Bool = false
     var pendingBusy: Bool = false
-    var onReconcilePending: (String) -> Void = { _ in }
     var onResendPending: (String) -> Void = { _ in }
     var onDiscardPending: (String) -> Void = { _ in }
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -107,22 +106,13 @@ struct ChatRowCell: View {
         .id(item.id)
     }
 
-    /// 投递未确认时的动作行：核对 / 重发 / 放弃。仅 unconfirmed 出现。
+    /// 旧发送记录在用户气泡下只提供结果说明后的重试和隐藏动作。
     private func deliveryActions(for message: ChatMessage) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
             : AnyLayout(HStackLayout(spacing: 12))
         return layout {
-            Button("核对状态") { onReconcilePending(message.id) }
-                .font(.caption.weight(.medium))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
-                .foregroundStyle(AppTheme.action)
-                .accessibilityLabel("核对这条消息的投递状态")
-                .disabled(pendingBusy)
-
-            Button("重发") { onResendPending(message.id) }
+            Button("重试发送") { onResendPending(message.id) }
                 .font(.caption.weight(.medium))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
@@ -130,19 +120,20 @@ struct ChatRowCell: View {
                 .foregroundStyle(AppTheme.action)
                 .disabled(!canResendPending)
                 .opacity(canResendPending ? 1 : 0.45)
-                .accessibilityLabel("重发这条消息")
+                .accessibilityLabel("重试发送这条消息")
                 .accessibilityHint(canResendPending
-                    ? "重新提交这条未确认的消息"
-                    : "先核对状态，确认后台没有这条消息后才可重发")
+                    ? "已确认这条消息未送达"
+                    : "可在页面顶部同步发送状态，确认未送达后重试")
 
-            // 放弃不是破坏性操作，用次要色而非红色。
-            Button("放弃") { onDiscardPending(message.id) }
+            // The legacy action hides the local bubble and keeps unresolved evidence.
+            Button("隐藏") { onDiscardPending(message.id) }
                 .font(.caption.weight(.medium))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .accessibilityLabel("放弃这条未确认的消息")
+                .accessibilityLabel("隐藏本机的消息记录")
+                .accessibilityHint("只从当前聊天界面隐藏，不会撤回消息")
                 .disabled(pendingBusy)
         }
     }
@@ -173,7 +164,7 @@ struct ChatRowCell: View {
 /// 用户气泡下方的投递三态小字。动作行由 `ChatRowCell` 在 unconfirmed 时补在下方。
 private struct ChatDeliveryStatusLine: View {
     let delivery: ChatDeliveryState
-    /// 后台已核对没有这条消息，允许重发时换一个更积极的文案。
+    /// 已确认未送达后才提示可重试。
     var canResend: Bool = false
 
     var body: some View {
@@ -186,17 +177,17 @@ private struct ChatDeliveryStatusLine: View {
     private var title: String {
         switch delivery {
         case .confirmed: return ""
+        case .queued: return "已保存 · 等待发送"
+        case .outboxUncertain: return "发送结果未确认 · 在待发送列表中处理"
         case .submitting: return "提交中…"
-        case .accepted: return "已受理"
-        case .unconfirmed: return canResend ? "历史未发现 · 可重发" : "结果待核对 · 草稿已保留"
+        case .accepted: return "已提交，等待回复"
+        case .unconfirmed: return canResend ? "未送达 · 可重试" : "尚未确认送达"
         }
     }
 
-    /// VoiceOver 需要先听到「结果待核对」这一前缀，再补充它意味着什么。
     private var spokenLabel: String {
-        guard delivery == .unconfirmed else { return title }
-        let base = "结果待核对，发送结果尚未确认，请刷新历史后核对"
-        return canResend ? "\(base)。后台已核对没有这条消息，可以重发" : base
+        guard delivery == .unconfirmed && !canResend else { return title }
+        return "尚未确认送达。同步状态操作在页面顶部提示条。"
     }
 }
 
@@ -226,7 +217,6 @@ struct ChatStatusSnapshot: Equatable {
 /// 底部状态区：思考过程、正在执行、提示。随消息一起滚动，不压住正文。
 struct ChatStatusFooter: View {
     let state: ChatStatusSnapshot
-    let webURL: URL?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -240,13 +230,7 @@ struct ChatStatusFooter: View {
                 }
             }
             if let notice = state.notice {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(notice).font(.footnote).foregroundStyle(.secondary)
-                    if let webURL,
-                       notice.contains("审批") || notice.contains("补充信息") {
-                        Link("在浏览器处理", destination: webURL).font(.footnote)
-                    }
-                }
+                Text(notice).font(.footnote).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

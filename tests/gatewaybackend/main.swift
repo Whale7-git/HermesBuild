@@ -24,7 +24,13 @@ actor ConcurrencyProbe {
     var statusCode = 200
     var unknownResolutionSupported = false
     var advertisedIdempotency: [String: Any]?
+    var acceptedRunBody: [String: Any] = [
+        "run_id": "run-fixture", "session_id": "s", "status": "queued"
+    ]
+    var echoesStartRunSessionID = true
     var capabilityCode = 200
+    var postFailures: [Int] = []
+    var loseCapabilityAfterPost = false
     var unknownAdmission: String?
     var unknownGeneration: Int?
     var resolutionResponseCode = 200
@@ -35,6 +41,7 @@ actor ConcurrencyProbe {
     var frames: [SSEFrame] = []
     var manySessions = false
     var modelCode = 401
+    var sessionListCode = 200
     var uploadCode = 200
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
@@ -64,7 +71,24 @@ actor ConcurrencyProbe {
                     "bytes": 4, "mime": "text/plain", "is_image": false]
             code = uploadCode
         } else if url.path == "/v1/runs", request.httpMethod == "POST" {
-            body = ["run_id": "run-fixture", "status": "queued"]
+            if !postFailures.isEmpty {
+                let failureCode = postFailures.removeFirst()
+                if loseCapabilityAfterPost { advertisedIdempotency = nil }
+                if failureCode == 0 { throw URLError(.networkConnectionLost) }
+                code = failureCode
+                body = ["error": ["message": "scripted refusal"]]
+            } else {
+                var accepted = acceptedRunBody
+                if echoesStartRunSessionID,
+                   accepted["session_id"] is String,
+                   let requestBody = request.httpBody,
+                   let requestRoot = (try? JSONSerialization.jsonObject(with: requestBody))
+                       as? [String: Any],
+                   let requestedSessionID = requestRoot["session_id"] as? String {
+                    accepted["session_id"] = requestedSessionID
+                }
+                body = accepted
+            }
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
             if let statusOutput { body["output"] = statusOutput }
@@ -82,6 +106,7 @@ actor ConcurrencyProbe {
             let slice = Array(rows.dropFirst(start).prefix(limit))
             body = ["session_id": "s", "data": slice, "pagination": ["returned": slice.count]]
         } else if url.path == "/api/sessions" {
+            code = sessionListCode
             let start = Int(q["offset"] ?? "0")!, limit = Int(q["limit"] ?? "200")!
             let total = manySessions ? 451 : 0
             var data: [[String: Any]] = start < total ? (start..<min(total, start + limit)).map { ["id": "s\($0)", "title": "session \($0)", "pinned": false] } : []
@@ -111,6 +136,109 @@ actor ConcurrencyProbe {
     @MainActor static func main() async throws {
         var checks = 0
         func check(_ value: Bool, _ why: String) { checks += 1; precondition(value, why) }
+        // Exercise actual GatewayBackend transport. A fixture returns the
+        // same accepted run for replay; verify body/header/URL byte identity.
+        for scenario in ["durable", "memory", "old", "conflict", "expired",
+                         "revoked", "twice", "retired"] {
+            let transport = FixtureTransport()
+            transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+            transport.postFailures = [0]
+            if scenario == "memory" {
+                transport.advertisedIdempotency?["durable"] = false
+            }
+            if scenario == "old" { transport.capabilityCode = 404 }
+            if scenario == "conflict" { transport.postFailures = [409] }
+            if scenario == "expired" { transport.advertisedIdempotency?["retention_seconds"] = 1 }
+            if scenario == "revoked" { transport.loseCapabilityAfterPost = true }
+            if scenario == "twice" { transport.postFailures = [0, 0] }
+            let defaults = UserDefaults(suiteName: "replay-" + UUID().uuidString)!
+            let service: any NativeChatService = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport,
+                runStore: GatewayRunStore(scope: "replay|fixture", defaults: defaults))
+            do {
+                let run = try await service.startAdmittedNativeTurn(sessionID: "s",
+                    text: "same request", attachments: [], reasoningEffort: "high",
+                    submissionKey: "fixture-admission", isCurrent: {
+                        scenario != "retired" || transport.requests.filter { $0.httpMethod == "POST" }.isEmpty
+                    })
+                check(scenario == "durable" && run == "run-fixture", "only a proven replay succeeds")
+            } catch {
+                check(scenario != "durable", "durable replay must recover a lost receipt")
+            }
+            let posts = transport.requests.filter { $0.httpMethod == "POST" }
+            check(posts.count == (["durable", "twice"].contains(scenario) ? 2 : 1),
+                  "bounded replay count: " + scenario)
+            if posts.count == 2 {
+                check(posts[0].url == posts[1].url && posts[0].httpBody == posts[1].httpBody &&
+                      posts[0].allHTTPHeaderFields == posts[1].allHTTPHeaderFields,
+                      "replay must reuse the exact original HTTP request")
+            }
+        }
+        print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
+        let fifoTransport = FixtureTransport()
+        fifoTransport.unknownResolutionSupported = true
+        fifoTransport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+        let fifoDefaults = UserDefaults(suiteName: "server-fifo-" + UUID().uuidString)!
+        let store = GatewayRunStore(scope: "server-fifo|fixture", defaults: fifoDefaults)
+        store.remember(runID: "older-active", sessionID: "s")
+        let service: any NativeChatService = GatewayBackend(
+            gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+            apiKey: "fixture-only", transport: fifoTransport, runStore: store)
+        let queued = try await service.enqueueAdmittedNativeTurn(sessionID: "s",
+            text: "follow-up", attachments: [], reasoningEffort: nil,
+            submissionKey: "stable-follow-up", isCurrent: { true })
+        check(queued == nil, "no advertised FIFO contract keeps followers on the local Outbox")
+        check(fifoTransport.requests.filter { $0.httpMethod == "POST" }.isEmpty,
+              "unproven server FIFO cannot receive an early POST")
+        check(store.runID(for: "s") == "older-active", "queue receipt cannot overwrite active Run")
+        print("GATEWAY_FIFO_FAIL_CLOSED_PASS receipt and resolution capability do not imply server FIFO")
+        do {
+            let transport = FixtureTransport()
+            transport.echoesStartRunSessionID = false
+            transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+            let defaults = UserDefaults(suiteName: "accepted-session-" + UUID().uuidString)!
+            let store = GatewayRunStore(scope: "accepted-session|fixture", defaults: defaults)
+            let service = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport, runStore: store)
+            do {
+                _ = try await service.startAdmittedNativeTurn(sessionID: "other",
+                    text: "wrong session", attachments: [], reasoningEffort: nil,
+                    submissionKey: "wrong-session-key", isCurrent: { true })
+                check(false, "an accepted response for another Session must be rejected")
+            } catch APIError.badResponse {
+                check(store.runID(for: "other") == nil,
+                      "a rejected accepted response cannot persist a Run identity")
+            }
+            check(transport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+                  "a Session identity mismatch cannot replay the accepted POST")
+        }
+        do {
+            let transport = FixtureTransport()
+            transport.acceptedRunBody = ["run_id": "run-fixture", "status": "queued"]
+            transport.advertisedIdempotency = ["supported": true, "durable": true,
+                                               "retention_seconds": 86400]
+            let defaults = UserDefaults(suiteName: "missing-session-" + UUID().uuidString)!
+            let store = GatewayRunStore(scope: "missing-session|fixture", defaults: defaults)
+            let service = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport, runStore: store)
+            do {
+                _ = try await service.startAdmittedNativeTurn(sessionID: "s",
+                    text: "missing session", attachments: [], reasoningEffort: nil,
+                    submissionKey: "missing-session-key", isCurrent: { true })
+                check(false, "an accepted response without its Session identity must be rejected")
+            } catch APIError.badResponse {
+                check(store.runID(for: "s") == nil,
+                      "a missing accepted Session cannot persist a Run identity")
+            }
+            check(transport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+                  "a missing accepted Session cannot replay the POST")
+        }
         // A caller that already parsed a page must get identical filtering
         // and identities without a second JSON deserialization.
         let page = try JSONSerialization.data(withJSONObject: [
@@ -140,12 +268,12 @@ actor ConcurrencyProbe {
         check(fallbackPage.hasMore && fallbackPage.rows.count == 2,
               "missing has_more retains page-size pagination fallback")
         let transport = FixtureTransport()
-        let suite = "HermesGatewayTests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let pageSuite = "HermesGatewayTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: pageSuite)!
+        defer { defaults.removePersistentDomain(forName: pageSuite) }
         func backend(scope: String = "instance|account") -> GatewayBackend {
             GatewayBackend(gatewayBaseURL: URL(string: "https://fixture.invalid")!, apiKey: "fixture-only",
-                           webuiBaseURL: URL(string: "https://fallback.invalid")!, transport: transport,
+                           transport: transport,
                            runStore: GatewayRunStore(scope: scope, defaults: defaults))
         }
         let first = backend()
@@ -237,7 +365,7 @@ actor ConcurrencyProbe {
                   "non-POST upload rejected before transport")
         }
         let emptyKeyBackend = GatewayBackend(gatewayBaseURL: URL(string: "https://fixture.invalid")!,
-                                             apiKey: "", webuiBaseURL: nil, transport: transport,
+                                             apiKey: "", transport: transport,
                                              runStore: GatewayRunStore(scope: "empty-key", defaults: defaults))
         let beforeEmptyKey = transport.requests.count
         do {
@@ -408,9 +536,11 @@ actor ConcurrencyProbe {
         check(rejectedResurrection == .unresolved
               && missingStore.runID(for: "s") == nil,
               "late alive response cannot resurrect a retired run")
-        check(transport.requests.filter {
+        let postsAfterRejectedResurrection = transport.requests.filter {
             $0.url?.path == "/v1/runs" && $0.httpMethod == "POST"
-        }.count == beforeProbePOSTs, "verification cannot submit a second POST")
+        }.count
+        check(postsAfterRejectedResurrection == beforeProbePOSTs,
+              "verification cannot submit a second POST")
         transport.status = "completed"
         transport.statusOutput = "recovered after tombstone"
         let confirmedHistory = try await backend(scope: missingScope).history(sessionID: "s", before: nil)
@@ -553,9 +683,12 @@ actor ConcurrencyProbe {
         let resolutionRequests = transport.requests.filter { $0.url?.path.hasSuffix("/resolve-unknown") == true }
         check(resolutionRequests.count == 1, "one explicit resolution request, never original POST replay")
         let resolutionBody = try JSONSerialization.jsonObject(with: resolutionRequests[0].httpBody!) as? [String: Any]
-        check(Set(resolutionBody?.keys.map { $0 } ?? []) == ["admission_id", "execution_generation"] &&
-              resolutionBody?["admission_id"] as? String == "admission-fixture" &&
-              resolutionBody?["execution_generation"] as? Int == 5,
+        let resolutionKeys = Set(resolutionBody?.keys.map { $0 } ?? [])
+        let resolutionAdmission = resolutionBody?["admission_id"] as? String
+        let resolutionGeneration = resolutionBody?["execution_generation"] as? Int
+        check(resolutionKeys == ["admission_id", "execution_generation"] &&
+              resolutionAdmission == "admission-fixture" &&
+              resolutionGeneration == 5,
               "wire contract contains only the confirmed admission and epoch")
         check(GatewayRunStore(scope: resolveScope, defaults: defaults).runID(for: "s") == nil,
               "terminal proof retires exact local owner")
@@ -662,22 +795,27 @@ actor ConcurrencyProbe {
         catch { check(transport.requests.count == beforeUnsupported, "archive without listing cannot hide session") }
         do { _ = try await restarted.archivedSessions(offset: 0, limit: 40); preconditionFailure("false empty archive") }
         catch { check(true, "missing archive contract explicit") }
+        let catalogRequestCount = transport.requests.count
         do { _ = try await restarted.availableModels(); preconditionFailure("catalog auth swallowed") }
-        catch { check(restarted.requiresAuthentication(after: error) && HermesAPI.modelReads == 0, "401 never falls back to another identity") }
-        // A-17：网关模式没有密码登录。空实现会让调用方以为登录态已建立，
-        // 所以这里必须抛明确错误（501），并且一条请求都不该发出去。
-        let beforeLogin = transport.requests.count
-        do {
-            try await restarted.login(password: "not-a-gateway-password")
-            preconditionFailure("A-17: gateway password login silently succeeded")
-        } catch {
-            guard let apiError = error as? APIError, case .http(let code, _) = apiError else {
-                preconditionFailure("A-17: expected an explicit 501, got \(error)")
-            }
-            check(code == 501, "A-17: gateway password login fails loudly instead of pretending to succeed")
+        catch { check(restarted.requiresAuthentication(after: error) &&
+                      transport.requests.count == catalogRequestCount + 1,
+                      "401 does not retry a different catalog or authentication path") }
+        // The sole authentication path is a Bearer-authenticated Gateway GET.
+        // Authentication failure must never turn into a cookie/password fallback.
+        for code in [200, 401, 403] {
+            transport.sessionListCode = code
+            let beforeAuth = transport.requests.count
+            let auth = try await restarted.authStatus()
+            check(auth.loggedIn == (code == 200), "Gateway reports exact authentication outcome")
+            check(auth.passwordAuthEnabled == false, "no password login is advertised")
+            check(transport.requests.count == beforeAuth + 1 &&
+                  transport.requests.last?.httpMethod == "GET" &&
+                  transport.requests.last?.url?.path == "/api/sessions" &&
+                  transport.requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-only" &&
+                  transport.requests.last?.value(forHTTPHeaderField: "Cookie") == nil,
+                  "credential verification uses only the authenticated Gateway endpoint")
         }
-        check(transport.requests.count == beforeLogin,
-              "A-17: rejected password login does not send any request")
+        transport.sessionListCode = 200
         let already = GatewayEventMap.map(SSEFrame(event: "message.interim", data: #"{"text":"commentary","already_streamed":true}"#, id: "8"))
         check(already.isEmpty, "already-streamed commentary is not duplicated")
         let snapshot = try GatewayDecode.snapshot(Data(#"{"session_id":"s","active_run_id":"r","data":[]}"#.utf8), offset: 0)
@@ -827,7 +965,7 @@ actor ConcurrencyProbe {
             guard let apiError = error as? APIError, case .http(let code, let message) = apiError else {
                 preconditionFailure("F-78: expected a readable 429, got \(error)")
             }
-            check(code == 429 && message.contains("仍未收敛"),
+            check(code == 429 && message.contains("会话列表加载超时"),
                   "F-78: budget exhaustion surfaces a readable 429 instead of a silent partial list")
         }
         check(pageLoads == GatewaySessionPaging.maxRequests,
@@ -1256,7 +1394,7 @@ actor ConcurrencyProbe {
         let streamingStore = GatewayRunStore(scope: streamingScope, defaults: defaults)
         let streamingBackend = GatewayBackend(
             gatewayBaseURL: URL(string: "https://fixture.invalid")!, apiKey: "fixture-only",
-            webuiBaseURL: URL(string: "https://fallback.invalid")!, transport: transport,
+            transport: transport,
             runStore: streamingStore)
         transport.manySessions = true
         let beforeRun = try await streamingBackend.sessions()

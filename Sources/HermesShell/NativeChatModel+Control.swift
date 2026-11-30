@@ -1,6 +1,15 @@
 import Foundation
 
 extension NativeChatModel {
+    var pendingControlsAreIncomplete: Bool {
+        guard case .active(let runID) = observedRun else { return false }
+        return incompletePendingControlsRunID == runID
+    }
+
+    private var incompletePendingControlsNotice: String {
+        "暂时无法完整加载待处理的请求，原请求已保留，新消息可以先保存。"
+    }
+
     var unknownResolutionRunID: String? {
         guard uncertain, !runtimeRetired, !suspended, !running, !stopping,
               !submitting, !loading, !syncing, !reconciling,
@@ -49,7 +58,7 @@ extension NativeChatModel {
             if handleAuthenticationFailure(error) { return false }
             // 这次 resolve 问的就是「这条 Run 到底结束没有」，resolve 失败即答案
             // 仍然未知。这是 Run 事实（A），与历史是否新鲜无关。
-            gate.observeRun(.unknown(runID: offer.runID))
+            observedRun.observe(.unknown(runID: offer.runID))
             notice = "暂时无法确认恢复结果，不会自动重复提交。请同步状态。"
             return false
         }
@@ -150,20 +159,17 @@ extension NativeChatModel {
         if incomplete {
             for pending in nextApprovals { _ = upsertPendingApproval(pending) }
             for pending in nextClarifies { _ = upsertPendingClarify(pending) }
-            // 控制面投影没读全：这是一笔**未决的本地事务**（用户还欠服务端一个
-            // 审批/澄清答复，卡片可能被答错），不是历史不新鲜。所以落 B 的
-            // `awaitingDecision`，绝不能只写 `historyFresh`——那会在卡片可能
-            // 张冠李戴的情况下放开输入栏。
-            // 已有更强的未决事实（核对在途 / 已受理未退休）时不降级：那两种
-            // 状态都不许把界面引向「重发」，而 `awaitingDecision` 会。
-            if gate.pending == .none || gate.pending == .absent {
-                gate.pending = .awaitingDecision
-            }
-            pauseQueueForRecovery()
-            notice = "还有需要你处理的请求，暂时未能完整加载。已保留原请求，暂不能发送。"
+            // This is an incomplete read of one Run; delivery records
+            // and user pause remain owned by the Outbox.
+            incompletePendingControlsRunID = runID
+            notice = incompletePendingControlsNotice
             return
         }
 
+        if incompletePendingControlsRunID == runID {
+            incompletePendingControlsRunID = nil
+            if notice == incompletePendingControlsNotice { notice = nil }
+        }
         let oldApprovals = pendingApprovals.filter { $0.runID == runID }
         let oldClarifies = pendingClarifies.filter { $0.runID == runID }
         pendingApprovals.removeAll { $0.runID == runID }
@@ -181,8 +187,6 @@ extension NativeChatModel {
         }
         if pendingApprovals.isEmpty { approving = false }
         if pendingClarifies.isEmpty { clarifying = false }
-        // Only an independent, fully verified Run/POST reconciliation may
-        // clear queueRecoveryPaused. The control projection never authorizes it.
     }
 
     func removePendingClarify(requestID: String, runID: String? = nil, generation: Int? = nil) {
@@ -257,7 +261,7 @@ extension NativeChatModel {
                 recordRuntimeLog(.info, "approval", "choice=\(choice) accepted")
             case "unsupported":
                 // Unsupported response does not prove the server prompt ended.
-                notice = "这次审批需要在网页版完成，App 暂不支持。"
+                notice = "当前服务端不支持在 App 内完成这次审批。"
                 error = notice
             case "not_pending":
                 removePendingApproval(id: pending.id)
@@ -270,7 +274,7 @@ extension NativeChatModel {
             guard generation == revision, !suspended,
                   pendingApprovals.contains(pending), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "approval",
                                              "choice=\(choice) failed category=\(Self.runtimeErrorCategory(error))")
         }
@@ -332,7 +336,7 @@ extension NativeChatModel {
                 notice = nil
                 recordRuntimeLog(.info, "clarify", "answered chars=\(text.count)")
             case "unsupported":
-                notice = "这次补充信息需要在网页版填写，App 暂不支持。"
+                notice = "当前服务端不支持在 App 内回答这次请求。"
                 error = notice
             case "not_pending":
                 removePendingClarify(id: pending.id)
@@ -345,7 +349,7 @@ extension NativeChatModel {
             guard generation == revision, !suspended,
                   pendingClarifies.contains(pending), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "clarify",
                                              "answer failed category=\(Self.runtimeErrorCategory(error))")
         }
@@ -371,7 +375,7 @@ extension NativeChatModel {
         // STOP is an explicit cancellation boundary: preserve any user pause
         // and prohibit ordinary terminal-event queue dispatch from now on.
         pauseQueueForRecovery()
-        transition(to: .stopping)
+        streamActivity = .stopping
         do {
             try await api.stopNativeTurn(streamID: active)
             noteRunRecoveryState()
@@ -384,18 +388,18 @@ extension NativeChatModel {
         } catch {
             guard generation == revision, streamID == active else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             // STOP 只是请求，不是终态证据（见下方注释）；这次调用要确认的是
             // 「这条 Run 停了没有」，所以是 A。
-            gate.observeRun(.unknown(runID: active))
+            observedRun.observe(.unknown(runID: active))
             pauseQueueForRecovery()
             if let stopError = error as? ChatStopHTTPError,
                case .rejected(let code) = stopError {
                 stopRejectedStatusCode = code
-                notice = "停止请求未被接受，正在确认回复状态，暂不能发送。"
+                notice = "停止请求未被接受，正在同步回复状态。新消息可以先保存。"
             } else {
                 stopRejectedStatusCode = nil
-                notice = "停止请求结果未知，正在确认回复状态，暂不能发送。"
+                notice = "暂时无法确认是否停止，正在同步回复状态。新消息可以先保存。"
             }
             // A failed/unknown STOP response is not terminal evidence. Perform
             // a fresh GET-only check, then continue the bounded poll if needed.
@@ -422,7 +426,7 @@ extension NativeChatModel {
             case .alive:
                 stopStatusProbeFailures = 0
                 if stopAcknowledged {
-                    notice = "已请求停止，回复尚未结束，暂不能发送。"
+                    notice = "已请求停止，正在等待回复结束。新消息可以先保存。"
                 } else if stopRejectedStatusCode != nil {
                     notice = "停止请求未被接受，回复仍在进行。"
                 } else {
@@ -444,39 +448,41 @@ extension NativeChatModel {
                 unavailableRunStatusID = active
                 automaticRecoveryQuiet = false
                 // 服务端找不到这条 Run：没有终态证据，Run 的死活仍然未知。
-                // 这里故意把相位拉回 `.idle` 却保留锁——锁必须活在 gate.run 上，
+                // 这里故意把相位拉回 `.idle` 却保留锁——锁必须活在 observedRun 上，
                 // 不能靠相位代劳。
-                gate.observeRun(.unknown(runID: active))
+                observedRun.observe(.unknown(runID: active))
                 pauseQueueForRecovery()
                 streamID = nil
                 stopAcknowledged = false
-                transition(to: .idle)
+                streamActivity = .detached
                 notice = "服务暂时找不到这次任务，尚不能确认是否停止。"
                 scheduleAutomaticReconciliation()
             case .terminal(let outcome):
                 stopStatusProbeFailures = 0
-                // STOP 的探测拿到了权威终态。这是 Run 的事实，先于「这份终态
-                // 能否写进本地 receipt」成立；`output` 为 nil，因为这次 GET 只回
-                // 状态，正文在随后的历史 GET 里。
+                // Record verified STOP evidence before retiring the exact receipt.
+                // The Gateway archive keeps any status output and streamed reply.
                 guard rememberTerminalStatus(runID: active, outcome: outcome) else {
                     // 终态已经由 probe 证明（Run 事实），失败的只是「把这份终态
                     // 写进本地 receipt」：编码/写盘失败，或与已存终态冲突。
                     // 这是本地持久化（C），不是 Run 未知。
-                    gate.store = .degraded(reason: "terminalEvidence")
+                    outboxStorageHealth = .degraded(reason: "terminalEvidence")
                     pauseQueueForRecovery()
                     return
                 }
-                if finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
+                if usesProtectedRunArchive {
+                    observedRun.observe(.settled(runID: active, outcome: outcome))
+                    if !finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
+                        notice = "回复已结束，暂时无法保存最后的消息。"
+                    }
                     return
                 }
-                let finalHistory = try await recoveryHistory(sessionID: sessionID, before: nil)
+                #if !canImport(SwiftUI)
+                let finalHistory = try await readDeliveryEvidenceHead()
                 guard accepts(context), stopping, !Task.isCancelled else { return }
-                if finalizeArchivedRun(runID: active, outcome: outcome,
-                    history: finalHistory, verifiedStop: true) { return }
                 guard finalHistory.sessionID == sessionID, !finalHistory.readOnly else {
                     // 终态已落盘，缺的只是「最后一屏正文」。这是历史新鲜度（D），
                     // 刻意不进发送判定。
-                    gate.historyFresh = false
+                    historyFresh = false
                     pauseQueueForRecovery()
                     notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
                     return
@@ -505,9 +511,9 @@ extension NativeChatModel {
                     // 快照明确点名了另一条 run 就记 active；说不清就记 unknown。
                     // 两者都只关 Run 的事（A），与正文是否同步无关。
                     if case .active(let other) = finalHistory.activeRunEvidence {
-                        gate.observeRun(.active(runID: other))
+                        observedRun.observe(.active(runID: other))
                     } else {
-                        gate.observeRun(.unknown(runID: active))
+                        observedRun.observe(.unknown(runID: active))
                     }
                     pauseQueueForRecovery()
                     notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
@@ -527,19 +533,20 @@ extension NativeChatModel {
                 if outcome == .cancelled || outcome == .interrupted {
                     buffer.appendStopNotice()
                 }
-                transition(to: .idle)
-                if try !finalizeVerifiedRun(finalHistory, runID: active, outcome: outcome) {
+                streamActivity = .detached
+                if try !settleFixtureRunFromHistory(finalHistory, runID: active, outcome: outcome) {
                     scheduleAutomaticReconciliation()
                 }
+                #endif
             }
         } catch {
             guard accepts(context), stopping else { return }
             if handleAuthenticationFailure(error) { return }
-            self.error = error.localizedDescription
+            self.error = HermesErrorPresentation.userMessage(for: error)
             stopStatusProbeFailures = min(stopStatusProbeFailures + 1, 64)
             // 触发原因是读失败（GET 抛错），但断言的是「Run 是否已停」仍未知：
             // 按保守口径归 A，绝不因为一次 GET 失败就在 STOP 未确认时放开输入栏。
-            gate.observeRun(.unknown(runID: active))
+            observedRun.observe(.unknown(runID: active))
             pauseQueueForRecovery()
             notice = "暂时无法同步停止状态或最后的回复，不会重复发送消息。"
         }
@@ -615,12 +622,15 @@ extension NativeChatModel {
         sessionProvider = nil
         suspended = false
         // 登录失效是相位本身，不是叠加在相位上的事实：直接落 `.needsLogin`。
-        transition(to: .needsLogin)
+        authenticationRequired = true
+        submitting = false
+        historyReadActivity = .idle
+        streamActivity = .detached
         readOnly = true
         // 401 不能证明这笔在途 POST 没被受理，也不能证明服务端那条 Run 消失了
         // （见下方注释）：Run 的结局只能记 unknown。`.needsLogin` 相位本身已经
         // 挡住发送，这里的作用是防止别的路径误放行。
-        gate.observeRun(.unknown(runID: activeTurnRecovery?.runID))
+        observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
         // Hide the transcript and disable every mutation while unauthenticated.
         // A 401 alone does not prove the account or accepted POST disappeared.
         // AppState's explicit account retirement performs scoped deletion.
@@ -629,7 +639,7 @@ extension NativeChatModel {
         clearApproval()
         clearClarify()
         pendingAbsent = false
-        self.error = error.localizedDescription
+        self.error = HermesErrorPresentation.userMessage(for: error)
         notice = "登录状态已失效，请重新登录后读取历史。"
         // 登录失效已经把这段话的流、receipt、pending 与正文全部作废（见上），
         // 旧身份不再对应任何 Turn。对状态机而言这就是一次 reset。

@@ -79,12 +79,10 @@ struct UnifiedSessionBrowser: View {
                 accountScope: ChatHistoryIdentity.accountScope(instanceID: endpoint))
             let backend = instance.id == app.active.id && instance.baseURL == app.active.baseURL
                 ? app.api : AppState.makeBackend(for: instance)
-            let discovery = (backend as? DiscoveryProviding)?.discovery
             let search: (@MainActor (String) async throws -> [SessionSearchHit])?
-            if backend.capabilities.searchesFullBody, let discovery {
+            if backend.capabilities.searchesFullBody {
                 search = { term in
-                    await backend.syncCookiesFromWebKit()
-                    return try await discovery.searchSessions(query: term).hits
+                    try await backend.searchSessions(query: term).hits
                 }
             } else {
                 search = nil
@@ -93,7 +91,6 @@ struct UnifiedSessionBrowser: View {
                 identity: identity, instanceName: instance.name,
                 cached: app.unifiedCachedSessions(for: instance),
                 load: {
-                    await backend.syncCookiesFromWebKit()
                     return try await SessionRefreshLoader.load(api: backend, policy: .standard)
                 },
                 searchFullBody: search)
@@ -237,7 +234,7 @@ struct UnifiedSessionBrowser: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("本实例有 \(activeAttention) 项待处理")
                             .font(.subheadline.weight(.semibold))
-                        Text("打开本实例任务中心核对，不受跨实例列表筛选影响")
+                        Text("打开本实例任务中心，查看当前列表以外的会话")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -267,8 +264,8 @@ struct UnifiedSessionBrowser: View {
             HermesEmptyState(
                 symbol: "checklist",
                 title: center.failures.isEmpty ? "跨实例暂无可确认的任务" : "跨实例任务状态尚未全部确认",
-                message: "可下拉刷新各实例。Gateway 未提供 is_streaming 时，"
-                    + "未打开过的后台任务可能无法从会话列表识别；不会猜测运行状态。")
+                message: "可下拉刷新各实例。未在此设备打开过的回复可能无法显示在列表中，"
+                    + "App 不会猜测它是否仍在进行。")
                 .padding(.top, 44)
         }
         ForEach(UnifiedTaskEntry.Group.allCases, id: \.rawValue) { group in
@@ -318,7 +315,7 @@ struct UnifiedSessionBrowser: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("\(entry.record.session.displayTitle)，"
                                         + "\(entry.record.instanceName)，\(entry.status)，\(entry.evidence)")
-                    .accessibilityHint("打开此实例中的原生会话，核对并处理任务")
+                    .accessibilityHint("打开此实例中的会话，查看并处理任务")
                     .id(entry.id)
                     Divider().padding(.horizontal, AppTheme.pagePadding)
                 }
@@ -504,7 +501,7 @@ struct UnifiedSessionBrowser: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .submitLabel(.search)
-                        .accessibilityHint("WebUI 搜索正文；Gateway 仅搜索标题和摘要")
+                        .accessibilityHint("搜索会话标题和摘要")
                     if !query.isEmpty {
                         Button { query = "" } label: {
                                 Image(systemName: "xmark.circle.fill")
@@ -527,7 +524,7 @@ struct UnifiedSessionBrowser: View {
                     Text("最近运行").tag(1)
                     Text("置顶").tag(2)
                     Text("近7天").tag(3)
-                    Text("待核对").tag(4)
+                    Text("待更新").tag(4)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, AppTheme.pagePadding)
@@ -652,7 +649,7 @@ struct UnifiedSessionBrowser: View {
                                     Image(systemName: "clock.badge.questionmark")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
-                                        .accessibilityLabel("历史运行记录，状态待核对")
+                                        .accessibilityLabel("较早的任务记录，当前状态未确认")
                                 case .recentlyNotRunning, .unknown:
                                     EmptyView()
                                 }

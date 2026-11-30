@@ -14,7 +14,7 @@ struct ModelPickerView: View {
     /// A failed or unverified server read-back must remain visible in the
     /// model picker. The sheet must not dismiss before confirmation.
     var errorMessage: String? = nil
-    /// Omitted on WebUI and other backends that have no request-scoped wire.
+    /// Omitted when the current service has no request-scoped wire.
     var reasoningEffort: Binding<String>? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -60,7 +60,7 @@ struct ModelPickerView: View {
                 if catalog.options.isEmpty {
                     HermesEmptyState(symbol: "cpu",
                                      title: "没有可用模型",
-                                     message: "模型目录为空，或读取失败。请检查后端 provider 配置，然后重新读取。",
+                                     message: "模型目录为空，或读取失败。请检查服务配置，然后重新读取。",
                                      primaryTitle: "重新读取",
                                      primaryAction: { Task { await onReload() } })
                         .padding(.horizontal, 28)
@@ -107,7 +107,7 @@ struct ModelPickerView: View {
                             } header: {
                                 Text("推理强度")
                             } footer: {
-                                Text("仅用于之后发出的 Gateway Run，不修改服务端会话或全局配置。每个模型/Provider 支持的档位不同，服务端可能拒绝；不会自动重发。")
+                                Text("仅用于之后发出的回复，不修改服务端会话或全局配置。每个模型或 Provider 支持的档位不同，服务端可能拒绝；不会自动重发。")
                             }
                         }
                         if grouped.isEmpty {

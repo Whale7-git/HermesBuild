@@ -33,10 +33,10 @@ import FoundationNetworking
     let baseURL = URL(string: "https://host.example/p/default/")!
     let policy = try AttachmentPreviewPolicy(baseURL: baseURL)
     let request = try policy.downloadRequest(sessionID: "s+1", path: "/state/attachments/s1/文档.pdf", name: "文档.pdf")
-    check(request.url?.path == "/p/default/api/file/raw", "download uses authenticated raw route under prefix")
+    check(request.url?.path == "/p/default/v1/files/by-path", "download uses Gateway Files route under prefix")
     let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!
     check(query.first(where: { $0.name == "path" })?.value == "/state/attachments/s1/文档.pdf", "download passes opaque server path as query")
-    check(query.first(where: { $0.name == "session_id" })?.value == "s+1", "download carries session id")
+    check(query.first(where: { $0.name == "session_id" }) == nil, "Gateway Files never forwards legacy session query")
     check(request.value(forHTTPHeaderField: "Accept")?.contains("application/octet-stream") == true, "download accepts arbitrary bytes")
     check(policy.allows(request.url!), "policy accepts generated download URL")
     // Download path must not care whether the file is an image.
@@ -51,13 +51,14 @@ import FoundationNetworking
 
     // /api/media：取 agent 产物（/opt/data/...）用。与 file/raw 一样只允许本实例。
     let mediaRequest = try policy.mediaRequest(sessionID: "s+1", path: "/opt/data/attachments/a.zip")
-    check(mediaRequest.url?.path == "/p/default/api/media", "media request uses /api/media under prefix")
+    check(mediaRequest.url?.path == "/p/default/v1/files/by-path", "artifact uses the same Gateway Files endpoint")
     let mediaQuery = URLComponents(url: mediaRequest.url!, resolvingAgainstBaseURL: false)!.queryItems!
     check(mediaQuery.first(where: { $0.name == "path" })?.value == "/opt/data/attachments/a.zip",
           "media request passes absolute agent path as query")
-    check(mediaQuery.first(where: { $0.name == "session_id" })?.value == "s+1",
-          "media request carries escaped session id")
-    check(policy.allows(mediaRequest.url!), "policy accepts /api/media route")
+    check(mediaQuery.first(where: { $0.name == "session_id" }) == nil,
+          "artifact request does not forward legacy session id")
+    check(policy.allows(mediaRequest.url!), "policy accepts Gateway Files route")
+    check(!policy.allows(baseURL.appendingPathComponent("api/media")) && !policy.allows(baseURL.appendingPathComponent("api/file/raw")), "legacy routes cannot be used for network requests")
     rejects("media request rejects empty path") { _ = try policy.mediaRequest(sessionID: "s", path: "") }
     rejects("media request rejects control chars in path") {
         _ = try policy.mediaRequest(sessionID: "s", path: "/opt/data/a\u{0000}b")
@@ -71,11 +72,11 @@ import FoundationNetworking
     let normalized = try policy.downloadRequest(sessionID: "current-session", path: internalURL, name: "a.png")
     let normalizedQuery = URLComponents(url: normalized.url!, resolvingAgainstBaseURL: false)!.queryItems!
     check(normalizedQuery.first(where: { $0.name == "path" })?.value == "/opt/data/a+b.png", "absolute internal file URL is not wrapped as a literal server path")
-    check(normalizedQuery.first(where: { $0.name == "session_id" })?.value == "current-session", "normalized download always binds current captured session")
+    check(normalizedQuery.first(where: { $0.name == "session_id" }) == nil && normalized.url?.path == "/p/default/v1/files/by-path", "normalized download discards old session query and uses Gateway")
     let image = UploadedAttachment(name: "a.png", path: internalURL, size: 0, mime: "image/png", isImage: true)
     let normalizedImage = try policy.request(sessionID: "image-current", attachment: image)
     let imageQuery = URLComponents(url: normalizedImage.url!, resolvingAgainstBaseURL: false)!.queryItems!
-    check(imageQuery.first(where: { $0.name == "session_id" })?.value == "image-current", "normalized image discards stale URL session id")
+    check(imageQuery.first(where: { $0.name == "session_id" }) == nil && imageQuery.first(where: { $0.name == "path" })?.value == "/opt/data/a+b.png" && normalizedImage.url!.absoluteString.contains("%2B"), "normalized image discards stale session and escapes the opaque path")
     check(policy.internalFilePath(from: "https://host.example/p/default/api/file/raw?path=relative%2Ffile.png") == "relative/file.png", "approved absolute raw URL supports a relative opaque path")
     for rejected in [
         "https://host.example.evil/p/default/api/media?path=/a.png",

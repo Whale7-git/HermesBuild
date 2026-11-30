@@ -1,5 +1,10 @@
 import Foundation
 
+enum AdmittedSteerResult: Equatable, Sendable {
+    case accepted
+    case refused
+}
+
 enum ActiveRunProbe: Equatable, Sendable {
     case alive
     case terminal(RunTerminalStatus)
@@ -35,6 +40,7 @@ struct RunRecoveryCapabilities: Equatable, Sendable {
 
 @MainActor
 protocol NativeChatService:AnyObject {
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload
     func requiresAuthentication(after error: Error) -> Bool
     /// The latest run-recovery write failed, so this process can still avoid a
     /// duplicate POST but a relaunch may not know which run is active.
@@ -45,8 +51,8 @@ protocol NativeChatService:AnyObject {
     /// This is not a claim about the remote deployment's durability.
     var carriesRunSubmissionIdentity: Bool { get }
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities?
-    /// True only for a backend whose authenticated execution and content
-    /// reads are genuinely independent. Legacy WebUI keeps its own contract.
+    /// True only when authenticated execution and content reads are genuinely
+    /// independent for the current service.
     var separatesRunAndHistory: Bool { get }
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence
     func history(sessionID:String,before:Int?) async throws -> ChatSnapshot
@@ -63,6 +69,8 @@ protocol NativeChatService:AnyObject {
     func retireTerminalOutput(sessionID: String, runID: String)
     /// The Run this session already settled against a validated terminal status.
     func settledTerminalRunID(sessionID: String) -> String?
+    /// Exact persisted terminal receipt, never inferred from messages.
+    func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus?
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus)
     func restoreAcceptedRunIdentity(sessionID: String, runID: String)
     /// Explicit external user confirmation of a missing execution record.
@@ -75,7 +83,7 @@ protocol NativeChatService:AnyObject {
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe
     func startNativeTurn(sessionID:String,text:String) async throws -> String
     /// 带附件发送。必须在协议 requirement 里声明：否则调用按静态类型派发，
-    /// 只会命中 extension 的默认实现（旧实现会忽略附件），HermesAPI 的真实实现
+    /// 只会命中 extension 的默认实现（旧实现会忽略附件），GatewayBackend 的实现
     /// 永远不会被调到（protocol extension 静态派发的经典陷阱）。
     func startNativeTurn(sessionID:String,text:String,attachments:[ChatAttachmentPayload]) async throws -> String
     /// New requirement is dynamically dispatched. Non-Gateway implementations
@@ -84,10 +92,24 @@ protocol NativeChatService:AnyObject {
                          reasoningEffort:String?) async throws -> String
     func startNativeTurn(sessionID:String,text:String,attachments:[ChatAttachmentPayload],
                          reasoningEffort:String?, submissionKey:String?) async throws -> String
+    /// A new durable Outbox admission may use an exact, bounded replay
+    /// only when the actual deployment proves durable idempotency.
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String
+    /// Returns nil only when capability discovery refused before a POST.
+    /// A returned Run is durably tracked by the caller's Outbox, not the
+    /// currently displayed Run index.
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String?
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool
     func stopNativeTurn(streamID:String) async throws
     /// 运行中追加引导。nil 表示已受理；非 nil 是服务端的降级原因。
     /// 必须在协议里声明：否则调用按静态类型派发，只会命中 extension 的默认实现。
     func steerNativeTurn(sessionID:String,text:String) async throws -> String?
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult
     func streamNativeTurn(streamID:String,lastEventID:String?,onFrame:(SSEFrame) async throws -> Bool) async throws
     /// 回答服务端的审批请求。nil 表示已受理；非 nil 是降级原因（例如该后端没有
     /// 审批通道）。`choice` 用网关的取值：once / session / always / deny。
@@ -101,6 +123,21 @@ protocol NativeChatService:AnyObject {
 }
 
 extension NativeChatService {
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+        throw NativeChatServiceError.attachmentsUnsupported
+    }
+    func enqueueAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? { nil }
+    func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool { false }
+
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        return try await startNativeTurn(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
+    }
     func requiresAuthentication(after error: Error) -> Bool { false }
     var runRecoveryUnavailable: Bool { false }
     var supportsReasoningEffort: Bool { false }
@@ -121,6 +158,7 @@ extension NativeChatService {
     func runTerminalOutput(sessionID: String, runID: String) -> String? { nil }
     func retireTerminalOutput(sessionID: String, runID: String) {}
     func settledTerminalRunID(sessionID: String) -> String? { nil }
+    func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? { nil }
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {}
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {}
     func wasMissingRunReleased(sessionID: String, runID: String) -> Bool { false }
@@ -129,6 +167,8 @@ extension NativeChatService {
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe { .unknown }
     /// 未实现 steer 的服务按「不支持」处理，调用方会退回排队语义，不会静默丢弃。
     func steerNativeTurn(sessionID:String,text:String) async throws -> String? { "unsupported" }
+    func steerAdmittedNativeTurn(sessionID: String, runID: String,
+                                 text: String) async throws -> AdmittedSteerResult { .refused }
     /// 没有审批通道的服务：明确回报「不支持」，让界面提示去对应终端处理，
     /// 而不是把一个永远不会被受理的确认按钮留在屏幕上。
     func approveNativeTurn(runID:String,choice:String,requestID:String,
@@ -278,5 +318,72 @@ final class RecoveryScheduler {
         defer { running.removeValue(forKey: id); drain() }
         try Task.checkCancellation()
         return try await operation()
+    }
+}
+
+// A scoped observation of Gateway execution, never a local send-permission
+// state machine. The calling request must already have validated identity.
+enum GatewayRunObservation: Equatable, Sendable {
+    case none
+    case active(runID: String)
+    case unknown(runID: String?)
+    case settled(runID: String, outcome: RunTerminalStatus)
+
+    var isActive: Bool {
+        if case .active = self { return true }
+        return false
+    }
+    var isUnknown: Bool {
+        if case .unknown = self { return true }
+        return false
+    }
+
+    /// Same-Run late observations cannot revoke exact terminal authority.
+    mutating func observe(_ observation: Self) {
+        if case .settled(let id, _) = self {
+            switch observation {
+            case .none, .unknown(runID: nil): return
+            case .active(let incoming) where incoming == id: return
+            case .unknown(let incoming) where incoming == id: return
+            case .settled: return
+            default: break
+            }
+        }
+        self = observation
+    }
+
+    var label: String {
+        switch self {
+        case .none: return "none"
+        case .active: return "active"
+        case .unknown: return "unknown"
+        case .settled(_, let outcome): return "settled(\(outcome))"
+        }
+    }
+}
+
+// Local SSE/STOP operation only. It does not own message admission,
+// pending receipts, content reads or authentication.
+enum GatewayStreamActivity: Equatable, Sendable {
+    case detached
+    case streaming(connected: Bool)
+    case reconnecting
+    case stopping
+}
+
+/// Immutable scope captured before any awaited network operation. A callback
+/// cannot authorize a new send merely because its session still has a matching
+/// title or its HTTP request returned successfully.
+struct ChatRunContext: Equatable, Sendable {
+    let instanceScope: String
+    let sessionID: String
+    let runID: String
+    let revision: UInt
+
+    func matches(instanceScope: String, sessionID: String, runID: String?,
+                 revision: UInt, suspended: Bool) -> Bool {
+        !suspended && !self.runID.isEmpty
+            && self.instanceScope == instanceScope && self.sessionID == sessionID
+            && self.runID == runID && self.revision == revision
     }
 }

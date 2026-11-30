@@ -17,7 +17,7 @@ import FoundationNetworking
     let mediaArtifact = try policy.mediaRequest(sessionID: "s", path: agentArtifactPath)
     let gatewayArtifact = try policy.gatewayFileRequest(path: agentArtifactPath)
     check(pathQuery(mediaArtifact) == agentArtifactPath,
-          "valid absolute Agent Artifact path remains available through WebUI media")
+          "historical artifact path normalizes to Gateway Files")
     check(pathQuery(gatewayArtifact) == agentArtifactPath,
           "valid absolute Agent Artifact path remains available through Gateway Files")
     for unsafePath in [
@@ -81,8 +81,9 @@ import FoundationNetworking
     check(AttachmentImageFailurePresentation.reason(for: URLError(.timedOut)).contains("超时"),
           "preview timeout is distinguishable from HTTP and decode errors")
     let testMessage = AttachmentImageFailurePresentation.reason(for: AttachmentError.http(502))
-    check(testMessage.contains("502") && !testMessage.contains("https://"),
-          "HTTP failures include only the safe status code")
+    check(testMessage.contains("服务暂时不可用") && !testMessage.contains("502") &&
+          !testMessage.contains("https://"),
+          "HTTP failures use safe actionable copy without exposing wire details")
     let guardDelegate = AttachmentRedirectGuard()
     let session = URLSession(configuration:.ephemeral)
     defer { session.invalidateAndCancel() }

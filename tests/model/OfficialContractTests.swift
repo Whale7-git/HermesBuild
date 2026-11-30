@@ -12,13 +12,17 @@ extension ModelTests {
         expect(RunTerminalStatus(rawValue: "unknown") == nil, "unknown is not terminal evidence")
         expect(RunTerminalStatus(rawValue: "started") == nil, "started is not terminal evidence")
         for outcome in [RunTerminalStatus.completed, .failed, .cancelled, .interrupted] {
-            var gate = SendGate(run: .settled(runID: "r", outcome: outcome), historyFresh: false)
-            expect(!gate.blocksNewTurn, "verified terminal is independent of content freshness")
-            gate.pending = .acceptedUnretired
-            expect(gate.blocksNewTurn, "unretired submission must remain locked")
-            gate.pending = .none
-            gate.store = .degraded(reason: "test")
-            expect(gate.blocksNewTurn, "failed durable handoff must remain locked")
+            let model = NativeChatModel(sessionID: "contract", api: DeliveryPolicyService())
+            model.conversationStore.executionAuthorityVerified = true
+            model.readOnly = false
+            model.observedRun = .settled(runID: "r", outcome: outcome)
+            model.historyFresh = false
+            expect(model.canSend && model.canAcceptMessage, "verified terminal is independent of content freshness")
+            model.submissionDisposition = .acceptedUnretired
+            expect(!model.canSend && model.canAcceptMessage, "unretired receipt blocks POST, not admission")
+            model.submissionDisposition = .none
+            model.outboxStorageHealth = .degraded(reason: "test")
+            expect(!model.canSend && model.canAcceptMessage, "failed durable handoff blocks POST, not admission")
         }
         // 逐步求值再断言：`feed` 是 mutating，写进 autoclosure 里会让检查顺序变得含糊。
         var parser = SSEParser()

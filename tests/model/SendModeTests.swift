@@ -59,7 +59,7 @@ func runSendModeTests() async {
         model.draft = "先跑着"
         _ = await model.send()
         precondition(model.running, "首条应进入运行态")
-        precondition(model.gate.run == .active(runID: "test-stream") &&
+        precondition(model.observedRun == .active(runID: "test-stream") &&
                      !model.uncertain && !model.canSend && model.canSendWhileRunning,
                      "live authority blocks a new POST without disabling in-run controls")
 
@@ -147,6 +147,8 @@ func runQueuePresentationTests() {
     precondition(ChatQueuedDelivery.waiting.statusLabel == nil, "waiting queue is quiet")
     precondition(ChatQueuedDelivery.submitting.statusLabel == "正在提交",
                  "submitting queue state is visible")
-    precondition(ChatQueuedDelivery.uncertain.statusLabel == "结果待核对",
+    precondition(ChatQueuedDelivery.uncertain.statusLabel == "发送结果未确认",
                  "uncertain queue state asks for attention")
+    precondition(ChatQueuedDelivery.accepted.statusLabel == "已提交，等待回复",
+                 "accepted queue state does not imply the answer is complete")
 }

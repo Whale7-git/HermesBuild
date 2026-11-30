@@ -21,39 +21,23 @@ extension AppStateTests {
     }
 
     @MainActor static func sessionRecoveryEvidenceTests() throws {
-        func snapshot(active: String? = nil, unknown: Bool = false,
-                      readOnly: Bool = false) throws -> ChatSnapshot {
-            var session: [String: Any] = [
-                "session_id": "proof-session",
-                "messages": [["role": "user", "content": "accepted"]],
-                "read_only": readOnly
-            ]
-            if let active { session["active_stream_id"] = active }
-            return try ChatSnapshot(
-                data: JSONSerialization.data(withJSONObject: session),
-                runStatusUnknown: unknown)
-        }
-        let absent = try snapshot()
-        let unknown = try snapshot(unknown: true)
-        let running = try snapshot(active: "run-original")
-        let restricted = try snapshot(readOnly: true)
         // Three scopes, twelve unresolved sessions: unattempted work wins
         // even when the first batch has already passed its cooldown.
         let keys = (0..<12).map { index in
-            SessionRecoveryCoordinator.Key(instanceID: "host-\(index % 3)",
+            DormantRuntimeAdmission.Key(instanceID: "host-\(index % 3)",
                 accountScope: "account", sessionID: "session-\(index)")
         }
         let tracked = SessionTaskObservation(signals: [.recoveryTracked])
-        precondition(SessionRecoveryCoordinator.recoverySignal(for: tracked) == .recoveryTracked)
+        precondition(DormantRuntimeAdmission.recoverySignal(for: tracked) == .recoveryTracked)
         precondition(SessionTaskCenter.summary(sessionID: "tracked", serverStreaming: false,
             observation: tracked) == nil, "internal recovery index is not a user-facing warning")
         precondition(SessionTaskCenter.persistable(tracked.signals) == [.recoveryTracked])
         let failed = SessionTaskObservation(signals: [.terminalFailed])
-        precondition(SessionRecoveryCoordinator.recoverySignal(for: failed) == nil)
+        precondition(DormantRuntimeAdmission.recoverySignal(for: failed) == nil)
         let failedSummary = SessionTaskCenter.summary(sessionID: "failed", serverStreaming: false, observation: failed)
         precondition(failedSummary?.needsAttention == true && failedSummary?.title == "任务失败")
         let cancelled = SessionTaskObservation(signals: [.terminalCancelled])
-        precondition(SessionRecoveryCoordinator.recoverySignal(for: cancelled) == nil)
+        precondition(DormantRuntimeAdmission.recoverySignal(for: cancelled) == nil)
         precondition(SessionTaskCenter.summary(sessionID: "cancelled", serverStreaming: false,
             observation: cancelled)?.title == "任务已取消")
         let occupied = [(instance: "one", session: "a"), (instance: "one", session: "b")]
@@ -63,27 +47,27 @@ extension AppStateTests {
             globalLimit: 4, instanceLimit: 2))
         precondition(!RecoveryScheduler.mayAdmit(instance: "one", session: "a", active: occupied,
             globalLimit: 4, instanceLimit: 3))
-        let first = SessionRecoveryCoordinator.eligibleKeys(keys, attempted: [:], now: 100)
+        let first = DormantRuntimeAdmission.eligibleKeys(keys, attempted: [:], now: 100)
         precondition(first.count == 5)
         let attempted = Dictionary(uniqueKeysWithValues: first.map { ($0, 100.0) })
-        let second = SessionRecoveryCoordinator.eligibleKeys(keys, attempted: attempted, now: 161)
+        let second = DormantRuntimeAdmission.eligibleKeys(keys, attempted: attempted, now: 161)
         precondition(second.count == 5 && Set(first).isDisjoint(with: Set(second)))
         let secondAttempts = attempted.merging(
             Dictionary(uniqueKeysWithValues: second.map { ($0, 161.0) })) { _, new in new }
-        let third = SessionRecoveryCoordinator.eligibleKeys(keys, attempted: secondAttempts, now: 222)
+        let third = DormantRuntimeAdmission.eligibleKeys(keys, attempted: secondAttempts, now: 222)
         precondition(Set(first + second + third) == Set(keys))
-        precondition(SessionRecoveryCoordinator.eligibleKeys(first, attempted: attempted,
+        precondition(DormantRuntimeAdmission.eligibleKeys(first, attempted: attempted,
             now: 101).isEmpty)
-        let coordinator = SessionRecoveryCoordinator()
+        var coordinator = DormantRuntimeAdmission()
         let backend = HermesAPI(baseURL: "https://recovery-admission.test")
-        let candidates = keys.map { SessionRecoveryCoordinator.Candidate(
+        let candidates = keys.map { DormantRuntimeAdmission.Candidate(
             key: $0, observation: tracked, api: backend) }
-        var rejected: [SessionRecoveryCoordinator.Key] = []
+        var rejected: [DormantRuntimeAdmission.Key] = []
         coordinator.schedule(candidates: candidates, limit: 1, now: 100,
             isEligible: { key, _, _ in key != first[0] },
             onRestore: { candidate in rejected.append(candidate.key); return false })
         precondition(rejected == [first[1]], "ineligible work cannot consume the admission slot")
-        var admitted: [SessionRecoveryCoordinator.Key] = []
+        var admitted: [DormantRuntimeAdmission.Key] = []
         coordinator.schedule(candidates: candidates, limit: 1, now: 101,
             isEligible: { key, _, _ in key != first[0] },
             onRestore: { candidate in admitted.append(candidate.key); return true })
@@ -97,27 +81,15 @@ extension AppStateTests {
         precondition(admitted.last == first[1], "rejected admission has no cooldown")
         print("RECOVERY_ADMISSION_PASS bounded batch, rejected admission retry and cooldown")
 
-        precondition(SessionRecoveryCoordinator.canRetireAcceptedReceipt(
-            from: absent, sessionID: "proof-session"), "verified absent allows read-only reconciliation")
-        precondition(!SessionRecoveryCoordinator.canRetireAcceptedReceipt(
-            from: unknown, sessionID: "proof-session"),
-            "failed status lookup must not retire a durable accepted Run")
-        precondition(!SessionRecoveryCoordinator.canRetireAcceptedReceipt(
-            from: running, sessionID: "proof-session"),
-            "a running Run must preserve its durable receipt")
-        precondition(!SessionRecoveryCoordinator.canRetireAcceptedReceipt(
-            from: restricted, sessionID: "proof-session"),
-            "read-only history cannot retire a durable accepted Run")
-        precondition(!SessionRecoveryCoordinator.canRetireAcceptedReceipt(
-            from: absent, sessionID: "other-session"),
-            "cross-session history cannot retire a durable accepted Run")
-        print("TASK_RECOVERY_EVIDENCE_PASS active, absent, unknown, read-only and wrong-session")
+        // Exact Run retirement is now exclusively covered by the real
+        // NativeChatModel recovery and STOP regression suite. This policy
+        // has no authority to retire a receipt based on a history snapshot.
     }
 
     @MainActor static func taskCacheTests() async throws {
         try sessionRecoveryEvidenceTests()
-        let a = HermesInstance(name: "Cache A", baseURL: "https://task-cache-a.test")
-        let b = HermesInstance(name: "Cache B", baseURL: "https://task-cache-b.test")
+        let a = HermesInstance(name: "Cache A", baseURL: "https://task-cache-a.test", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name: "Cache B", baseURL: "https://task-cache-b.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a, b], credentials: credentials)
         InstanceStore.activeID = a.id
         HermesAPI.heldLists = [a.baseURL, b.baseURL]
@@ -211,8 +183,12 @@ extension AppStateTests {
         model.setSessionTaskSignals([.waitingForApproval], for: "a")
         _ = model.sessionTaskSummaries
         let priorScope = model.historyAccountScope
-        let login = Task { await model.signIn(password: "fixture-only") }
+        let login = Task { await model.updateGatewayAPIKey("rotated-fixture-key") }
         await spin { HermesAPI.pendingLists[b.baseURL] != nil }
+        precondition(model.historyAccountScope == priorScope,
+                     "do not retire local data before authenticating the new key")
+        HermesAPI.pendingLists.removeValue(forKey: b.baseURL)!.resume(returning: rows())
+        await spin { model.historyAccountScope != priorScope && HermesAPI.pendingLists[b.baseURL] != nil }
         assertTaskSnapshots(model, "account rotation whole table")
         precondition(model.historyAccountScope != priorScope && model.sessionTaskObservations.isEmpty)
         HermesAPI.pendingLists.removeValue(forKey: b.baseURL)!.resume(returning: rows())

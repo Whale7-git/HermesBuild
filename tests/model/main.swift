@@ -144,7 +144,7 @@ var transcriptPublications = 0
             "matching Run and receipt can finalize the streamed reply")
         let model = NativeChatModel(sessionID: "test", api: FakeChatService())
         model.streamID = "run-1"
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         model.buffer.messages = [ChatMessage(id: "streaming:run-1", role: "assistant",
                                             content: "visible streamed reply")]
         model.buffer.terminal = true
@@ -174,10 +174,10 @@ var transcriptPublications = 0
             runID: "test-stream", historyEnd: 1,
             knownIDs: ["retained-user"], text: "accepted POST",
             attachmentPaths: [])
-        model.activeTurnRecovery = receipt
+        model.restoreAcceptedReceiptForTesting(receipt)
         model.streamID = receipt.runID
         model.lastEventID = "sse-event-12"
-        model.transition(to: .reconnecting)
+        model.streamActivity = .reconnecting
         let renderedIDs = model.transcript.messages.map(\.id)
         let unknown = try ChatSnapshot(
             data: JSONSerialization.data(withJSONObject: [
@@ -190,12 +190,12 @@ var transcriptPublications = 0
                      && model.transcript.messages.map(\.id) == renderedIDs,
                      "unknown status cannot discard SSE cursor, stream, or transcript")
         try await eventually { service.probeCalls == 1 && model.activeRunProbeTask == nil }
-        precondition(model.phase == .reconnecting && model.uncertain && !model.canSend,
+        precondition(model.reconnecting && model.uncertain && !model.canSend,
                      "unconfirmed status must keep the original run locked")
         service.probeResult = .unresolved
         model.probeAcceptedRun(receipt)
         try await eventually { service.probeCalls == 2 && model.activeRunProbeTask == nil }
-        precondition(model.phase == .idle && !model.running && model.streamID == nil,
+        precondition(model.dispatchIdle && !model.running && model.streamID == nil,
                      "bounded 404 must retire the live UI phase, not remain reconnecting")
         precondition(model.activeTurnRecovery == receipt && model.uncertain && !model.canSend,
                      "unresolved 404 preserves accepted POST receipt and send lock")
@@ -207,25 +207,46 @@ var transcriptPublications = 0
     }
 
     @MainActor static func main() async throws {
-        try finalHistoryGateTests()
-        try await unresolvedProbeSafetyTests()
-        try await placeholderOriginTests()
-        try await cacheTests()
-        try await placeholderBindingTests()
-        try await runWindowTrimTests()
-        try await pendingRecoveryTests()
-        try await activityRecoveryTests()
-        historyClassificationTests()
-        try runSettlementTests()
-        sendGateTests()
-        officialContractTests()
-        try await automaticReconciliationTests()
-        try await runPagingBudgetTests()
-        runQueuePresentationTests()
-        await runSendModeTests()
-        try await runSendSafetyTests()
-        try await testRetiredPostCompletions()
-        try await phaseTransitionTests()
+        let group = ProcessInfo.processInfo.environment["HERMES_MODEL_GROUP"] ?? "all"
+        func selected(_ name: String) -> Bool { group == "all" || group == name }
+        if selected("recovery") {
+            try finalHistoryGateTests()
+            try await unresolvedProbeSafetyTests()
+            try await placeholderOriginTests()
+            try await cacheTests()
+            try await placeholderBindingTests()
+            try await runWindowTrimTests()
+            try await pendingRecoveryTests()
+            try await activityRecoveryTests()
+            historyClassificationTests()
+            try runSettlementTests()
+        }
+        if selected("outbox") {
+            outboxDeliveryTests()
+            try outboxTimelineOverlayTests()
+            outboxQueueMutationTests()
+            try await outboxAttachmentReceiptTests()
+            try await outboxSubmissionBoundaryTests()
+            try await acceptedRetirementBoundaryTests()
+            try await uncertainDeletionBoundaryTests()
+            try await outboxAttachmentAcceptanceTests()
+        }
+        if selected("sendsafety") {
+            officialContractTests()
+        }
+        if selected("recovery") {
+            try await automaticReconciliationTests()
+            try await runPagingBudgetTests()
+        }
+        if selected("sendsafety") {
+            runQueuePresentationTests()
+            await runSendModeTests()
+            try await runSendSafetyTests()
+            try await testCanonicalFIFOInterruptedAdmission()
+            try await testRetiredPostCompletions()
+            try await phaseTransitionTests()
+        }
+        if selected("misc") {
         let foregroundService = FakeChatService()
         let foregroundModel = NativeChatModel(sessionID:"foreground",api:foregroundService)
         await foregroundModel.load()
@@ -276,12 +297,21 @@ var transcriptPublications = 0
         await settlingModel.send()
         while !settlingService.terminalHistoryEntered { await Task.yield() }
         settlingModel.draft = "B"
-        await settlingModel.send()
-        precondition(settlingService.startCalls == 1 && !settlingModel.canSend,"terminal history must settle before permitting next send")
-        while settlingModel.reconciling { await Task.yield() }
-        precondition(settlingModel.canSend && settlingModel.draft == "B")
+        let acceptedFollowUp = await settlingModel.send()
+        precondition(acceptedFollowUp && settlingModel.draft.isEmpty &&
+                     settlingModel.queuedTurns.last?.text == "B" && settlingService.startCalls == 1,
+                     "legacy history reconciliation may delay dispatch, but cannot reject local acceptance")
+        try await eventually { !settlingModel.reconciling }
+        // The legacy dispatcher may already have consumed the exact queue
+        // entry; either way the accepted text must be represented once.
+        if settlingService.startCalls == 1 {
+            precondition(settlingModel.queuedTurns.map(\.text) == ["B"])
+            _ = await settlingModel.flushQueuedIfNeeded()
+        }
+        try await eventually { settlingService.startCalls == 2 }
+        precondition(settlingService.acceptedText == "B")
         settlingModel.disconnect()
-        print("MODEL_PASS terminal/history reconciliation holds send lock")
+        print("MODEL_PASS local acceptance during history reconciliation and actual follow-up POST")
         let resumeService = FakeChatService()
         let resumeModel = NativeChatModel(sessionID:"test",api:resumeService)
         await resumeModel.load()
@@ -618,6 +648,7 @@ var transcriptPublications = 0
         precondition(pagedModel.transcript.messages.map(\.id) == ["fresh"], "default refresh path without preserveLoadedOlder is unchanged")
         pagedModel.disconnect()
         print("MODEL_PASS resumeForeground preserves loaded older pages")
+        }
     }
 
     @MainActor static func cacheTests() async throws {
@@ -979,14 +1010,17 @@ enum CacheTestError: Error { case unauthorized }
         let oldPendingID = model.pendingSend?.id
         model.disconnect()
         // The authenticated presentation has retired this generation.
-        model.transition(to: .needsLogin)
+        model.authenticationRequired = true
+            model.submitting = false
+            model.streamActivity = .detached
+            model.historyReadActivity = .idle
         model.draft = "new unsent draft"
         let continuation = service.pending!
         service.pending = nil
         if accepted { continuation.resume(returning: "old-run") }
         else { continuation.resume(throwing: URLError(.networkConnectionLost)) }
         _ = await request.value
-        precondition(model.phase == .needsLogin && model.streamID == nil,
+        precondition(model.authenticationRequired && model.streamID == nil,
                      "retired POST cannot clear a newer authentication phase")
         precondition(model.draft == "new unsent draft",
                      "retired POST cannot delete a newer draft")
@@ -1008,14 +1042,15 @@ enum CacheTestError: Error { case unauthorized }
         // Inject the new generation/phase explicitly; callbacks arriving
         // late must not touch current stream identity even if uncancellable.
         model.streamID = "current-run"
-        model.transition(to: .streaming(connected: true))
+        model.submitting = false
+            model.streamActivity = .streaming(connected: true)
         model.draft = "new draft"
         let continuation = service.pending!
         service.pending = nil
         if accepted { continuation.resume(returning: "obsolete-run") }
         else { continuation.resume(throwing: URLError(.timedOut)) }
         _ = await request.value
-        precondition(model.phase == .streaming(connected: true)
+        precondition(model.streamConnected
                      && model.streamID == "current-run",
                      "retired POST cannot detach an unrelated active run")
         precondition(model.draft == "new draft" && service.startCalls == 1,
@@ -1030,12 +1065,15 @@ enum CacheTestError: Error { case unauthorized }
         await model.load()
         let queued = ChatQueuedTurn(id: "queued-late", text: "pending",
             attachments: [], composerText: "pending", origin: .userInput,
-            automaticAfterStreamID: nil)
+            automaticAfterStreamID: nil, admittedAt: 1)
         model.setQueuedTurns([queued])
         let dispatch = Task { await model.flushQueuedIfNeeded() }
         try await ModelTests.eventually { service.pending != nil }
         model.disconnect()
-        model.transition(to: .needsLogin)
+        model.authenticationRequired = true
+            model.submitting = false
+            model.streamActivity = .detached
+            model.historyReadActivity = .idle
         let continuation = service.pending!
         service.pending = nil
         continuation.resume(returning: "accepted-but-retired")

@@ -14,6 +14,24 @@ enum QueueEditorExitPolicy {
     }
 }
 
+struct OutboxAttachmentReference: Equatable, Codable, Sendable {
+    let id: UUID
+    let name: String
+}
+
+/// Queue delivery may start only from a durable local admission. Records from
+/// builds that predate admission remain readable, but require an explicit
+/// atomic migration before they can create a PendingSend or POST.
+enum ChatQueuedAdmission: Equatable {
+    case admitted(at: Double, reasoningEffort: String?)
+    case legacyRestored
+
+    var isAdmitted: Bool {
+        if case .admitted = self { return true }
+        return false
+    }
+}
+
 struct ChatQueuedTurn: Identifiable, Equatable {
     static let maximumCount = 20
     /// Only IDs newer than the saved history boundary matter for recovery.
@@ -42,13 +60,28 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var submittedAt: Double?
     /// Persisted before POST; optional in older version-4 records.
     var submissionKey: String?
+    /// New message admissions freeze request options before any network work.
+    /// nil identifies a pre-migration record whose options were not captured.
+    var admittedAt: Double?
+    var admittedReasoningEffort: String?
+    /// Non-nil denotes a steer receipt, not an ordinary Run submission.
+    var steerRunID: String?
+    /// A server-side FIFO admission, independent of the currently displayed Run.
+    var acceptedRunID: String?
+    /// Immutable local attachment identities; bytes live in a protected stage.
+    var stagedAttachments: [OutboxAttachmentReference] = []
+
+    var attachmentNames: [String] { attachments.map(\.name) + stagedAttachments.map(\.name) }
 
     init(id: String = "queued-" + UUID().uuidString, text: String,
          attachments: [ChatAttachmentPayload], composerText: String,
          origin: ChatSendOrigin, automaticAfterStreamID: String?,
          delivery: ChatQueuedDelivery = .waiting,
          historyEnd: Int? = nil, knownIDs: Set<String> = [],
-         submittedAt: Double? = nil, submissionKey: String? = nil) {
+         submittedAt: Double? = nil, submissionKey: String? = nil,
+         admittedAt: Double? = nil, admittedReasoningEffort: String? = nil,
+         steerRunID: String? = nil, acceptedRunID: String? = nil,
+         stagedAttachments: [OutboxAttachmentReference] = []) {
         self.id = id
         self.text = text
         self.attachments = attachments
@@ -60,16 +93,29 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.knownIDs = knownIDs
         self.submittedAt = submittedAt
         self.submissionKey = submissionKey
+        self.admittedAt = admittedAt
+        self.admittedReasoningEffort = admittedReasoningEffort
+        self.steerRunID = steerRunID
+        self.acceptedRunID = acceptedRunID
+        self.stagedAttachments = stagedAttachments
     }
 
     var isWaiting: Bool { delivery == .waiting }
+    var admission: ChatQueuedAdmission {
+        guard let admittedAt else { return .legacyRestored }
+        return .admitted(at: admittedAt, reasoningEffort: admittedReasoningEffort)
+    }
+    var requiresAdmissionMigration: Bool {
+        isWaiting && !admission.isAdmitted && submittedAt == nil &&
+            steerRunID == nil && acceptedRunID == nil
+    }
 
     /// In-place editing retains identity, attachments, ordering and the
     /// original stream gate. No change is allowed to an uncertain POST.
     func edited(composerText: String, attachmentOnlyText: String) -> ChatQueuedTurn? {
         guard isWaiting else { return nil }
         let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !typed.isEmpty || !attachments.isEmpty else { return nil }
+        guard !typed.isEmpty || !attachmentNames.isEmpty else { return nil }
         var next = self
         next.composerText = composerText
         next.text = typed.isEmpty ? attachmentOnlyText : typed
@@ -85,7 +131,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var needsReconcile: Bool { delivery == .uncertain || delivery == .submitting }
 
     var summary: String {
-        let filenames = attachments.map(\.name).joined(separator: "、")
+        let filenames = attachmentNames.joined(separator: "、")
         return filenames.isEmpty ? text : "\(text)\n附件：\(filenames)"
     }
 
@@ -168,12 +214,14 @@ enum ChatQueuedDelivery: String, Equatable {
     case waiting
     case submitting
     case uncertain
+    case accepted
 
     var statusLabel: String? {
         switch self {
         case .waiting: nil
         case .submitting: "正在提交"
-        case .uncertain: "结果待核对"
+        case .uncertain: "发送结果未确认"
+        case .accepted: "已提交，等待回复"
         }
     }
 }
@@ -184,8 +232,9 @@ struct ChatQueueStatus: Equatable {
     let waiting: Int
     let submitting: Int
     let uncertain: Int
+    let accepted: Int
 
-    var total: Int { waiting + submitting + uncertain }
+    var total: Int { waiting + submitting + uncertain + accepted }
     var needsAttention: Bool { uncertain > 0 }
     var isEmpty: Bool { total == 0 }
 
@@ -193,16 +242,19 @@ struct ChatQueueStatus: Equatable {
         var waiting = 0
         var submitting = 0
         var uncertain = 0
+        var accepted = 0
         for turn in turns {
             switch turn.delivery {
             case .waiting: waiting += 1
             case .submitting: submitting += 1
             case .uncertain: uncertain += 1
+            case .accepted: accepted += 1
             }
         }
         self.waiting = waiting
         self.submitting = submitting
         self.uncertain = uncertain
+        self.accepted = accepted
     }
 
     var summary: String {
@@ -210,18 +262,20 @@ struct ChatQueueStatus: Equatable {
         var parts: [String] = []
         if waiting > 0 { parts.append("\(waiting) 条待发送") }
         if submitting > 0 { parts.append("\(submitting) 条正在提交") }
-        if uncertain > 0 { parts.append("\(uncertain) 条待核对") }
+        if uncertain > 0 { parts.append("\(uncertain) 条发送结果未确认") }
+        if accepted > 0 { parts.append("\(accepted) 条已提交，等待回复") }
         return parts.joined(separator: " · ")
     }
 
     var compactSummary: String {
         guard !isEmpty else { return "队列为空" }
         if uncertain > 0 {
-            return "\(total) 条 · \(uncertain) 条待核对"
+            return "\(total) 条 · \(uncertain) 条发送结果未确认"
         }
         if submitting > 0 {
             return "\(total) 条 · \(submitting) 条正在提交"
         }
+        if accepted > 0 { return "\(total) 条 · \(accepted) 条已提交，等待回复" }
         return "\(total) 条待发送"
     }
 }
@@ -235,13 +289,33 @@ struct ChatQueueStatus: Equatable {
 /// Malformed records are rejected as a whole instead of silently dropping only
 /// some attachment references.
 enum ChatSendQueueCodec {
-    static let storageVersion = 4
+    static let storageVersion = 5
+
+    /// An Outbox row, submission key, and accepted Run each identify one
+    /// distinct message. Reject collisions before saving or restoring; do not
+    /// silently select one row or permit a second adoption of the same Run.
+    private static func hasUniqueIdentities(_ turns: [ChatQueuedTurn]) -> Bool {
+        let keys = turns.compactMap(\.submissionKey)
+        let runs = turns.compactMap(\.acceptedRunID)
+        let stagedIDs = turns.flatMap { $0.stagedAttachments.map(\.id) }
+        return Set(stagedIDs).count == stagedIDs.count &&
+            Set(turns.map(\.id)).count == turns.count &&
+            Set(keys).count == keys.count && Set(runs).count == runs.count
+    }
 
     static func encode(_ turns: [ChatQueuedTurn]) -> Data? {
-        guard turns.count <= ChatQueuedTurn.maximumCount else { return nil }
+        guard turns.count <= ChatQueuedTurn.maximumCount,
+              hasUniqueIdentities(turns), turns.allSatisfy({ turn in
+                  turn.stagedAttachments.isEmpty || (turn.isWaiting && turn.submittedAt == nil &&
+                      turn.admittedAt != nil && turn.steerRunID == nil && turn.acceptedRunID == nil &&
+                      turn.attachments.isEmpty && turn.stagedAttachments.count <= 8 &&
+                      turn.stagedAttachments.allSatisfy { !$0.name.isEmpty })
+              }) else { return nil }
         let records = turns.map(record)
         guard JSONSerialization.isValidJSONObject(records) else { return nil }
-        let root: [String: Any] = ["version": storageVersion, "items": records]
+        // Old readers must reject, rather than silently omit, staged files.
+        let version = turns.contains { !$0.stagedAttachments.isEmpty } ? storageVersion : 4
+        let root: [String: Any] = ["version": version, "items": records]
         guard JSONSerialization.isValidJSONObject(root) else { return nil }
         return try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
     }
@@ -257,9 +331,7 @@ enum ChatSendQueueCodec {
             let version = rawVersion.intValue
             let decoded = rawItems.compactMap { decodeTurn($0, version: version) }
             guard decoded.count == rawItems.count else { return nil }
-            // SwiftUI identifies rows by id. Reject duplicate ids instead of
-            // silently binding controls to the wrong queued turn.
-            guard Set(decoded.map(\.id)).count == decoded.count else { return nil }
+            guard hasUniqueIdentities(decoded) else { return nil }
             return decoded
         }
         // build117 persisted one turn without a version wrapper.
@@ -280,7 +352,16 @@ enum ChatSendQueueCodec {
          "history_end": turn.historyEnd ?? NSNull(),
          "known_ids": turn.knownIDs.sorted(),
          "submitted_at": turn.submittedAt ?? NSNull()]
+        if !turn.stagedAttachments.isEmpty {
+            value["staged_attachments"] = turn.stagedAttachments.map { ["id": $0.id.uuidString, "name": $0.name] }
+        }
         if let key = turn.submissionKey { value["submission_key"] = key }
+        if let run = turn.steerRunID { value["steer_run_id"] = run }
+        if let run = turn.acceptedRunID { value["accepted_run_id"] = run }
+        if let admitted = turn.admittedAt {
+            value["admitted_at"] = admitted
+            value["admitted_reasoning_effort"] = turn.admittedReasoningEffort as Any? ?? NSNull()
+        }
         return value
     }
 
@@ -304,8 +385,14 @@ enum ChatSendQueueCodec {
             .flatMap { $0.isEmpty ? nil : $0 }
         // Version 2 had no delivery field. A process cannot have restored an
         // actually in-flight turn there, so `.waiting` is the only safe default.
-        let delivery = (object["delivery"] as? String)
-            .flatMap(ChatQueuedDelivery.init(rawValue:)) ?? .waiting
+        let delivery: ChatQueuedDelivery
+        if let raw = object["delivery"] {
+            guard let name = raw as? String, let parsed = ChatQueuedDelivery(rawValue: name) else { return nil }
+            delivery = parsed
+        } else {
+            guard version < 3 else { return nil }
+            delivery = .waiting
+        }
         let historyEnd: Int?
         let knownIDs: Set<String>
         let submittedAt: Double?
@@ -340,6 +427,51 @@ enum ChatSendQueueCodec {
                   key.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
             submissionKey = key
         } else { submissionKey = nil }
+        let admittedAt: Double?
+        let admittedReasoningEffort: String?
+        if let raw = object["admitted_at"] {
+            guard let time = raw as? Double, time.isFinite, time > 0 else { return nil }
+            admittedAt = time
+            if object["admitted_reasoning_effort"] is NSNull {
+                admittedReasoningEffort = nil
+            } else if let effort = object["admitted_reasoning_effort"] as? String,
+                      ReasoningEffortPolicy.allowed(effort) {
+                admittedReasoningEffort = effort
+            } else { return nil }
+        } else {
+            guard object["admitted_reasoning_effort"] == nil else { return nil }
+            admittedAt = nil
+            admittedReasoningEffort = nil
+        }
+        let steerRunID: String?
+        if let raw = object["steer_run_id"] {
+            guard let run = raw as? String, !run.isEmpty, delivery != .waiting,
+                  attachments.isEmpty, submissionKey == nil, admittedAt != nil else { return nil }
+            steerRunID = run
+        } else { steerRunID = nil }
+        let acceptedRunID: String?
+        if let raw = object["accepted_run_id"] {
+            guard let run = raw as? String, !run.isEmpty, delivery == .accepted,
+                  submissionKey != nil, submittedAt != nil, admittedAt != nil,
+                  steerRunID == nil else { return nil }
+            acceptedRunID = run
+        } else {
+            guard delivery != .accepted else { return nil }
+            acceptedRunID = nil
+        }
+        let staged: [OutboxAttachmentReference]
+        if let raw = object["staged_attachments"] {
+            guard version >= 5, let rows = raw as? [[String: String]], !rows.isEmpty,
+                  rows.count <= 8, delivery == .waiting, submittedAt == nil,
+                  admittedAt != nil, steerRunID == nil, acceptedRunID == nil,
+                  attachments.isEmpty else { return nil }
+            staged = rows.compactMap { row in
+                guard let rawID = row["id"], let id = UUID(uuidString: rawID),
+                      let name = row["name"], !name.isEmpty else { return nil }
+                return OutboxAttachmentReference(id: id, name: name)
+            }
+            guard staged.count == rows.count, Set(staged.map(\.id)).count == staged.count else { return nil }
+        } else { staged = [] }
         return ChatQueuedTurn(id: id, text: text, attachments: attachments,
                               composerText: composerText,
                               origin: object["system_placeholder"] as? Bool == true
@@ -347,7 +479,9 @@ enum ChatSendQueueCodec {
                               automaticAfterStreamID: automatic,
                               delivery: delivery, historyEnd: historyEnd,
                               knownIDs: knownIDs, submittedAt: submittedAt,
-                              submissionKey: submissionKey)
+                              submissionKey: submissionKey, admittedAt: admittedAt,
+                              admittedReasoningEffort: admittedReasoningEffort, steerRunID: steerRunID,
+                              acceptedRunID: acceptedRunID, stagedAttachments: staged)
     }
 }
 
@@ -355,6 +489,7 @@ enum ChatSendQueueCodec {
 /// may start a POST, and only an accepted result removes it.
 enum ChatQueueDispatchPlan: Equatable {
     case blocked
+    case admissionRequired(index: Int)
     case dispatch(index: Int)
     case reconcile(index: Int)
 
@@ -363,6 +498,7 @@ enum ChatQueueDispatchPlan: Equatable {
         guard !editing, let first = turns.first else { return .blocked }
         if first.needsReconcile { return .reconcile(index: 0) }
         guard first.delivery == .waiting else { return .blocked }
+        guard first.isUnsubmittedAdmission else { return .admissionRequired(index: 0) }
         if completedStreamID != nil && paused { return .blocked }
         if let completedStreamID,
            first.automaticAfterStreamID != completedStreamID { return .blocked }
@@ -387,9 +523,10 @@ enum ChatQueueOrdering {
 
     private static func priority(_ delivery: ChatQueuedDelivery) -> Int {
         switch delivery {
-        case .uncertain: return 0
-        case .submitting: return 1
-        case .waiting: return 2
+        case .accepted: return 0
+        case .uncertain: return 1
+        case .submitting: return 2
+        case .waiting: return 3
         }
     }
 

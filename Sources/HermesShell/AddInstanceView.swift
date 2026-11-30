@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// 添加实例。两种后端形态字段不同，所以用同一个表单按选择切换，
-/// 而不是给网关单独做一个入口——用户心智里「加一个服务器」只有一件事。
+/// Adds or edits a Gateway connection. Retired instances remain readable.
 struct AddInstanceView: View {
     @ObservedObject var app: AppState
     let onClose: () -> Void
@@ -10,10 +9,8 @@ struct AddInstanceView: View {
 
     @State private var name: String
     @State private var baseURL: String
-    @State private var backend: BackendKind
+    private let legacyConnection: Bool
     @State private var apiKey = ""
-    @State private var webuiBaseURL: String
-    @State private var gatewayDataPath: String
     @State private var errorText: String?
     @State private var saving = false
     @State private var saveTask: Task<Void, Never>?
@@ -24,43 +21,36 @@ struct AddInstanceView: View {
         self.onClose = onClose
         _name = State(initialValue: editing?.name ?? "")
         _baseURL = State(initialValue: editing?.baseURL ?? "")
-        _backend = State(initialValue: editing?.backend ?? .gateway)
-        _webuiBaseURL = State(initialValue: editing?.webuiBaseURL ?? "")
-        _gatewayDataPath = State(initialValue: editing?.gatewayDataPath ?? "")
+        legacyConnection = editing?.backend == .webui
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker("连接方式", selection: $backend) {
-                        ForEach(BackendKind.allCases) { kind in
-                            Text(kind.label).tag(kind)
-                        }
+                if legacyConnection {
+                    Section {
+                        Text("此实例使用旧连接方式。请另行添加 Gateway 实例；原配置和本地聊天记录暂时保留。")
+                            .font(.footnote)
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(editingID != nil)
-                    Text(backend.hint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } header: { Text("后端") }
+                }
 
                 Section {
                     TextField("实例名称", text: $name)
-                    TextField(backend == .gateway ? "https://网关地址:8642" : "https://…", text: $baseURL)
+                    TextField("https://网关地址:8642", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
                 } header: { Text("地址") }
                   footer: {
-                    Text(backend == .gateway
-                         ? "填 Hermes 网关（api_server）的地址与端口，不是 WebUI 的地址。"
-                         : "填 WebUI 的完整地址。")
+                    Text("填写 Hermes Gateway 的地址和端口。")
                 }
 
-                if backend == .gateway {
+                if !legacyConnection {
                     Section {
-                        SecureField(editingID == nil ? "API_SERVER_KEY" : "新 API_SERVER_KEY（留空不变）", text: $apiKey)
+                        SecureField(editingID == nil
+                                    ? "Gateway 访问密钥"
+                                    : "新访问密钥（留空不变）",
+                                    text: $apiKey)
                             // Gateway API keys are not website passwords.
                             // Avoid offering iOS Passwords save/autofill during
                             // new instance setup (same policy as Gateway login).
@@ -68,23 +58,15 @@ struct AddInstanceView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                      // No WebUI fallback field for newly created Gateway instances.
-                    } header: { Text("访问凭证与附件") }
+                    } header: { Text("访问凭证") }
                       footer: {
                         if editingID != nil {
                             Text("不填写则保留钥匙串中的原密钥；更改网关地址必须重新输入密钥。新地址或新密钥会在保存前验证。更换账号密钥会轮换旧账号缓存。")
                         } else {
-                            Text("Gateway 原生接口支持聊天、模型目录与文件。服务端必须提供 /v1/files，客户端不会因 404 转发到 WebUI。当前网关暂不支持归档和定点分支。")
+                            Text("使用附件前，请在网关启用文件服务。网关暂不支持归档或从指定消息建立分支。")
                         }
                     }
 
-                    Section {
-                        TextField("/opt/data", text: $gatewayDataPath)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                    } header: { Text("网关侧数据目录（可选）") }
-                      footer: {
-                        Text("仅用于旧附件路径兼容。使用 Gateway Files API 上传的新附件不需要转换路径。")
-                    }
                 }
 
                 if let errorText {
@@ -102,7 +84,7 @@ struct AddInstanceView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "正在验证…" : (editingID == nil ? "添加" : "保存")) { submit() }
                         .fontWeight(.medium)
-                        .disabled(saving)
+                        .disabled(saving || legacyConnection)
                 }
             }
         }
@@ -110,14 +92,14 @@ struct AddInstanceView: View {
     }
 
     private func submit() {
-        guard !saving else { return }
+        guard !saving, !legacyConnection else { return }
         errorText = nil
         if let editingID {
             saving = true
             saveTask = Task {
                 let result = await app.editInstance(
                     id: editingID, name: name, url: baseURL,
-                    replacementAPIKey: apiKey, gatewayDataPath: gatewayDataPath)
+                    replacementAPIKey: apiKey)
                 guard !Task.isCancelled else { return }
                 saving = false
                 saveTask = nil
@@ -128,9 +110,8 @@ struct AddInstanceView: View {
             }
             return
         }
-        let result = app.addInstance(name: name, url: baseURL, backend: backend,
-                                     apiKey: apiKey, webuiBaseURL: webuiBaseURL,
-                                     gatewayDataPath: gatewayDataPath)
+        let result = app.addInstance(name: name, url: baseURL, backend: .gateway,
+                                     apiKey: apiKey, webuiBaseURL: "")
         switch result {
         case .success: onClose()
         case .failure(let message): errorText = message

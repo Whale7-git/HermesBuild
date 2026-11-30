@@ -136,7 +136,7 @@ extension NativeChatView {
                               systemImage: isPinned ? "pin.slash" : "pin")
                     }
                     .disabled(app.sessionActionBusy)
-                    if app.api.capabilities.canArchive {
+                    if objects.gateway.capabilities.canArchive {
                         Button {
                             Task {
                                 await app.archive(sessionID: sessionID)
@@ -165,7 +165,7 @@ extension NativeChatView {
                 Divider()
                 Button {
                     composerFocused = false
-                    showRecoveryCenter = true
+                    showQueueManager = true
                 } label: {
                     Label(recoveryMenuTitle, systemImage: "lifepreserver")
                 }
@@ -243,17 +243,18 @@ extension NativeChatView {
         .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(currentTitle)，\(statusLine)，查看任务与消息队列")
-        .accessibilityHint("双击查看当前会话运行、工具和排队状态")
+        .accessibilityLabel(currentTitle)
+        .accessibilityValue(model.activity == .ready && !model.presentationState.showsWarning ? "" : statusLine)
+        .accessibilityHint("查看任务与消息队列")
     }
 
     private var recoveryMenuTitle: String {
         if model.hasPendingSend || model.uncertain || model.queuePersistenceFailed
             || model.runRecoveryNoticeShown || model.cachedHistoryDate != nil
-            || model.localPersistenceIssue != nil {
+            || model.localPersistenceIssue != nil || model.outboxStorageNeedsAttention {
             return "恢复与本地数据"
         }
-        return "恢复中心"
+        return "待发送消息与本地数据"
     }
 
     /// 标题以 AppState 的会话表为准：改名成功后立即回显，不必等页面重建。
@@ -544,7 +545,8 @@ extension NativeChatView {
                     RuntimeLogRecorder.shared.record(.error, "export",
                         "fail full=\(fullHistory) err=\(error.localizedDescription)")
                     if case TranscriptPagerError.authenticationRequired = error { model.onAuthenticationRequired?() }
-                    export.markFailure(error.localizedDescription, fullHistory: fullHistory)
+                    export.markFailure(HermesErrorPresentation.userMessage(for: error),
+                                       fullHistory: fullHistory)
                 }
             }
             if export.ticket == ticket { export.task = nil; export.progress = nil }

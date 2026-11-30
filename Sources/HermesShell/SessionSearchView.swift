@@ -60,7 +60,7 @@ struct SessionRefreshList<Content: View>: View {
     }
 }
 
-/// WebUI searches full history; gateway discovery matches titles/previews.
+/// Gateway discovery matches session titles and previews.
 @MainActor struct SessionSearchView: View {
     let query: String
     let scope: String

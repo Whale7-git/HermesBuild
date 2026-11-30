@@ -262,7 +262,7 @@ enum ChatTaskToolFilter: String, CaseIterable, Identifiable {
         case .all: return "全部"
         case .failed: return "失败"
         case .active: return "执行中"
-        case .unresolved: return "待核对"
+        case .unresolved: return "未确认"
         }
     }
 }
@@ -766,7 +766,7 @@ enum ChatNavigationKind: String, CaseIterable, Identifiable {
         case .question: return "问题"
         case .answer: return "最终回答"
         case .tools: return "工具过程"
-        case .terminalNotice: return "异常与终态"
+        case .terminalNotice: return "回复状态"
         }
     }
     var icon: String {

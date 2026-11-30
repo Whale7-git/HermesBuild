@@ -1,4 +1,4 @@
-# Hermes 2.65.0 / build246
+# Hermes 2.66.0 / build247
 
 # HermesBuild
 
@@ -6,7 +6,7 @@ HermesBuild 是原生 iOS Hermes 多实例客户端，支持流式聊天、历�
 
 ## 连接
 
-首次启动时配置自己的 Gateway API Key 或 WebUI 实例。凭据保存在 iOS Keychain。Bundle ID 固定为 `com.whale7.hermes`，用于覆盖升级。
+首次启动时配置自己的 Gateway API Key。凭据保存在 iOS Keychain。旧 WebUI 实例的本地历史、草稿和附件按原实例及账户作用域保留，可迁移读取；旧地址不会自动作为 Gateway 地址。Bundle ID 固定为 `com.whale7.hermes`，用于覆盖升级。
 
 ## 开发入口
 

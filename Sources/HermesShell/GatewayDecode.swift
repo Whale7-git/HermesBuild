@@ -28,6 +28,27 @@ enum GatewayDecodeError: Error, LocalizedError, Equatable {
     }
 }
 
+extension GatewayDecodeError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        switch self {
+        case .server(let detail):
+            return HermesErrorPresentation.sanitizedServerMessage(detail)
+        default:
+            return HermesErrorPresentation.unreadableServerData
+        }
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .notObject: return "gateway-decode:not-object"
+        case .missingArray: return "gateway-decode:missing-array"
+        case .malformed: return "gateway-decode:malformed"
+        case .missingSessionID: return "gateway-decode:missing-session-id"
+        case .server: return "gateway-decode:server"
+        }
+    }
+}
+
 /// 网关（hermes-agent HTTP API）→ App 现有模型的唯一转换层。
 ///
 /// 网关的字段名和 WebUI 不同（`id` / `last_active` / `started_at` vs
@@ -380,8 +401,8 @@ enum GatewayDecode {
 
     /// 网关自报的模型目录是不是「占位」：只有一个 hermes-agent 条目。
     ///
-    /// `/v1/models` 对网关只是个占位，真实目录要去配套 WebUI 取。畸形响应
-    /// （非对象 / 没有 data 数组）也判为占位——这时候回落总比拿占位当真目录好。
+    /// `/v1/models` 对网关只是个占位，真实目录由 `/api/model/options` 提供。
+    /// 畸形响应（非对象 / 没有 data 数组）也判为占位，避免把占位当真目录。
     ///
     /// **现状（F-50）：生产代码已不再调用。** 模型目录改走 `/api/model/options`
     /// + `GatewayModelCatalog.hasUsableModels`（后者能识别「provider 全空」这种

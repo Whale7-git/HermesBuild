@@ -17,6 +17,14 @@ import Foundation
     var frames: [SSEFrame] = []
     var holdHistory = false
     var pendingHistory: CheckedContinuation<ChatSnapshot, Error>?
+    var separatesRunAndHistory = false
+    var runEvidence: ActiveRunEvidence = .absent
+    var runEvidenceCalls = 0
+
+    func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        runEvidenceCalls += 1
+        return SessionRunEvidence(sessionID: sessionID, evidence: runEvidence, pendingControls: nil)
+    }
 
     func snapshot() throws -> ChatSnapshot {
         try ChatSnapshot(data: JSONSerialization.data(withJSONObject: [
@@ -157,10 +165,16 @@ extension ModelTests {
         expect(model.transcript.messages == before && model.activity == .suspended, "late noncancellable GET cannot overwrite a background session")
         service.holdHistory = false
         service.failHistory = true
+        service.separatesRunAndHistory = true
+        let runEvidenceCalls = service.runEvidenceCalls
         await model.resumeForeground()
-        expect(model.activity == .needsVerification && !model.canSend, "failed resume shows unknown state and locks send")
+        expect(service.runEvidenceCalls > runEvidenceCalls,
+               "content failure cannot suppress the independent Run observation")
+        expect(!model.historyFresh && model.canSend && model.canAcceptMessage,
+               "failed content refresh without an unresolved Run cannot lock send")
         expect(model.draft == "keep my next draft" && service.postCalls == 0, "failed resume retains draft and never POSTs")
         service.failHistory = false
+        service.separatesRunAndHistory = false
         service.rows = [["id": "changed", "role": "assistant", "content": "different history"]]
         await model.resumeForeground()
         expect(model.transcript.messages.map(\.id) == ["changed"], "changed canonical overlap cannot resurrect old prefix")

@@ -16,7 +16,17 @@ enum AttachmentError: LocalizedError, Equatable {
         case .uploadFailed: return "附件上传失败，原始草稿已保留；检查网络后重试发送"
         case .unsafeURL: return "已阻止非当前实例的附件请求"
         case .unsupportedPreview: return "此文件类型不支持安全图片预览"
-        case .http(let code): return code == 401 ? "登录已失效，请重新登录" : "附件请求失败（HTTP \(code)）"
+        case .http(let code):
+            switch code {
+            case 401: return "登录已失效，请重新登录"
+            case 403: return "当前账号无权访问此附件"
+            case 404: return "服务器找不到附件文件"
+            case 408: return "附件请求超时，请稍后重试"
+            case 413: return "附件过大，无法上传"
+            case 429: return "请求过于频繁，请稍后重试"
+            case 500...599: return "服务暂时不可用，请稍后重试"
+            default: return "附件请求失败，请稍后重试"
+            }
         }
     }
 }
@@ -29,7 +39,13 @@ enum AttachmentImageFailurePresentation {
             switch failure {
             case .http(401), .http(403): return "无权读取此附件，请检查当前实例登录状态"
             case .http(404): return "服务器找不到附件文件"
-            case .http(let status): return "附件请求失败（HTTP \(status)）"
+            case .http(let status):
+                switch status {
+                case 408: return "附件请求超时，请稍后重试"
+                case 429: return "请求过于频繁，请稍后重试"
+                case 500...599: return "服务暂时不可用，请稍后重试"
+                default: return "附件请求失败，请稍后重试"
+                }
             case .unsafeURL: return "附件来源或路径未通过安全校验"
             case .unsupportedPreview: return "服务器未返回受支持的图片格式"
             case .tooLarge: return "图片超过预览大小限制"
@@ -173,12 +189,10 @@ struct AttachmentMultipart: Sendable {
         self.boundary = boundary
     }
 
-    func request(baseURL: URL, route: String = "api/upload",
-                 authorization: AttachmentAuthorization = .cookieOnly) throws -> URLRequest {
-        guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""), baseURL.host != nil,
+    func request(baseURL: URL, route: String = "v1/files",
+                 authorization: AttachmentAuthorization = .bearer("")) throws -> URLRequest {
+        guard route == "v1/files", ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""), baseURL.host != nil,
               baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil else { throw AttachmentError.unsafeURL }
-        // 路由由后端声明：WebUI 是 `api/upload`，网关是 `v1/files`（attachments 插件）。
-        // 写死任一个都会让另一种后端 404，所以由 `HermesBackend.attachmentUploadRoute` 决定。
         var request = URLRequest(url: baseURL.appendingPathComponent(route))
         request.httpMethod = "POST"
         request.httpBody = body
@@ -187,10 +201,7 @@ struct AttachmentMultipart: Sendable {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        // 认证必须与路由同源：网关的 `/v1/files` 只认 `Authorization: Bearer`
-        // （`api_server._check_auth` 完全不看 cookie），WebUI 的 `api/upload` 靠 cookie。
-        // 原先这里不带任何认证头，于是纯网关实例的上传必然 401——而预览路径
-        // 早就按 `attachmentPreviewAuthorization` 分好了，只有上传这一跳漏了。
+        request.httpShouldHandleCookies = false
         if let header = authorization.header {
             request.setValue(header, forHTTPHeaderField: "Authorization")
         }
@@ -551,15 +562,6 @@ enum AttachmentKind: Equatable, Sendable {
 }
 
 
-enum AttachmentRouteFallback {
-    /// Only route-compatibility failures permit the legacy endpoint. Auth,
-    /// transport, decoding and size errors must keep their original meaning.
-    static func allows(_ error: Error) -> Bool {
-        guard case AttachmentError.http(let code) = error else { return false }
-        return [404, 405, 501].contains(code)
-    }
-}
-
 /// A successful URL is leased to its UI consumer until remove(). The registry
 /// protects active downloads and presented files from the janitor. A new app
 /// process has no old leases, so abandoned directories can be reclaimed.
@@ -703,27 +705,15 @@ enum AttachmentSessionConfiguration {
 }
 
 
-/// Attaches exactly one credential mechanism to an internal file request.
-/// Cookies are scoped by host/path, not TCP port: a WebUI login cookie can be
-/// visible to a Gateway on the same host with a different port. Bearer traffic
-/// must therefore never forward ambient WebUI cookies.
+/// Gateway file requests never attach ambient cookies, including when no API key exists.
 enum AttachmentRequestAuthentication {
     static func apply(to request: inout URLRequest,
-                      authorization: AttachmentAuthorization,
-                      cookies: [HTTPCookie]) {
-        // Clear accidental inherited headers before selecting one mechanism.
+                      authorization: AttachmentAuthorization) {
+        request.httpShouldHandleCookies = false
         request.setValue(nil, forHTTPHeaderField: "Authorization")
         request.setValue(nil, forHTTPHeaderField: "Cookie")
-        if authorization.requiresBearer {
-            if let header = authorization.header {
-                request.setValue(header, forHTTPHeaderField: "Authorization")
-            }
-            // A missing API key means an unauthenticated Gateway request, not
-            // permission to fall back to a same-host WebUI session cookie.
-            return
-        }
-        for (name, value) in HTTPCookie.requestHeaderFields(with: cookies) {
-            request.setValue(value, forHTTPHeaderField: name)
+        if let header = authorization.header {
+            request.setValue(header, forHTTPHeaderField: "Authorization")
         }
     }
 }
@@ -733,14 +723,11 @@ enum AttachmentRequestAuthentication {
 struct AttachmentFileDownloader: Sendable {
     let policy: AttachmentPreviewPolicy
     private let configuration: URLSessionConfiguration
-    private let cookieStorage: HTTPCookieStorage
-    init(policy: AttachmentPreviewPolicy, configuration: URLSessionConfiguration = .ephemeral,
-         cookieStorage: HTTPCookieStorage = .shared) {
+    init(policy: AttachmentPreviewPolicy, configuration: URLSessionConfiguration = .ephemeral) {
         self.policy = policy
         self.configuration = AttachmentSessionConfiguration.hardened(configuration,
                                                                      requestTimeout: 60,
                                                                      resourceTimeout: 120)
-        self.cookieStorage = cookieStorage
     }
     /// 服务端文件名 → 可落盘的叶子名。`\` 先归一为 `/`（服务端可能回传 Windows
     /// 风格路径，而 `createDestination` 拒绝 `\`，否则这类文件永远下载失败，F-54）；
@@ -752,28 +739,8 @@ struct AttachmentFileDownloader: Sendable {
                   progress: (@Sendable (AttachmentTransferProgress) -> Void)? = nil) async throws -> URL {
         try Task.checkCancellation()
         guard let leaf = Self.safeLeaf(name) else { throw AttachmentError.invalidMetadata }
-        if policy.authorization.requiresBearer {
-            // Gateway origin has a native download endpoint; avoid WebUI probes.
-            return try await fetch(policy.gatewayFileRequest(path: path), leaf: leaf, progress: progress)
-        }
-        // 路由顺序：WebUI 的 `/api/media` → `/api/file/raw` → 网关的 `/v1/files/by-path`。
-        //
-        // 前两条是 WebUI 的既有链路，语义必须原样保留（403/401 不降级，只有 404/405/501
-        // 才换路由）。纯网关实例没有前两条，两次 404 之后由第三条兜底——把网关路由
-        // 放在最后，而不是最前，是为了不改变 WebUI 实例的既有行为。
-        do {
-            return try await fetch(policy.mediaRequest(sessionID: sessionID, path: path), leaf: leaf, progress: progress)
-        } catch {
-            try Task.checkCancellation()
-            guard AttachmentRouteFallback.allows(error) else { throw error }
-        }
-        do {
-            return try await fetch(policy.downloadRequest(sessionID: sessionID, path: path, name: name), leaf: leaf, progress: progress)
-        } catch {
-            try Task.checkCancellation()
-            guard AttachmentRouteFallback.allows(error) else { throw error }
-            return try await fetch(policy.gatewayFileRequest(path: path), leaf: leaf, progress: progress)
-        }
+        let request = try policy.downloadRequest(sessionID: sessionID, path: path, name: name)
+        return try await fetch(request, leaf: leaf, progress: progress)
     }
 
     private func fetch(_ base: URLRequest, leaf: String,
@@ -781,8 +748,7 @@ struct AttachmentFileDownloader: Sendable {
         try Task.checkCancellation()
         var request = base
         guard let url = request.url, policy.allows(url) else { throw AttachmentError.unsafeURL }
-        AttachmentRequestAuthentication.apply(to: &request, authorization: policy.authorization,
-                                              cookies: cookieStorage.cookies(for: url) ?? [])
+        AttachmentRequestAuthentication.apply(to: &request, authorization: policy.authorization)
         let destination = try AttachmentDownloadFiles.createDestination(leaf: leaf)
         let transfer = AttachmentFileTransfer(policy: policy, destination: destination, progress: progress)
         let result = try await withTaskCancellationHandler {
@@ -917,224 +883,22 @@ enum AttachmentFileImport {
     }
 }
 
-/// Upload execution is injectable; the app adapter uses HermesAPI.performNative.
-@MainActor final class AttachmentUploadCoordinator {
-    /// 第三个参数报上传进度（0...1）。实现方按需转成 `batch.progress`。
-    /// 进度回调必须 `@escaping`：上传实现在 `URLSession` 的 delegate 线程上
-    /// 回调它，生命周期超出闭包体，非逃逸会在 Release 编译报
-    /// `escaping closure captures non-escaping parameter`。
-    typealias Upload = @MainActor (String, AttachmentDraft,
-                                   @escaping @MainActor (Double) -> Void) async throws -> UploadedAttachment
-    private(set) var batch: AttachmentBatch
-    /// Durable mutation callback; progress is purely presentational.
-    var onChange: (@MainActor (AttachmentBatch) -> Void)?
-    var onProgress: (@MainActor (AttachmentBatch) -> Void)?
-    private let upload: Upload
-    /// Only two multipart bodies may be built/sent concurrently. Eight large
-    /// drafts already consume the composer byte budget; eight parallel uploads
-    /// could double it in transport buffers and overwhelm a weak network.
-    private let maxConcurrentUploads = 2
-    /// Bytes retained by requests that have not completed transport teardown.
-    /// A large upload may occupy the full byte budget by itself.
-    private let maxInFlightBytes = 24 * 1024 * 1024
-    private var waiting: [UUID] = []
-    private var preparationID: UUID?
-    private var tasks: [UUID: (attempt: UUID, byteCount: Int, task: Task<Void, Never>)] = [:]
-    init(sessionID: String, upload: @escaping Upload) {
-        self.batch = AttachmentBatch(sessionID:sessionID)
-        self.upload = upload
-    }
-    deinit {
-        for value in tasks.values { value.task.cancel() }
-    }
-    /// Draft selection is local only. No gateway file is created until send.
-    @discardableResult func add(name: String, mime: String, data: Data) throws -> UUID {
-        guard !data.isEmpty else { throw AttachmentError.invalidMetadata }
-        let id = try batch.append(name:name, mime:mime, data:data)
-        onChange?(batch)
-        return id
-    }
-    /// UI retry just re-arms the draft. It must not eagerly upload a file that
-    /// the user may delete or abandon before sending.
-    func retry(_ id: UUID) throws {
-        guard let draft = batch.items.first(where: { $0.id == id }) else {
-            throw AttachmentError.invalidMetadata
-        }
-        if case .failed = draft.state { try batch.requeue(id) }
-        else if case .queued = draft.state { return }
-        else { throw AttachmentError.invalidMetadata }
-        onChange?(batch)
-    }
-    /// The only entry point for upload transport. A failed or cancelled attempt
-    /// never submits a chat POST; ready file references survive an upload retry.
-    func prepareForSend(sessionID: String) async throws -> [UploadedAttachment] {
-        guard batch.sessionID == sessionID, preparationID == nil else {
-            throw AttachmentError.invalidMetadata
-        }
-        let preparation = UUID()
-        preparationID = preparation
-        defer {
-            if preparationID == preparation {
-                if Task.isCancelled { cancelUploads() }
-                else { preparationID = nil }
-            }
-        }
-        for draft in batch.items {
-            if case .failed = draft.state { try batch.requeue(draft.id) }
-            if draft.canResumeUpload && !waiting.contains(draft.id) {
-                waiting.append(draft.id)
-            }
-        }
-        startQueuedIfPossible()
-        let deadline = Date().addingTimeInterval(135)
-        while true {
-            try Task.checkCancellation()
-            guard preparationID == preparation, batch.sessionID == sessionID else {
-                throw CancellationError()
-            }
-            if batch.canSend { return try batch.payload(for: sessionID) }
-            if batch.items.contains(where: { if case .failed = $0.state { return true }; return false }) {
-                throw AttachmentError.uploadFailed
-            }
-            if Date() > deadline {
-                cancelUploads()
-                throw URLError(.timedOut)
-            }
-            try await Task.sleep(nanoseconds: 80_000_000)
-        }
-    }
-    /// Leave durable bytes queued after navigation/cancellation; late callbacks
-    /// cannot make old attempts ready or overwrite another conversation.
-    func cancelUploads() {
-        preparationID = nil
-        cancelUploadTransports()
-    }
-
-    private func cancelUploadTransports() {
-        for task in tasks.values { task.task.cancel() }
-        waiting.removeAll()
-        if batch.suspendUploading() { onChange?(batch) }
-    }
-    private func startQueuedIfPossible() {
-        while tasks.count < maxConcurrentUploads, !waiting.isEmpty {
-            let id = waiting[0]
-            // A replacement can share an ID with a still-in-flight cancelled
-            // transport. Never overwrite its task record or its memory charge.
-            guard tasks[id] == nil else { break }
-            guard let draft = batch.items.first(where: { $0.id == id }) else {
-                waiting.removeFirst()
-                continue
-            }
-            let occupied = tasks.values.reduce(0) { $0 + $1.byteCount }
-            guard draft.byteCount <= maxInFlightBytes - occupied else { break }
-            waiting.removeFirst()
-            let attempt: UUID
-            do { attempt = try batch.begin(id) } catch { continue }
-            let sessionID = batch.sessionID
-            onChange?(batch)
-            let task = Task { [weak self, upload] in
-                do {
-                    let attachment = try await upload(sessionID, draft) { [weak self] fraction in
-                        guard let self,
-                              self.batch.progress(id, attempt: attempt, fraction: fraction) else { return }
-                        self.onProgress?(self.batch)
-                    }
-                    try Task.checkCancellation()
-                    if let self, self.batch.complete(id, attempt: attempt, attachment: attachment) {
-                        self.onChange?(self.batch)
-                    }
-                } catch {
-                    if !(error is CancellationError || Task.isCancelled),
-                       let self, self.batch.fail(id, attempt: attempt, message: error.localizedDescription) {
-                        self.onChange?(self.batch)
-                        // Keep the original preparation owner long enough to
-                        // observe failure instead of swallowing it as cancellation.
-                        self.cancelUploadTransports()
-                    }
-                }
-                // A cancelled/removed request cannot reclaim a slot or
-                // mutate the batch of a subsequent session.
-                if let self, self.tasks[id]?.attempt == attempt {
-                    self.tasks.removeValue(forKey: id)
-                    self.startQueuedIfPossible()
-                }
-            }
-            tasks[id] = (attempt, draft.byteCount, task)
-        }
-    }
-    func replace(_ id: UUID, name: String, mime: String, data: Data) throws {
-        try batch.replace(id, name: name, mime: mime, data: data)
-        waiting.removeAll { $0 == id }
-        // A cancelled URLSession may still be in flight until its completion.
-        // Keep its slot occupied and queue the replacement after it exits.
-        if let old = tasks[id] {
-            old.task.cancel()
-        }
-        // Editing a draft must not issue a new upload before send.
-        onChange?(batch)
-    }
-    func remove(_ id: UUID) {
-        waiting.removeAll { $0 == id }
-        // Cancellation is asynchronous; do not free a slot before the old
-        // transport finishes, or the effective in-flight cap is bypassed.
-        tasks[id]?.task.cancel()
-        batch.remove(id)
-        startQueuedIfPossible()
-        onChange?(batch)
-    }
-    func reset(sessionID: String) {
-        preparationID = nil
-        for value in tasks.values { value.task.cancel() }
-        // Old-session requests continue to occupy slots until they exit.
-        // A new session must not exceed the shared transport budget.
-        waiting.removeAll()
-        batch.reset(sessionID: sessionID)
-        onChange?(batch)
-    }
-    /// P1：恢复一批已在服务端的附件引用（编辑队列项时调用）。
-    /// 见 `AttachmentBatch.restoreReady` 的语义说明。
-    func restoreReady(_ payloads: [ChatAttachmentPayload]) {
-        batch.restoreReady(payloads)
-        onChange?(batch)
-    }
-    func restorePersisted(_ value: PersistedAttachmentBatch) throws {
-        try batch.restorePersisted(value)
-        // Restore bytes and ready references only. Cold foreground restore may
-        // re-upload on the NEXT explicit send, never on merely opening a chat.
-        onChange?(batch)
-    }
-}
-
 /// Dedicated preview session: no URL cache, no credential storage, no automatic cookies,
-/// no redirects. Only a cookie snapshot for the already-approved internal URL is attached.
+/// no redirects. Internal requests attach only the current Gateway credential.
 struct AttachmentPreviewLoader: Sendable {
     let policy: AttachmentPreviewPolicy
     private let configuration: URLSessionConfiguration
-    private let cookieStorage: HTTPCookieStorage
-    init(policy: AttachmentPreviewPolicy, configuration: URLSessionConfiguration = .ephemeral,
-         cookieStorage: HTTPCookieStorage = .shared) {
+    init(policy: AttachmentPreviewPolicy, configuration: URLSessionConfiguration = .ephemeral) {
         self.policy = policy
         self.configuration = AttachmentSessionConfiguration.hardened(configuration,
                                                                      requestTimeout: 30,
                                                                      resourceTimeout: 60)
-        self.cookieStorage = cookieStorage
     }
     func imageData(sessionID: String, attachment: UploadedAttachment,
                    progress: (@Sendable (AttachmentTransferProgress) -> Void)? = nil) async throws -> Data {
         try Task.checkCancellation()
-        // Validate the supplied image metadata before constructing either route.
-        let raw = try policy.request(sessionID:sessionID, attachment:attachment)
-        if policy.authorization.requiresBearer {
-            return try await fetch(policy.gatewayFileRequest(path: attachment.path), progress: progress)
-        }
-        var media = try policy.mediaRequest(sessionID:sessionID, path:attachment.path)
-        media.setValue("image/*", forHTTPHeaderField:"Accept")
-        do { return try await fetch(media, progress: progress) }
-        catch {
-            try Task.checkCancellation()
-            guard AttachmentRouteFallback.allows(error) else { throw error }
-            return try await fetch(raw, progress: progress)
-        }
+        let request = try policy.request(sessionID: sessionID, attachment: attachment)
+        return try await fetch(request, progress: progress)
     }
 
     private func fetch(_ base: URLRequest,
@@ -1142,8 +906,7 @@ struct AttachmentPreviewLoader: Sendable {
         try Task.checkCancellation()
         var request = base
         guard let url = request.url, policy.allows(url) else { throw AttachmentError.unsafeURL }
-        AttachmentRequestAuthentication.apply(to: &request, authorization: policy.authorization,
-                                              cookies: cookieStorage.cookies(for: url) ?? [])
+        AttachmentRequestAuthentication.apply(to: &request, authorization: policy.authorization)
         let transfer = AttachmentImageTransfer(policy:policy, progress:progress)
         let data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -1304,29 +1067,35 @@ private final class AttachmentImageTransfer: AttachmentRedirectGuard, URLSession
 /// Allows ONLY this instance's raw-file endpoint. Never feed arbitrary Markdown URLs to it.
 struct AttachmentPreviewPolicy: Sendable {
     let baseURL: URL
-    /// 该实例的认证方式；WebUI 留空（走 cookie），网关带 Bearer。
+    /// Gateway bearer credential; an empty key never falls back to cookies.
     let authorization: AttachmentAuthorization
     static let rasterMIMEs: Set<String> = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif", "image/tiff", "image/bmp"]
 
-    init(baseURL: URL, authorization: AttachmentAuthorization = .cookieOnly) throws {
+    init(baseURL: URL, authorization: AttachmentAuthorization = .bearer("")) throws {
         guard ["http", "https"].contains(baseURL.scheme?.lowercased() ?? ""), baseURL.host != nil,
               baseURL.user == nil, baseURL.password == nil, baseURL.query == nil, baseURL.fragment == nil,
               !baseURL.path.split(separator: "/").contains("..") else { throw AttachmentError.unsafeURL }
         self.baseURL = baseURL
         self.authorization = authorization
     }
-    func allows(_ url: URL) -> Bool {
+    private func matchesOrigin(_ url: URL) -> Bool {
         func port(_ url: URL) -> Int { url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80) }
-        let allowedPaths = [
-            baseURL.appendingPathComponent("api/file/raw").path,
-            baseURL.appendingPathComponent("api/media").path,
-            // 网关自带 Files API（attachments 插件）：按绝对路径取字节。
-            baseURL.appendingPathComponent("v1/files/by-path").path,
-        ]
         return url.scheme?.lowercased() == baseURL.scheme?.lowercased()
             && url.host?.lowercased() == baseURL.host?.lowercased() && port(url) == port(baseURL)
             && url.user == nil && url.password == nil && url.fragment == nil
-            && allowedPaths.contains(url.path)
+    }
+
+    /// Network authorization permits the Gateway Files endpoint only.
+    func allows(_ url: URL) -> Bool {
+        matchesOrigin(url) && url.path == baseURL.appendingPathComponent("v1/files/by-path").path
+    }
+
+    /// Old same-origin links are accepted as inert migration data, never as a transport destination.
+    private func recognizesStoredLink(_ url: URL) -> Bool {
+        guard matchesOrigin(url) else { return false }
+        return ["v1/files/by-path", "api/file/raw", "api/media"].contains {
+            url.path == baseURL.appendingPathComponent($0).path
+        }
     }
 
     /// Normalize only an already-approved absolute media/raw link. The caller
@@ -1334,7 +1103,7 @@ struct AttachmentPreviewPolicy: Sendable {
     /// session_id. Arbitrary same-origin pages and external URLs stay URLs.
     func internalFilePath(from raw: String) -> String? {
         guard !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              let components = URLComponents(string: raw), let url = components.url, allows(url) else { return nil }
+              let components = URLComponents(string: raw), let url = components.url, recognizesStoredLink(url) else { return nil }
         let paths = (components.queryItems ?? []).filter { $0.name == "path" }
         guard paths.count == 1, let path = paths.first?.value, !path.isEmpty,
               !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
@@ -1390,11 +1159,10 @@ struct AttachmentPreviewPolicy: Sendable {
     func request(sessionID: String, attachment: UploadedAttachment) throws -> URLRequest {
         guard !sessionID.isEmpty else { throw AttachmentError.invalidMetadata }
         guard attachment.isImage, Self.rasterMIMEs.contains(attachment.mime.lowercased()) else { throw AttachmentError.unsupportedPreview }
-        let path = try opaqueFilePath(attachment.path)
-        return try composeRequest(route: "api/file/raw",
-                                  items: [URLQueryItem(name:"session_id", value:sessionID),
-                                          URLQueryItem(name:"path", value:path)],
-                                  accept: "image/*", timeout: 30)
+        var request = try gatewayFileRequest(path: attachment.path)
+        request.setValue("image/*", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = 30
+        return request
     }
     func validateResponse(mime: String?, size: Int) throws {
         let type = mime?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
@@ -1406,11 +1174,7 @@ struct AttachmentPreviewPolicy: Sendable {
     /// Unlike the inline-image preview, no raster MIME requirement applies.
     func downloadRequest(sessionID: String, path: String, name: String) throws -> URLRequest {
         guard !sessionID.isEmpty, !path.isEmpty else { throw AttachmentError.invalidMetadata }
-        let path = try opaqueFilePath(path)
-        return try composeRequest(route: "api/file/raw",
-                                  items: [URLQueryItem(name: "session_id", value: sessionID),
-                                          URLQueryItem(name: "path", value: path)],
-                                  accept: "application/octet-stream", timeout: 60)
+        return try gatewayFileRequest(path: path)
     }
     func validateDownloadResponse(size: Int) throws {
         // URLResponse uses -1 when no Content-Length is available. Delegate data
@@ -1418,22 +1182,12 @@ struct AttachmentPreviewPolicy: Sendable {
         guard size >= -1, size <= AttachmentMultipart.defaultMaxBytes else { throw AttachmentError.tooLarge }
     }
 
-    /// `/api/media` 路由：能取到 agent 产物（`/opt/data/...`），而 `file/raw` 只认
-    /// workspace 与会话附件目录。服务器的敏感路径黑名单对两者都生效。
-    /// `inline=1` 让服务器按 inline 返回，避免被强制当作 attachment。
+    /// Normalize historical attachment references into the single Files API.
     func mediaRequest(sessionID: String, path: String) throws -> URLRequest {
-        guard !sessionID.isEmpty, !path.isEmpty else { throw AttachmentError.invalidMetadata }
-        let path = try opaqueFilePath(path)
-        return try composeRequest(route: "api/media",
-                                  items: [URLQueryItem(name: "path", value: path),
-                                          URLQueryItem(name: "session_id", value: sessionID)],
-                                  accept: "application/octet-stream", timeout: 60)
+        guard !sessionID.isEmpty else { throw AttachmentError.invalidMetadata }
+        return try gatewayFileRequest(path: path)
     }
 
-    /// 网关 Files API 的按路径下载：`GET /v1/files/by-path?path=<绝对路径>`。
-    ///
-    /// 纯网关实例没有 `/api/file/raw` 与 `/api/media`（那是 WebUI 的端点），
-    /// 附件和历史里的文件只能走这里。路径白名单与 `..` 校验沿用同一套规则。
     func gatewayFileRequest(path: String) throws -> URLRequest {
         guard !path.isEmpty else { throw AttachmentError.invalidMetadata }
         let path = try opaqueFilePath(path)

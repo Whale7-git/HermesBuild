@@ -18,10 +18,10 @@ struct LoginView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         HermesLogo(size: 56)
                             .padding(.bottom, 12)
-                        Text(isGateway ? "验证网关连接。" : "欢迎回来。")
+                        Text("验证网关连接。")
                             .font(.system(.largeTitle, design: .default, weight: .semibold))
                             .tracking(-1)
-                        Text(isGateway ? "更新此实例的 API 密钥，继续连接。" : "登录 Hermes，接着上次的想法。")
+                        Text("更新此实例的 API 密钥，继续连接。")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -34,9 +34,9 @@ struct LoginView: View {
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        SecureField(isGateway ? "网关 API 密钥" : "WebUI 密码", text: $password)
+                        SecureField("网关 API 密钥", text: $password)
                             .font(.body)
-                            .textContentType(isGateway ? nil : .password)
+                            .textContentType(nil)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .focused($passwordFocused)
@@ -63,16 +63,14 @@ struct LoginView: View {
                         Button(action: submit) {
                             HStack(spacing: 10) {
                                 if busy { ProgressView().tint(AppTheme.onAction) }
-                                Text(busy ? (isGateway ? "正在验证…" : "正在登录…")
-                                          : (isGateway ? "保存并连接" : "登录"))
+                                Text(busy ? "正在验证…" : "保存并连接")
                                 if !busy { Image(systemName: "arrow.right") }
                             }
                         }
                         .buttonStyle(HermesPrimaryButtonStyle())
                         .disabled(password.isEmpty || busy)
                     }
-                    Text(isGateway ? "网关密钥保存在本机系统钥匙串，不会显示现有密钥。附件 WebUI 的登录在设置中单独管理。"
-                                   : "使用此实例的 WebUI 密码。密码不会保存在本地。")
+                    Text("网关密钥保存在本机系统钥匙串，不会显示现有密钥。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineSpacing(3)
@@ -85,7 +83,7 @@ struct LoginView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .background(AppTheme.canvas)
-            .navigationTitle(isGateway ? "网关凭证" : "登录")
+            .navigationTitle("网关凭证")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 // 明确的退出路径：与下滑关闭（sheet 默认）并存，避免登录页无法离开。
@@ -111,9 +109,6 @@ struct LoginView: View {
     private var activeInstance: HermesInstance? {
         app.instances.indices.contains(app.activeIndex) ? app.instances[app.activeIndex] : nil
     }
-    /// 登录形态：网关用 API 密钥，WebUI 用密码。读能力表而不是比字面量——
-    /// 新增第三个后端时这里不必再改。
-    private var isGateway: Bool { !(app.api.capabilities.canPasswordLogin) }
 
     /// 实例切换入口：登录页也要能换实例，否则实例填错就彻底出不去。
     @ViewBuilder
@@ -199,7 +194,6 @@ struct LoginView: View {
         guard !password.isEmpty, !busy else { return }
         let submittedPassword = password
         let instance = app.active.id
-        let gateway = isGateway
         let attempt = UUID()
         loginAttempt = attempt
         passwordFocused = false
@@ -207,8 +201,7 @@ struct LoginView: View {
         loginTask = Task {
             guard !Task.isCancelled, loginAttempt == attempt,
                   app.active.id == instance else { return }
-            if gateway { await app.updateGatewayAPIKey(submittedPassword) }
-            else { await app.signIn(password: submittedPassword) }
+            await app.updateGatewayAPIKey(submittedPassword)
             guard !Task.isCancelled, loginAttempt == attempt,
                   app.active.id == instance else { return }
             loginTask = nil
@@ -380,19 +373,13 @@ struct SettingsView: View {
 
     private var accountSettings: some View {
                 Section("账号") {
-                    LabeledContent(app.active.backend == .gateway ? "网关认证" : "登录状态") {
-                        Text(app.active.backend == .gateway
-                            ? (app.needsLogin ? "需要更新密钥" : "使用 API 密钥")
-                            : (app.needsLogin ? "未登录" : "已登录"))
+                    LabeledContent("网关认证") {
+                        Text(app.needsInstanceSetup ? "需要配置 Gateway" :
+                             (app.needsLogin ? "需要更新密钥" : "使用 API 密钥"))
                             .foregroundStyle(app.needsLogin ? Color.secondary : AppTheme.success)
                     }
                     Button { app.needsLogin = true } label: {
-                        Label(app.active.backend == .gateway ? "更新网关密钥" : "重新登录", systemImage: "key")
-                    }
-                    if app.active.backend == .webui, let url = attachmentWebUIURL {
-                        Button { activeSheet = .attachmentWebUILogin(url) } label: {
-                            Label("登录附件 WebUI", systemImage: "paperclip")
-                        }
+                        Label("更新网关密钥", systemImage: "key")
                     }
                     Button { Task { await app.refresh() } } label: { Label("刷新会话", systemImage: "arrow.clockwise") }
                     Button { app.clearAllCompletions() } label: {
@@ -690,8 +677,6 @@ struct SettingsView: View {
                     } else {
                         Text("该实例已被移除").padding()
                     }
-                case .attachmentWebUILogin(let url):
-                    AttachmentWebUILoginView(baseURL: url).environmentObject(app)
                 case .share(let url):
                     ShareSheet(items: [url]) {
                         // 只删本次导出的临时文件；失败留底是持久副本，保留供重复取证。
@@ -716,11 +701,6 @@ struct SettingsView: View {
                 Text("会删除 \(historyEntries) 个会话的本地缓存（\(ByteCountFormatter.string(fromByteCount: historyBytes, countStyle: .file))）。服务端会话不受影响，此操作无法撤销。")
             }
         }
-    }
-
-    private var attachmentWebUIURL: URL? {
-        guard app.active.backend == .gateway, !app.active.webuiBaseURL.isEmpty else { return nil }
-        return URL(string: app.active.webuiBaseURL)
     }
 
     /// 只让「这条实例」的弹窗响应共享的待确认状态，避免多行各自绑定同一个 Bool。
@@ -834,7 +814,6 @@ private enum SettingsSheet: Identifiable {
     case share(URL)
     case addInstance
     case editInstance(UUID)
-    case attachmentWebUILogin(URL)
 
     var id: String {
         switch self {
@@ -842,89 +821,6 @@ private enum SettingsSheet: Identifiable {
         case .share(let url): return "share-" + url.absoluteString
         case .addInstance: return "addInstance"
         case .editInstance(let id): return "editInstance-" + id.uuidString
-        case .attachmentWebUILogin(let url): return "attachmentWebUILogin-" + url.absoluteString
-        }
-    }
-}
-
-/// Gateway authentication and its attachment WebUI cookie are separate. This
-/// sheet authenticates only the configured WebUI and then rotates local caches
-/// through AppState; it never replaces the gateway's API key.
-private struct AttachmentWebUILoginView: View {
-    let baseURL: URL
-    @EnvironmentObject private var app: AppState
-    @Environment(\.dismiss) private var dismiss
-    @State private var password = ""
-    @State private var busy = false
-    @State private var errorText: String?
-    @State private var task: Task<Void, Never>?
-    @State private var attempt = UUID()
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text(baseURL.absoluteString).font(.caption).textSelection(.enabled)
-                    SecureField("WebUI 密码", text: $password)
-                        .textContentType(.password)
-                        .submitLabel(.go)
-                        .onSubmit { submit() }
-                    Button(action: submit) {
-                        HStack {
-                            Text(busy ? "正在登录…" : "登录附件 WebUI")
-                            if busy { Spacer(); ProgressView() }
-                        }
-                    }
-                    .disabled(password.isEmpty || busy)
-                } footer: {
-                    Text("用于此网关的附件上传与预览。密码不会保存在本地，网关 API 密钥不受影响。")
-                }
-                if let errorText {
-                    Section { Text(errorText).font(.footnote).foregroundStyle(AppTheme.danger) }
-                }
-            }
-            .navigationTitle("登录附件 WebUI")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-            }
-            .onDisappear {
-                attempt = UUID()
-                task?.cancel(); task = nil
-                password = ""
-            }
-        }
-    }
-
-    private func submit() {
-        guard !password.isEmpty, !busy else { return }
-        let instance = app.active.id
-        let scope = app.activeChangeToken
-        let ticket = UUID()
-        let submittedPassword = password
-        attempt = ticket
-        busy = true
-        errorText = nil
-        task = Task {
-            guard !Task.isCancelled, attempt == ticket,
-                  app.active.id == instance, app.activeChangeToken == scope else { return }
-            do {
-                try await HermesAPI(baseURL: baseURL.absoluteString).login(password: submittedPassword)
-                guard !Task.isCancelled, attempt == ticket,
-                      app.active.id == instance, app.activeChangeToken == scope else { return }
-                password = ""
-                await app.didAuthenticateAttachmentWebUI()
-                // The scope transition dismisses this sheet in Settings. Do
-                // not write into a successor account after that transition.
-            } catch {
-                guard !Task.isCancelled, attempt == ticket,
-                      app.active.id == instance, app.activeChangeToken == scope else { return }
-                errorText = error.localizedDescription
-                busy = false
-                task = nil
-            }
         }
     }
 }

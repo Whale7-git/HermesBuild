@@ -5,6 +5,8 @@ import Foundation
 extension ModelTests {
     @MainActor static func automaticReconciliationTests() async throws {
         let service = ActivityRecoveryService()
+        service.separatesRunAndHistory = true
+        service.runEvidence = .unknown
         let model = NativeChatModel(sessionID: "activity", api: service)
         precondition(model.automaticReconciliationDelay(attempt: 0, failures: 0) == 1_000_000_000)
         precondition(model.automaticReconciliationDelay(attempt: 10_000, failures: 0) == 3_000_000_000,
@@ -21,12 +23,14 @@ extension ModelTests {
             1_000_000, 2_000_000, 4_000_000
         ]
 
-        // Failure during the initial history GET is not permission to POST.
+        // A failed content GET must not erase independently observed unknown
+        // execution evidence or turn it into permission to POST.
         service.failHistory = true
         await model.load()
         precondition(model.uncertain && !model.canSend)
         let firstCalls = service.historyCalls
         service.failHistory = false
+        service.runEvidence = .absent
         model.scheduleAutomaticReconciliation()
         let recovery = model.automaticReconciliationTask
         precondition(recovery != nil, "visible uncertain chat schedules its own GET")
@@ -42,6 +46,8 @@ extension ModelTests {
         // A persistent outage continues beyond the fast retry window and
         // never unlocks or replays. A later successful GET recovers it.
         let outage = ActivityRecoveryService()
+        outage.separatesRunAndHistory = true
+        outage.runEvidence = .unknown
         outage.failHistory = true
         let locked = NativeChatModel(sessionID: "activity", api: outage)
         locked.automaticReconciliationDelaysNanoseconds = [
@@ -54,6 +60,7 @@ extension ModelTests {
         precondition(outage.postCalls == 0 && locked.uncertain && !locked.canSend,
                      "after the fast window, keep the lock and continue read-only recovery")
         outage.failHistory = false
+        outage.runEvidence = .absent
         try await eventually { !locked.uncertain && locked.canSend }
         precondition(outage.postCalls == 0, "steady retry resolves without POST")
         locked.disconnect()

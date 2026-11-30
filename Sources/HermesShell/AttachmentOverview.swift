@@ -9,7 +9,7 @@ struct AttachmentOverview: View {
     let sessionID: String
     let scope: String
     /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
     let ratios: ImageRatioSnapshot
     let onLocate: (String) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -25,7 +25,7 @@ struct AttachmentOverview: View {
     @State private var loadOutcome: LoadOutcome?
 
     init(model: NativeChatModel, baseURL: URL, sessionID: String, scope: String,
-         authorization: AttachmentAuthorization = .cookieOnly,
+         authorization: AttachmentAuthorization = .anonymous,
          ratios: ImageRatioSnapshot, onLocate: @escaping (String) -> Void, initialFilter: Int = 0) {
         self.model = model; self.baseURL = baseURL; self.sessionID = sessionID
         self.scope = scope; self.authorization = authorization

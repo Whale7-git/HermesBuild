@@ -6,7 +6,7 @@ extension NativeChatView {
 
     /// 首屏没有任何消息时用整页失败态，不再叠一条内容相同的钉住条。
     var showsFullPageFailure: Bool {
-        model.transcript.messages.isEmpty && !model.loading && model.error != nil
+        items.isEmpty && !model.loading && model.error != nil
     }
 
     var showsNoticeBar: Bool {
@@ -323,7 +323,8 @@ extension NativeChatView {
         return ChatNoticeAction.choose(
             hasPendingSend: model.hasPendingSend,
             uncertain: model.uncertain || model.activity == .needsVerification,
-            persistenceIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed,
+            persistenceIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed ||
+                model.outboxStorageNeedsAttention,
             recoveryDegraded: model.runRecoveryNoticeShown)
     }
 
@@ -373,7 +374,7 @@ extension NativeChatView {
     private func performNoticeAction(_ action: ChatNoticeAction) {
         if action == .details {
             composerFocused = false
-            showRecoveryCenter = true
+            showQueueManager = true
             return
         }
         guard !noticeChecking else { return }
@@ -400,11 +401,8 @@ extension NativeChatView {
                 await model.refresh(silent: true, preserveLoadedOlder: true)
                 // Accepted-run recovery may schedule a separate bounded probe.
                 if let probe = model.activeRunProbeTask { await probe.value }
-                let longHistoryVerified = await model.reconcileLongAcceptedRun()
-                if longHistoryVerified {
-                    showToast("回复已完整同步")
-                } else if model.error != nil {
-                    showToast(model.canSend ? "历史暂未更新，仍可发送" : "同步失败，暂时不能发送")
+                if model.error != nil {
+                    showToast(model.canAcceptMessage ? "历史暂未更新，新消息仍可保存" : "暂未同步，请重试")
                 } else if hadAcceptedRun && model.activeTurnRecovery == nil && !model.uncertain && !model.running {
                     showToast("已确认回复结束")
                 } else if model.activeTurnRecovery != nil && !model.running {
@@ -433,14 +431,17 @@ extension NativeChatView {
             case .draft: name = "草稿"
             case .queue: name = "消息队列"
             case .historyCache: name = "历史缓存"
-            case .runRecovery: name = "运行恢复记录"
+            case .runRecovery: name = "任务恢复信息"
             }
             return "\(name)未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
+        }
+        if model.outboxStorageNeedsAttention {
+            return model.outboxStorageIssueText + " 点详情查看处理方式。"
         }
         if model.runRecoveryNoticeShown,
            model.error == nil, model.cachedHistoryDate == nil,
            !model.hasPendingSend, !model.uncertain {
-            return "这次回复的恢复记录未能保存；不会重复发送，重启 App 后可能需要重新同步。"
+            return "这次回复的恢复信息未能完整保存；不会重复发送，重启 App 后可能需要重新同步。"
         }
         if model.authenticationRequired { return model.activity.title }
         if model.cachedHistoryDate != nil && model.error != nil {

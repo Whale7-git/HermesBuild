@@ -6,7 +6,7 @@ import Foundation
 /// `/api/model/options`：`providers[].models` 是字符串数组，顶层 `model` /
 /// `provider` 是当前会话的模型与 provider。
 ///
-/// `ModelCatalog` 只有 `init(data:)`（按 WebUI `/api/models` 的
+/// `ModelCatalog` 只有 `init(data:)`（沿用旧 `/api/models` 的
 /// `groups[].{provider, provider_id, models}` 解析），所以这里把网关响应
 /// 组装成同一形状再交给它，复用它的去重、trim、label 回落逻辑，不新造类型。
 enum GatewayModelCatalog {
@@ -60,7 +60,7 @@ enum GatewayModelCatalog {
 
         guard !groups.isEmpty else {
             throw GatewayDecodeError.malformed(
-                "模型目录里没有任何可用模型（所有 provider 的 models 都为空，先检查 provider 的 API key 或模型列表是否已拉取）")
+                "模型目录里没有任何可用模型")
         }
 
         var out: [String: Any] = ["groups": groups]
@@ -87,7 +87,7 @@ enum GatewayModelCatalog {
 
     /// 判断该响应是否值得信任：至少有一个 provider 带非空 `models`。
     ///
-    /// 纯判定，不抛错。用于「网关有目录接口但全是空 provider」时回落到 WebUI。
+    /// 纯判定，不抛错。网关有目录接口但全是空 provider 时报告目录不可用。
     static func hasUsableModels(_ data: Data) -> Bool {
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let root = object as? [String: Any],

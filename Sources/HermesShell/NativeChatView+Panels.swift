@@ -27,10 +27,6 @@ extension NativeChatView {
         get { activePanel?.id == "queue" }
         nonmutating set { setPanel(.queue, shown: newValue) }
     }
-    var showRecoveryCenter: Bool {
-        get { activePanel?.id == "recovery" }
-        nonmutating set { setPanel(.recovery, shown: newValue) }
-    }
     var showMessageNavigation: Bool {
         get { activePanel?.id == "navigation" }
         nonmutating set { setPanel(.navigation, shown: newValue) }
@@ -205,12 +201,8 @@ extension NativeChatView {
         case .usage:
             ContextUsageView(usage: model.transcript.usage, contextStatus: model.transcript.contextStatus)
         case .queue:
-            ChatQueueManager(model: model, onRecovery: { showPanel(.recovery) })
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        case .recovery:
-            ChatRecoveryCenter(model: model, onManageQueue: { showPanel(.queue) },
-                onNewConversation: { dismissPanel(then: .newSession) })
+            ChatQueueManager(model: model, onNewConversation: { dismissPanel(then: .newSession) },
+                             editor: objects.queueEditor)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         case .navigation:
@@ -230,21 +222,20 @@ extension NativeChatView {
         case .reader(let message):
             messageReaderSheet(message)
         case .attachments(let filter):
-            AttachmentOverview(model: model, baseURL: app.api.attachmentBaseURL,
+            AttachmentOverview(model: model, baseURL: objects.gateway.attachmentBaseURL,
                 sessionID: sessionID, scope: displayScope,
-                authorization: app.api.attachmentPreviewAuthorization,
+                authorization: objects.gateway.attachmentPreviewAuthorization,
                 ratios: imageRatios, onLocate: { attachmentTarget = $0 }, initialFilter: filter)
         case .share(let file):
             ShareSheet(items: [file.url], lifetime: file.lifetime) { setPanel(.share(file), shown: false) }
         case .task:
             ChatTaskPanel(model: model, onQueue: { showPanel(.queue) },
-                          onRecovery: { showPanel(.recovery) },
                           onLocateTool: { dismissPanel(then: .locateTool($0)) })
                 .presentationDetents([.medium, .large])
         case .info:
             ChatConversationInfo(model: model, title: currentTitle, instance: app.active.name,
-                modelLabel: modelLabel, baseURL: app.api.attachmentBaseURL, sessionID: sessionID,
-                scope: displayScope, authorization: app.api.attachmentPreviewAuthorization,
+                modelLabel: modelLabel, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID,
+                scope: displayScope, authorization: objects.gateway.attachmentPreviewAuthorization,
                 ratios: imageRatios, canExportFullHistory: canFetchFullExport,
                 onPanel: showPanel, onFind: { dismissPanel(then: .find) },
                 onExport: { dismissPanel(then: .export(fullHistory: $0)) })
@@ -255,17 +246,18 @@ extension NativeChatView {
         let queue = ChatQueueStatus(turns: model.queuedTurns)
         let presentation = model.presentationState
         return ChatTaskSummary(activity: presentation.title, progressing: presentation.showsProgress,
-            queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain,
+            queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain, accepted: queue.accepted,
             needsVerification: presentation.needsVerification,
             hasError: presentation.hasError,
-            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed)
+            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed ||
+                model.outboxStorageNeedsAttention)
     }
 
     @ViewBuilder
     var taskSummaryBar: some View {
         let summary = taskSummary
         if summary.needsActionBar && !showsNoticeBar && model.pendingApproval == nil {
-            Button { showPanel(.task) } label: {
+            Button { showPanel(summary.kind == .queued ? .queue : .task) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: summary.kind == .attention ? "exclamationmark.circle" : "waveform")
                         .foregroundStyle(summary.kind == .attention ? AppTheme.warning : AppTheme.accent)
@@ -279,7 +271,7 @@ extension NativeChatView {
             }
             .buttonStyle(.plain).padding(.horizontal, AppTheme.pageInset)
             .accessibilityElement(children: .combine)
-            .accessibilityHint("打开当前会话任务与消息队列")
+            .accessibilityHint(summary.kind == .queued ? "打开消息队列" : "查看当前会话状态")
         }
     }
 }

@@ -38,6 +38,11 @@ enum ChatComposerActionPolicy {
                               hasReadyAttachments: hasReadyAttachments)
     }
 
+    /// A local draft or Outbox failure disables entry actions only.
+    static func showsActionRail(readOnly: Bool, running: Bool) -> Bool {
+        !readOnly || showsStop(running: running)
+    }
+
     static func showsStop(running: Bool) -> Bool { running }
 }
 
@@ -47,17 +52,17 @@ enum ChatComposerActionPolicy {
 enum ChatComposerFeedbackPolicy {
     static func sendHint(readOnly: Bool, loading: Bool, stopping: Bool,
                          composing: Bool, canSend: Bool, hasContent: Bool) -> String {
-        if readOnly { return "当前会话只读，无法发送消息" }
-        if stopping { return "正在等待服务端确认停止，暂不能发送" }
-        if loading { return "正在读取会话，请稍后发送" }
+        if readOnly { return "当前无法保存新消息，请检查本地存储或会话权限" }
         if composing { return "输入法正在组合文字，请先完成输入" }
-        if !canSend { return "当前连接或运行状态暂不允许发送，请先核对状态" }
+        if !canSend { return "暂时无法保存消息，请检查草稿或附件" }
         if !hasContent { return "请输入文字或添加附件" }
+        if stopping { return "上一条正在停止，新消息可保存排队" }
+        if loading { return "正在读取会话，新消息可保存排队" }
         return "发送当前消息"
     }
 
     static func stopHint(stopping: Bool, canStop: Bool) -> String {
-        if stopping { return "已请求停止，等待服务端确认终态" }
+        if stopping { return "已请求停止，等待服务端确认回复结束" }
         if !canStop { return "当前连接未就绪，暂不能请求停止" }
         return "请求停止当前回复；需等待服务端确认"
     }

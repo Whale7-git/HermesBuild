@@ -49,7 +49,12 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
     func remove(identifier: String) async { removed.append(identifier) }
 }
+typealias GatewayBackend = HermesAPI
+// Keep the marker shared by the historical W3/W4 standalone fixture extractor.
+typealias HermesBackend = NativeChatService
+
 @MainActor final class HermesAPI {
+    static var lastCreatedModel: String?
     static var createEntered = false
     static var holdCreates = false
     static var pendingCreate: CheckedContinuation<String, Error>?
@@ -72,7 +77,10 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     static var listError: Error?
     let baseURL:String
     init(baseURL:String) { self.baseURL = baseURL }
-    func syncCookiesFromWebKit() async {}
+    convenience init(gatewayBaseURL: URL, apiKey: String,
+                     gatewayDataPath: String, recoveryScope: String) {
+        self.init(baseURL: gatewayBaseURL.absoluteString)
+    }
     /// AppState 在账号退役时按域清 cookie；测试替身只需可调用。
     func clearCookies() {}
     func authStatus() async throws -> AuthStatus {
@@ -95,7 +103,6 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         }
         return [try JSONDecoder().decode(SessionSummary.self,from:Data("{\"session_id\":\"\(baseURL.contains("a.example") ? "A" : "B")\",\"title\":\"test\"}".utf8))]
     }
-    func login(password:String) async throws {}
     func createNativeSession() async throws -> String {
         Self.createEntered = true
         if Self.holdCreates {
@@ -198,6 +205,36 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
                      "relaunch preserves the configured instance and its Keychain reference")
         await model.refresh()
 
+        // A decoded WebUI instance retains its identity and configuration
+        // but cannot issue an HTTP Gateway request at the old address.
+        let legacy = HermesInstance(name: "Retired", baseURL: "https://legacy.example",
+                                    backend: .webui)
+        try InstanceStore.save([legacy], credentials: storage)
+        InstanceStore.activeID = legacy.id
+        let retired = AppState(credentials: storage)
+        let priorAuth = HermesAPI.authCalls
+        let priorLists = HermesAPI.listCalls
+        await retired.refresh()
+        precondition(retired.needsInstanceSetup && retired.active.id == legacy.id &&
+                     retired.active.baseURL == legacy.baseURL &&
+                     HermesAPI.authCalls == priorAuth && HermesAPI.listCalls == priorLists,
+                     "retired connection must preserve metadata without contacting its old origin")
+        let originalMetadata = try JSONSerialization.data(withJSONObject: [[
+            "id": legacy.id.uuidString, "name": legacy.name,
+            "baseURL": legacy.baseURL, "webuiBaseURL": "https://paired-webui.example"
+        ]])
+        defaults.set(originalMetadata, forKey: "hermes.instances")
+        let original = AppState(credentials: storage)
+        let originalAuth = HermesAPI.authCalls
+        let originalLists = HermesAPI.listCalls
+        precondition(original.active.backend == .webui &&
+                      original.active.webuiBaseURL == "https://paired-webui.example" &&
+                      original.api.baseURL == HermesInstance.invalidPlaceholderBaseURL,
+                      "missing backend and paired address remain metadata, never a Gateway endpoint")
+        await original.refresh()
+        precondition(original.needsInstanceSetup && HermesAPI.authCalls == originalAuth &&
+                      HermesAPI.listCalls == originalLists,
+                      "original WebUI metadata cannot trigger network access")
         defaults.set(Data("broken metadata".utf8), forKey: "hermes.instances")
         let damaged = AppState(credentials: storage)
         let damagedCalls = HermesAPI.authCalls
@@ -224,8 +261,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func homeCreateNavigationTests() async throws {
-        let old = HermesInstance(name: "Create A", baseURL: "https://create-a.example")
-        let other = HermesInstance(name: "Create B", baseURL: "https://create-b.example")
+        let old = HermesInstance(name: "Create A", baseURL: "https://create-a.example", backend: .gateway, apiKey: "test-fixture")
+        let other = HermesInstance(name: "Create B", baseURL: "https://create-b.example", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([old, other], credentials: credentials)
         InstanceStore.activeID = old.id
 
@@ -279,8 +316,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         print("HOME_NAVIGATION_PASS open, close and cross-instance late-response ownership")
     }
 
-    @MainActor static func webUIHomeModelTests() async throws {
-        let host = HermesInstance(name: "WebUI model test", baseURL: "https://model-home.example")
+    @MainActor static func gatewayHomeModelTests() async throws {
+        let host = HermesInstance(name: "Gateway model test", baseURL: "https://model-home.example", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([host], credentials: credentials)
         InstanceStore.activeID = host.id
         let app = AppState(credentials: credentials)
@@ -288,34 +325,23 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         guard let option = app.modelCatalog?.options.first else {
             preconditionFailure("fixture model catalog unavailable")
         }
+        HermesAPI.lastCreatedModel = nil
         HermesAPI.lastModelSet = nil
-        HermesAPI.confirmedModelHistory = true
+        let reads = HermesAPI.modelHistoryCalls
         let ok = await app.createSessionForHomeTurn("model first", model: option)
-        precondition(ok, "WebUI selected model should create verified session")
-        precondition(HermesAPI.lastModelSet?.1 == option.providerID
-            && HermesAPI.lastModelSet?.2 == option.model,
-            "model and provider must reach WebUI session-update request")
+        precondition(ok && HermesAPI.lastCreatedModel == option.model,
+                     "Gateway creates the session with the chosen unambiguous model")
+        precondition(HermesAPI.lastModelSet == nil && HermesAPI.modelHistoryCalls == reads,
+                     "Gateway must not use the retired second model update/history path")
         precondition(app.consumeHomeTurn(for: app.currentSessionID!) == "model first",
-                     "only verified model transition arms automatic first POST")
-        let sid = app.currentSessionID!
-        app.closeSession()
-        HermesAPI.modelHistoryOverride = [
-            "session_id": sid, "messages": [], "model": option.model,
-            "model_provider": "other-provider"]
-        let rejected = await app.createSessionForHomeTurn("do not send", model: option)
-        precondition(!rejected && app.homeSendError?.contains("消息未发送") == true,
-                     "WebUI first turn cannot arm a POST when Provider read-back disagrees")
-        precondition(app.consumeHomeTurn(for: sid) == nil,
-                     "rejected model activation never authorizes first-turn replay")
-        HermesAPI.modelHistoryOverride = nil
-        HermesAPI.confirmedModelHistory = false
-        HermesAPI.lastModelSet = nil
-        print("WEBUI_MODEL_HOME_PASS verified model and provider before first POST; mismatches blocked")
+                     "the first turn is armed only after durable session draft")
+        precondition(app.consumeHomeTurn(for: app.currentSessionID!) == nil)
+        print("GATEWAY_MODEL_HOME_PASS one create model request and one first-turn handoff")
     }
 
     @MainActor static func modelSwitchReadbackTests() async throws {
-        let a = HermesInstance(name: "Model A", baseURL: "https://model-switch-a.test")
-        let b = HermesInstance(name: "Model B", baseURL: "https://model-switch-b.test")
+        let a = HermesInstance(name: "Model A", baseURL: "https://model-switch-a.test", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name: "Model B", baseURL: "https://model-switch-b.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a, b], credentials: credentials)
         InstanceStore.activeID = a.id
         let app = AppState(credentials: credentials)
@@ -354,14 +380,14 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         let wrongProvider = await app.setModel(selected, for: "existing")
         precondition(!wrongProvider && app.sessions[0].model == "unchanged"
                      && app.currentSession?.model == "unchanged"
-                     && app.sessionActionError?.contains("Provider") == true,
+                     && app.sessionActionError?.contains("模型提供方与所选项不一致") == true,
                      "HTTP success with wrong provider cannot publish selected model")
 
         HermesAPI.modelHistoryOverride = [
             "session_id": "existing", "messages": [], "model": selected.model]
         let missingProvider = await app.setModel(selected, for: "existing")
         precondition(!missingProvider && app.sessions[0].model == "unchanged"
-                     && app.sessionActionError?.contains("Provider") == true,
+                     && app.sessionActionError?.contains("无法确认模型提供方") == true,
                      "legacy backend omitting provider remains unverified, not guessed")
 
         HermesAPI.modelHistoryOverride = [
@@ -403,7 +429,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func pendingRequestRestartTests() throws {
-        let host = HermesInstance(name: "Task recovery", baseURL: "https://task-restart.test")
+        let host = HermesInstance(name: "Task recovery", baseURL: "https://task-restart.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([host], credentials: credentials)
         InstanceStore.activeID = host.id
         let notifier = RecordingTaskNotifier()
@@ -436,7 +462,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         precondition(after.isSuperset(of: [.waitingForApproval, .waitingForClarify,
                                          .stopping, .needsVerification]),
                      "late resolution after relaunch must keep other tasks and require verification")
-        let anotherHost = HermesInstance(name: "Unrelated", baseURL: "https://task-other.test")
+        let anotherHost = HermesInstance(name: "Unrelated", baseURL: "https://task-other.test", backend: .gateway, apiKey: "test-fixture")
         if case .missing = reopened.unifiedTaskObservations(for: anotherHost) {
             // Expected: an unconfigured host cannot access this account's facts.
         } else {
@@ -449,7 +475,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         let gateway = HermesInstance(name: "Old", baseURL: "https://edit-gw.test",
                                      backend: .gateway, apiKey: "old-secret",
                                      gatewayDataPath: "/opt/data")
-        let secondary = HermesInstance(name: "Other", baseURL: "https://other-edit.test")
+        let secondary = HermesInstance(name: "Other", baseURL: "https://other-edit.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([gateway, secondary], credentials: credentials)
         InstanceStore.activeID = gateway.id
         let model = AppState(credentials: credentials)
@@ -550,8 +576,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func unifiedSessionNavigationTests() async throws {
-        let a = HermesInstance(name: "Unified A", baseURL: "https://unified-a.test")
-        let b = HermesInstance(name: "Unified B", baseURL: "https://unified-b.test")
+        let a = HermesInstance(name: "Unified A", baseURL: "https://unified-a.test", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name: "Unified B", baseURL: "https://unified-b.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a, b], credentials: credentials)
         InstanceStore.activeID = a.id
         let model = AppState(credentials: credentials)
@@ -580,7 +606,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
             "explicit scoped tap switches to the correct host and opens its native Session")
         expectUnified(model.unifiedCachedSessions(for: b) != nil,
                       "other host's known list remains in its own scope")
-        let unknown = HermesInstance(name: "Not configured", baseURL: "https://unified-c.test")
+        let unknown = HermesInstance(name: "Not configured", baseURL: "https://unified-c.test", backend: .gateway, apiKey: "test-fixture")
         expectUnified(model.unifiedCachedSessions(for: unknown) == nil,
                       "unknown host cannot inspect any scoped cached list")
         expectUnified(accountA != accountB || endpointA != endpointB,
@@ -629,7 +655,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func completionRefreshTests() async throws {
-        let host = HermesInstance(name: "Completion", baseURL: "https://completion-212.test")
+        let host = HermesInstance(name: "Completion", baseURL: "https://completion-212.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([host], credentials: credentials)
         InstanceStore.activeID = host.id
         HermesAPI.heldLists = [host.baseURL]
@@ -670,8 +696,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func refreshTests() async throws {
-        let a = HermesInstance(name: "Refresh A", baseURL: "https://refresh-a.test")
-        let b = HermesInstance(name: "Refresh B", baseURL: "https://refresh-b.test")
+        let a = HermesInstance(name: "Refresh A", baseURL: "https://refresh-a.test", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name: "Refresh B", baseURL: "https://refresh-b.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a, b], credentials: credentials); InstanceStore.activeID = a.id
         HermesAPI.heldLists = [a.baseURL, b.baseURL]
         let model = AppState(credentials: credentials)
@@ -768,9 +794,9 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     // build158: deleting the active host or an earlier indexed host must not
     // transfer the old list into another instance's scoped cache.
     @MainActor static func instanceDeletionCacheTests() async throws {
-        let a = HermesInstance(name: "Delete A", baseURL: "https://delete-a.example")
-        let b = HermesInstance(name: "Delete B", baseURL: "https://delete-b.example")
-        let c = HermesInstance(name: "Delete C", baseURL: "https://delete-c.example")
+        let a = HermesInstance(name: "Delete A", baseURL: "https://delete-a.example", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name: "Delete B", baseURL: "https://delete-b.example", backend: .gateway, apiKey: "test-fixture")
+        let c = HermesInstance(name: "Delete C", baseURL: "https://delete-c.example", backend: .gateway, apiKey: "test-fixture")
         HermesAPI.heldLists = []
         try InstanceStore.save([a, b, c], credentials: credentials)
         InstanceStore.activeID = a.id
@@ -817,37 +843,22 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         precondition(HermesAPI.listCalls[api.baseURL] == 1,
                      "gateway refresh spends its request budget on the list itself")
 
-        HermesAPI.capabilitiesOverride = .webUI
-        HermesAPI.authCalls = 0
-        HermesAPI.listCalls = [:]
-        do {
-            _ = try await SessionRefreshLoader.load(
-                api: api, policy: SessionRefreshPolicy(totalTimeout: 0.02))
-            preconditionFailure("a stalled WebUI refresh must hit its total deadline")
-        } catch is SessionRefreshTimeout {
-            // expected
-        }
-        precondition(HermesAPI.authCalls == 1,
-                     "WebUI still checks its dedicated authentication endpoint")
-        precondition(HermesAPI.listCalls[api.baseURL] == 1,
-                     "WebUI proceeds to the real list only after authentication succeeds")
-
-        HermesAPI.authLoggedIn = false
+        HermesAPI.listDelayNanoseconds = 0
+        HermesAPI.listError = APIError.http(401, "unauthorized")
         HermesAPI.authCalls = 0
         HermesAPI.listCalls = [:]
         do {
             _ = try await SessionRefreshLoader.load(
                 api: api, policy: SessionRefreshPolicy(totalTimeout: 1))
-            preconditionFailure("a logged-out WebUI must stop before requesting sessions")
+            preconditionFailure("unauthorized Gateway list must fail")
         } catch let error as APIError {
             guard case .http(401, _) = error else {
-                preconditionFailure("logged-out WebUI must surface an authentication error")
+                preconditionFailure("Gateway must preserve authentication status")
             }
         }
-        precondition(HermesAPI.authCalls == 1 && HermesAPI.listCalls[api.baseURL] == nil,
-                     "logged-out WebUI must not fetch or expose a session list")
+        precondition(HermesAPI.authCalls == 0 && HermesAPI.listCalls[api.baseURL] == 1,
+                     "only the authenticated list request is needed")
 
-        HermesAPI.authLoggedIn = true
         HermesAPI.capabilitiesOverride = .gateway
         HermesAPI.authCalls = 0
         HermesAPI.listDelayNanoseconds = 0
@@ -886,7 +897,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         precondition(restartedClock.lastSuccess(scope: "instance-a|account-a") == nil,
                      "retiring an account removes its refresh timestamp")
 
-        let instance = HermesInstance(name: "Refresh feedback", baseURL: "https://refresh-feedback.test")
+        let instance = HermesInstance(name: "Refresh feedback", baseURL: "https://refresh-feedback.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([instance], credentials: credentials)
         InstanceStore.activeID = instance.id
         let model = AppState(
@@ -932,8 +943,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
 
     @MainActor static func deletionScopeTests() async throws {
         for batch in [false, true] {
-            let a = HermesInstance(name: "Delete A", baseURL: "https://delete-a.test")
-            let b = HermesInstance(name: "Delete B", baseURL: "https://delete-b.test")
+            let a = HermesInstance(name: "Delete A", baseURL: "https://delete-a.test", backend: .gateway, apiKey: "test-fixture")
+            let b = HermesInstance(name: "Delete B", baseURL: "https://delete-b.test", backend: .gateway, apiKey: "test-fixture")
             try InstanceStore.save([a, b], credentials: credentials); InstanceStore.activeID = a.id
             let model = AppState(credentials: credentials)
             let instanceA = model.historyInstanceID
@@ -1051,7 +1062,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func taskSignalDedupTests() throws {
-        let instance = HermesInstance(name: "Task dedup", baseURL: "https://task-dedup.test")
+        let instance = HermesInstance(name: "Task dedup", baseURL: "https://task-dedup.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([instance], credentials: credentials)
         InstanceStore.activeID = instance.id
         let model = AppState(credentials: credentials)
@@ -1088,7 +1099,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
     }
 
     @MainActor static func notificationRoutingTests() async throws {
-        let instance = HermesInstance(name: "Notify", baseURL: "https://notify-tasks.test")
+        let instance = HermesInstance(name: "Notify", baseURL: "https://notify-tasks.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([instance], credentials: credentials)
         InstanceStore.activeID = instance.id
         let notifier = RecordingTaskNotifier()
@@ -1152,8 +1163,8 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         try taskSignalDedupTests()
         try await notificationRoutingTests()
         try await taskCacheTests()
-        let a = HermesInstance(name:"A",baseURL:"https://a.example")
-        let b = HermesInstance(name:"B",baseURL:"https://b.example")
+        let a = HermesInstance(name:"A",baseURL:"https://a.example", backend: .gateway, apiKey: "test-fixture")
+        let b = HermesInstance(name:"B",baseURL:"https://b.example", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a,b], credentials: credentials); InstanceStore.activeID = a.id
         let model = AppState(credentials: credentials)
         let historyA = model.historyAccountScope
@@ -1186,7 +1197,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         let createdID = model.currentSessionID
         model.openSession(SessionSummary.placeholder(id:"opened"))
         precondition(model.currentSessionID == "opened","opening a session must be remembered")
-        model.addInstance(name:"C",url:"https://c.example")
+        model.addInstance(name:"C",url:"https://c.example",apiKey:"test-fixture")
         precondition(model.instances.count == 2,"valid instance must be added")
         model.switchTo(model.instances.count - 1)
         precondition(model.currentSessionID == nil,"switching instance must leave the chat")
@@ -1291,7 +1302,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
                      "public cleartext HTTP cannot be saved as an instance")
         precondition(AppState.validatedInstanceURL("http://192.168.1.10:8642") != nil,
                      "LAN HTTP is accepted by both input and transport policy")
-        model.addInstance(name:"正规",url:"https://host.example/base")
+        model.addInstance(name:"正规",url:"https://host.example/base",apiKey:"test-fixture")
         precondition(model.instances.count == urlBaseline + 1 && model.instances.last?.baseURL == "https://host.example/base","plain base URLs are accepted verbatim")
         // ---- A02: normalizedBaseURL ----
         precondition(AppState.normalizedBaseURL("https://host.example/base/") == "https://host.example/base","trailing slash is trimmed")
@@ -1321,10 +1332,25 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         } catch {
             precondition("\(error)".contains("x"),"server error text preserved")
         }
+        do {
+            _ = try ModelCatalog(data: Data(
+                #"{"error":"模型目录失败\nAuthorization: Bearer secret-token"}"#.utf8))
+            precondition(false, "dirty error payload must still throw")
+        } catch let error as ModelCatalogError {
+            precondition("\(error)".contains("secret-token"),
+                         "model catalog diagnostics retain the raw server detail")
+            let presented = HermesErrorPresentation.userMessage(for: error)
+            precondition(!presented.contains("secret-token") &&
+                !presented.contains("\n") && presented.contains("[已隐藏]") &&
+                error.diagnosticCategory == "model-catalog:server",
+                         "model catalog server errors use the sanitized display boundary")
+        } catch {
+            precondition(false, "model catalog error type must survive")
+        }
         // ---- A01: rename 在途时切实例，旧结果不得写回新实例的列表 ----
         HermesAPI.holdRenames = true
-        let raceA = HermesInstance(name:"Race A",baseURL:"https://race-a.example")
-        let raceB = HermesInstance(name:"Race B",baseURL:"https://race-b.example")
+        let raceA = HermesInstance(name:"Race A",baseURL:"https://race-a.example", backend: .gateway, apiKey: "test-fixture")
+        let raceB = HermesInstance(name:"Race B",baseURL:"https://race-b.example", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([raceA,raceB], credentials: credentials); InstanceStore.activeID = raceA.id
         HermesAPI.heldLists = [raceA.baseURL,raceB.baseURL]
         let raceModel = AppState(credentials: credentials)
@@ -1385,7 +1411,7 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         print("HOME_DELIVERY_PASS one-shot, draft, drawer and attachment staging")
 
         try await homeCreateNavigationTests()
-        try await webUIHomeModelTests()
+        try await gatewayHomeModelTests()
         try await modelSwitchReadbackTests()
         try pendingRequestRestartTests()
         try await unifiedSessionNavigationTests()
@@ -1399,54 +1425,24 @@ func expectUnified(_ condition: @autoclosure () -> Bool, _ message: String) {
         try await gatewayCredentialTests()
         try await gatewayKeyScopeRaceTests()
         try await instanceEditingTests()
-        // #89: a delayed cross-session GET cannot retire a newer accepted Run
-        // or a pending POST written while the read was in flight.
-        let originalReceipt = Data("run-1".utf8)
-        let replacementReceipt = Data("run-2".utf8)
-        precondition(SessionRecoveryCoordinator.mayRetireStoredReceipt(
-            expected: originalReceipt, current: originalReceipt, pendingIsEmpty: true),
-            "unchanged receipt may retire after authoritative terminal proof")
-        precondition(!SessionRecoveryCoordinator.mayRetireStoredReceipt(
-            expected: originalReceipt, current: replacementReceipt, pendingIsEmpty: true),
-            "stale GET cannot erase a newer accepted Run")
-        precondition(!SessionRecoveryCoordinator.mayRetireStoredReceipt(
-            expected: originalReceipt, current: originalReceipt, pendingIsEmpty: false),
-            "stale GET cannot erase accepted receipt while a new POST is pending")
-        precondition(!SessionRecoveryCoordinator.mayRetireStoredReceipt(
-            expected: originalReceipt, current: nil, pendingIsEmpty: true),
-            "already-cleared receipt cannot be retired again")
-        // A slow GET cannot retire a receipt after the exclusive foreground
-        // verification window even when history otherwise matches.
-        let recoveryCutoff = Date(timeIntervalSince1970: 1_700_000_030)
-        precondition(SessionRecoveryCoordinator.withinVerificationWindow(
-            now: recoveryCutoff.addingTimeInterval(-0.001), deadline: recoveryCutoff),
-            "in-window terminal proof may be considered")
-        precondition(!SessionRecoveryCoordinator.withinVerificationWindow(
-            now: recoveryCutoff, deadline: recoveryCutoff),
-            "deadline is exclusive; a timed-out GET must not commit")
-        precondition(!SessionRecoveryCoordinator.withinVerificationWindow(
-            now: recoveryCutoff.addingTimeInterval(45), deadline: recoveryCutoff),
-            "very late GET cannot retire a receipt or clear task attention")
-        print("RECOVERY_WINDOW_PASS before, at and after deadline")
-        print("RECOVERY_RECEIPT_RACE_PASS same-run, replacement, pending and cleared")
+        // Receipt ownership and stale callbacks are exercised in the
+        // actual NativeChatModel tests, not in an unused AppState predicate.
         print("APPSTATE_PASS stale list/create isolation, session actions, account isolation, authentication retirement and awaited coalesced refresh")
     }
 }
 
-// 直连网关改造后 AppState 面对的是 HermesBackend 协议；本测试只验证本地状态迁移，
-// 所以给替身补齐协议要求的最小实现，网络行为仍在各自场景里桩控。
+// AppState tests compile against this Gateway fixture and control each network result.
 extension HermesAPI: HermesBackend {
-    /// 替身模拟本地 WebUI：能力表给完整能力，测试不关心网关分支。
-    var capabilities: BackendCapabilities { Self.capabilitiesOverride ?? .webUI }
-    var attachmentBaseURL: URL { URL(string: "https://a.example")! }
-    var webConsoleBaseURL: URL { URL(string: "https://a.example")! }
-    func performNative(_ request: URLRequest) async throws -> Data { Data() }
-    func uploadAttachment(_ request: URLRequest,
-                          onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> Data { Data() }
-    func syncCookiesToWebKit() async {}
+    // Exercise both available and unavailable session operations.
+    var capabilities: BackendCapabilities {
+        Self.capabilitiesOverride ?? BackendCapabilities(canArchive: true, canForkAtMessage: true,
+            canForkWholeSession: true, searchesFullBody: true)
+    }
+    var gatewayBaseURL: URL { URL(string: baseURL)! }
     func requiresAuthentication(after error: Error) -> Bool { false }
     func createSession(title: String?, model: String?) async throws -> String {
-        try await createNativeSession()
+        Self.lastCreatedModel = model
+        return try await createNativeSession()
     }
     func forkSession(sessionID: String, keepCount: Int?) async throws -> String { "forked" }
     func startNativeTurn(sessionID: String, text: String) async throws -> String { "stream" }

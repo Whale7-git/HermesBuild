@@ -30,7 +30,7 @@ struct GatewayPendingControlSnapshot: Sendable {
 /// clarify 还多一个 `execution_generation` 必须原样带回，否则服务端 400 `invalid_params`。
 ///
 /// agent 在等这个答复时是**真的阻塞**，不回答就一直等到超时——所以这张卡片必须可操作，
-/// 不能像以前那样只显示一句「请在 WebUI 处理」。
+/// 需要在当前聊天页显示可操作的答复卡片。
 ///
 /// 定义在 `ChatCore.swift` 而不是 `NativeChatModel.swift`：它由 SSE 帧解析出来，
 /// 而 `gatewaybackend` 套件只编译本文件、不编译模型；放在模型里会让那个套件
@@ -108,9 +108,11 @@ struct SSEParser {
 /// 只有「先出气泡再请求」的本地行才会经历 submitting / accepted / unconfirmed。
 enum ChatDeliveryState: String, Codable, Equatable, Sendable {
     case confirmed
+    case queued
     case submitting
     case accepted
     case unconfirmed
+    case outboxUncertain
 }
 
 struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
@@ -278,6 +280,11 @@ enum ChatStreamingTailProof {
     }
 }
 
+protocol HermesErrorPresentationProviding: Error {
+    var userFacingMessage: String { get }
+    var diagnosticCategory: String { get }
+}
+
 enum ChatCoreError: Error, LocalizedError {
     case malformed(String)
     case server(String)
@@ -287,6 +294,100 @@ enum ChatCoreError: Error, LocalizedError {
         case .server(let description): return description
         }
     }
+}
+
+extension ChatCoreError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        switch self {
+        case .malformed:
+            return HermesErrorPresentation.unreadableServerData
+        case .server(let detail):
+            return HermesErrorPresentation.sanitizedServerMessage(detail)
+        }
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .malformed: return "chat-core:malformed"
+        case .server: return "chat-core:server"
+        }
+    }
+}
+
+/// Errors keep their protocol detail for diagnostics, while the presentation
+/// boundary gives every user the same actionable recovery path.
+enum HermesErrorPresentation {
+    static let unreadableServerData = "服务返回的数据无法读取，请刷新后重试。"
+    static let serverFailure = "服务返回错误，请稍后重试。"
+    static let maxServerMessageUTF8Bytes = 240
+
+    static func userMessage(for error: Error) -> String {
+        if let presented = error as? HermesErrorPresentationProviding {
+            return presented.userFacingMessage
+        }
+        return sanitizedServerMessage(error.localizedDescription)
+    }
+
+    /// A single display boundary for text that may originate at the server.
+    /// Diagnostics keep the original string. This value is safe for one short,
+    /// accessible notice: no line breaks, control characters, credentials or
+    /// unbounded payloads.
+    static func sanitizedServerMessage(
+        _ raw: String,
+        fallback: String = serverFailure
+    ) -> String {
+        var normalized = ""
+        normalized.reserveCapacity(raw.count)
+        var pendingSpace = false
+        for scalar in raw.unicodeScalars {
+            let category = scalar.properties.generalCategory
+            if scalar.properties.isWhitespace || category == .lineSeparator ||
+                category == .paragraphSeparator {
+                if !normalized.isEmpty { pendingSpace = true }
+                continue
+            }
+            if category == .control || category == .format { continue }
+            if pendingSpace {
+                normalized.unicodeScalars.append(" ")
+                pendingSpace = false
+            }
+            normalized.unicodeScalars.append(scalar)
+        }
+        for (pattern, replacement) in serverSecretPatterns {
+            normalized = normalized.replacingOccurrences(
+                of: pattern, with: replacement, options: .regularExpression)
+        }
+        normalized = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return fallback }
+        guard normalized.utf8.count > maxServerMessageUTF8Bytes else { return normalized }
+
+        let budget = maxServerMessageUTF8Bytes - "…".utf8.count
+        var result = ""
+        var used = 0
+        for character in normalized {
+            let width = String(character).utf8.count
+            guard used + width <= budget else { break }
+            result.append(character)
+            used += width
+        }
+        while result.last == " " { result.removeLast() }
+        return result.isEmpty ? fallback : result + "…"
+    }
+
+    private static let serverSecretPatterns: [(String, String)] = [
+        (#"(?i)\b(authorization)\b\s*[:=]\s*(?:bearer\s+)?[^\s,;]+"#,
+         "$1: [已隐藏]"),
+        (#"(?i)\b(cookie|set-cookie)\b\s*[:=]\s*[^\s;]+(?:\s*;\s*[^\s]+)*"#,
+         "$1: [已隐藏]"),
+        (#"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer [已隐藏]"),
+        (#"(?i)([?&](?:token|api[_-]?key|key|secret|password|passwd|access[_-]?token|refresh[_-]?token|sig|signature)=)[^&#\s]+"#,
+         "$1[已隐藏]"),
+        (#"(?i)\b(token|api[_-]?key|secret|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|session[_-]?key)\b("?\s*[:=]\s*"?)[^\s,;&#"]+"#,
+         "$1$2[已隐藏]"),
+        (#"(?i)("(?:authorization|proxy-authorization|cookie|set-cookie|token|api[_-]?key|key|secret|password|passwd|access[_-]?token|refresh[_-]?token|client[_-]?secret|session[_-]?key)"\s*:\s*)"(?:\\.|[^"\\])*""#,
+         "$1\"[已隐藏]\""),
+        (#"(?i)(https?://[^/\s:@]+:)[^@\s/]+@"#, "$1[已隐藏]@")
+    ]
 }
 
 private func contentText(_ value: Any?) -> String {
@@ -692,10 +793,10 @@ enum RunTerminalStatus: String, Codable, Equatable, Sendable {
 
     var notice: String {
         switch self {
-        case .completed: return "后台任务已完成，服务端历史已重新同步。"
-        case .failed: return "后台任务执行失败，已同步现有历史；请查看任务错误。"
-        case .cancelled: return "后台任务已取消，已同步现有历史。"
-        case .interrupted: return "后台任务已中断，已同步现有历史。"
+        case .completed: return "回复已完成，内容已同步。"
+        case .failed: return "回复生成失败，已同步现有内容；请查看错误。"
+        case .cancelled: return "回复已取消，内容已同步。"
+        case .interrupted: return "回复中断，内容已同步。"
         }
     }
 }
@@ -721,67 +822,13 @@ enum RunTerminalEvidence {
         case "stream_end":
             if status == "work_limit" { return .interrupted }
             if let status { return RunTerminalStatus(rawValue: status) }
-            // Legacy WebUI stream_end has no status. It can end the transport
-            // but cannot prove a successful Run or authorize queued dispatch.
+            // A historical stream_end without status can end the transport but
+            // cannot prove a successful Run or authorize queued dispatch.
             return nil
         case "apperror", "error":
             return status == "failed" ? .failed : nil
         default: return nil
         }
-    }
-}
-
-/// True only when this exact Run is being reported as still active.
-///
-/// A snapshot that reports no active Run, an unknown/tombstoned Run, or a
-/// different Run does not contradict a terminal result for `runID`. This is the
-/// distinction that previously turned an expired `/v1/runs/{id}` (404 →
-/// tombstone) into a permanent send lock.
-func isRunReportedActive(_ snap: ChatSnapshot, runID: String) -> Bool {
-    if case .active(let activeRun) = snap.activeRunEvidence { return activeRun == runID }
-    return false
-}
-
-/// One final-history evidence policy used by all transport/status owners.
-/// The exact receipt cannot be replaced by another Run's evidence.
-enum RunFinalizer {
-    /// Whether an authoritatively terminal Run may be settled.
-    ///
-    /// The history snapshot is no longer required to prove the Run ended: a
-    /// validated terminal status already is that proof. What history may still
-    /// do is *contradict* it — if the same Run is being reported as active, the
-    /// snapshot is stale and must not settle. A tombstoned (`unknown`) or
-    /// expired-status snapshot never blocks, which is what previously locked a
-    /// conversation forever once `/v1/runs/{id}` started returning 404.
-    ///
-    /// `recoveredOutput` is the Run status endpoint's own `output` (the final
-    /// reply text). When history has not caught up yet, that is still reliable
-    /// content evidence for a `completed` turn, so the user can keep chatting
-    /// instead of waiting for a match that may never arrive.
-    static func canSettle(_ pages: [ChatSnapshot], sessionID: String,
-                          runID: String, receipt: ActiveTurnRecovery?,
-                          outcome: RunTerminalStatus,
-                          requireReply: Bool, allowAdditionalUsers: Bool = false,
-                          recoveredOutput: String? = nil) -> Bool {
-        guard let newest = pages.first, newest.sessionID == sessionID,
-              !newest.readOnly else { return false }
-        // Only this exact Run being still alive contradicts its own terminal
-        // result. Another Run's evidence belongs to a different turn.
-        if case .active(let activeRun) = newest.activeRunEvidence, activeRun == runID { return false }
-        if let receipt, receipt.runID != runID { return false }
-        if outcome != .completed { return true }
-        if let receipt {
-            if receipt.confirmsCompletion(in: pages,
-                allowEmptyReply: !requireReply &&
-                    (receipt.terminalAllowsEmptyReply == true || receipt.commandAllowsEmptyReply == true),
-                allowAdditionalUsers: allowAdditionalUsers) { return true }
-            // History has not matched yet; the Run's own final response is
-            // already in hand, so the turn is settled and content is preserved.
-            if let recoveredOutput, !recoveredOutput.isEmpty { return true }
-            return false
-        }
-        if !requireReply { return true }
-        return !(recoveredOutput?.isEmpty ?? true)
     }
 }
 
@@ -830,8 +877,14 @@ struct RecoveryHistoryWalk {
 
     @discardableResult
     mutating func append(_ page: ChatSnapshot) -> Bool {
+        guard page.activeRunEvidence == .absent else { return false }
+        return appendContentPage(page)
+    }
+
+    /// The initial and final head checks own execution evidence.
+    @discardableResult
+    mutating func appendContentPage(_ page: ChatSnapshot) -> Bool {
         guard page.sessionID == head.sessionID, !page.readOnly,
-              page.activeRunEvidence == .absent,
               page.rawMessageEndIndex == cursor, page.olderOffset < cursor else { return false }
         for row in page.messages.reversed() {
             guard let index = row.sourceIndex, index >= boundary,
@@ -976,16 +1029,18 @@ enum ChatFinalHistoryGate {
 }
 
 private func streamErrorDescription(_ data: String) -> String {
-    guard let payload = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] else {
-        return data.isEmpty ? "Stream error" : data
+    var raw = data
+    if let payload = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] {
+        let nested = payload["error"] as? [String: Any]
+        var parts: [String] = []
+        for value in [payload["label"], payload["message"], payload["error"] as? String,
+                      nested?["message"], payload["hint"]] {
+            if let text = value as? String, !text.isEmpty, !parts.contains(text) { parts.append(text) }
+        }
+        raw = parts.joined(separator: " ")
     }
-    let nested = payload["error"] as? [String: Any]
-    var parts: [String] = []
-    for value in [payload["label"], payload["message"], payload["error"] as? String,
-                  nested?["message"], payload["hint"]] {
-        if let text = value as? String, !text.isEmpty, !parts.contains(text) { parts.append(text) }
-    }
-    return parts.isEmpty ? "Stream error" : parts.joined(separator: "\n")
+    return HermesErrorPresentation.sanitizedServerMessage(
+        raw, fallback: "回复失败，请稍后重试。")
 }
 
 /// A value represents exactly one stream. Create a fresh value for a new turn;
@@ -1248,13 +1303,13 @@ struct ChatTranscript: Codable, Sendable {
             // Preserve any already-rendered assistant text and pending approval
             // notice until scoped GET proves the actual terminal state.
             if notice == nil {
-                notice = "回复续传窗口已过期，后台状态需重新核对。"
+                notice = "暂时无法接续这次回复，请同步消息。"
             }
         case "approval", "clarify":
             let payload = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any] ?? [:]
             approvalRequestID = frame.event == "approval" ? payload["request_id"] as? String : nil
             let detail = payload["question"] as? String ?? payload["description"] as? String
-                ?? payload["message"] as? String ?? "Continue in WebUI."
+                ?? payload["message"] as? String ?? "暂时无法读取请求详情。"
             notice = "\(frame.event == "approval" ? "需要审批" : "需要澄清")：\(detail)"
         case "approval_resolved":
             if let payload = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any],
@@ -1403,8 +1458,7 @@ final class AttachmentUploadProgressRelay: NSObject, URLSessionTaskDelegate, @un
     }
 }
 
-/// 带进度的一次上传。两个 backend 共用：WebUI 与网关的上传路由不同，
-/// 但「发请求体、报字节进度、等响应」这一段完全一样。
+/// 带进度的一次 Gateway 上传：发请求体、报字节进度、等待响应。
 enum AttachmentUploadTransport {
     /// Cancellation can arrive before the manually created URLSession task exists.
     private final class UploadCancellation: @unchecked Sendable {

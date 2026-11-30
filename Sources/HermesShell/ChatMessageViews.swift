@@ -90,7 +90,7 @@ struct ChatMessageRow: View {
     var actionsEnabled: Bool = false
     /// 后端能力表。分支/重生成要「显示但禁用」而不是静默消失——
     /// 静默消失让用户无法区分「这个后端不支持」与「坏了」。
-    var capabilities: BackendCapabilities = .webUI
+    var capabilities: BackendCapabilities = .gateway
     /// 只在组首显示时间；组内续条不重复。
     var showsTime = true
     /// 该段是否给出「复制」：同一轮里只有最后一段有。
@@ -98,7 +98,7 @@ struct ChatMessageRow: View {
     var attachmentBaseURL: URL? = nil
     var attachmentSessionID: String = ""
     /// 附件预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var attachmentAuthorization: AttachmentAuthorization = .cookieOnly
+    var attachmentAuthorization: AttachmentAuthorization = .anonymous
     /// 纯图占位标记的账号作用域；只在展示层使用，不影响发送与导出。
     var placeholderScope: String = ""
     /// 图片比例快照（会话内冻结）与其作用域。
@@ -131,6 +131,7 @@ struct ChatMessageRow: View {
         // 先做零成本判定，避免每一行都去读本机记录。
         guard isUser, !previewable.isEmpty, !placeholderScope.isEmpty,
               message.content == ChatAttachmentPlaceholder.systemText else { return false }
+        if message.sourceIndex == nil, message.displayKind == "outbox_placeholder" { return true }
         // 只看这条消息自己的身份：正文相同但没被标记的消息照常显示。
         return ChatAttachmentPlaceholder.hidesBody(
             messageID: message.id, content: message.content, role: message.role,
@@ -893,7 +894,7 @@ struct ChatToolDetail: View {
                     .frame(minHeight: 44, alignment: .leading)
                 }
                 if let omitted = tool.uncachedResultBytes {
-                    Text("本地没有完整缓存这项工具结果（原始约 \(omitted) 字节）。请联网刷新历史；服务端能否重取尚未核实。")
+                    Text("本地没有完整缓存这项工具结果（原始约 \(omitted) 字节）。请联网刷新历史，重新加载这一项。")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }

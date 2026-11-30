@@ -45,7 +45,7 @@ enum TranscriptExporter {
             "# \(heading)\n> 导出于 \(stamp(Date()))"
         ]
         if context.completeHistory, context.partialReason == nil, !context.cached, !context.generating {
-            blocks.append("> 导出范围：已分页获取至会话起点，共 \(messages.count) 条消息。")
+            blocks.append("> 导出范围：已加载至会话起点，共 \(messages.count) 条消息。")
             blocks.append("> 此文件按导出期间读取的服务端历史生成，不含未确认的本地消息或此后新增内容；附件仅为引用信息。")
         } else if context.partialReason != nil {
             blocks.append("> 导出范围：本次已获取 \(messages.count) 条消息，属于部分历史。")
@@ -56,7 +56,7 @@ enum TranscriptExporter {
             blocks.append("> 部分导出：\(reason.replacingOccurrences(of: "\n", with: " "))。")
         }
         if context.hasUnloadedHistory { blocks.append("> 更早历史尚未全部载入，本文件为部分导出。") }
-        if context.cached { blocks.append("> 数据来自本地缓存，尚未联网核对。") }
+        if context.cached { blocks.append("> 数据来自本地缓存，尚未同步最新消息。") }
         if context.generating { blocks.append("> 导出时仍在生成，回答与工具结果可能尚未完成。") }
 
         for message in messages {
@@ -118,9 +118,11 @@ enum TranscriptExporter {
         }
         switch message.delivery {
         case .confirmed: break
+        case .queued: lines.append("> 投递状态：已在本机保存，尚未发送。")
+        case .outboxUncertain: lines.append("> 投递状态：发送结果未确认，不会自动重发。")
         case .submitting: lines.append("> 投递状态：提交中，送达尚未确认。")
-        case .accepted: lines.append("> 投递状态：服务端已受理，尚未与历史核对。")
-        case .unconfirmed: lines.append("> 投递状态：结果待核对，可能尚未送达。")
+        case .accepted: lines.append("> 投递状态：已提交，等待回复，尚未在历史消息中确认。")
+        case .unconfirmed: lines.append("> 投递状态：尚未确认，可能尚未送达。")
         }
         if generating { lines.append("> 回答状态：生成中，以下内容尚未完成。") }
         lines.append("")

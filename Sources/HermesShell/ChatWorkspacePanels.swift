@@ -2,7 +2,7 @@ import Combine
 import SwiftUI
 
 enum ChatPanel: Identifiable {
-    case drawer, models, usage, queue, recovery, navigation, task, info
+    case drawer, models, usage, queue, navigation, task, info
     case attachments(Int)
     case reader(ChatMessage)
     case share(SharedTemporaryFile)
@@ -12,7 +12,6 @@ enum ChatPanel: Identifiable {
         case .models: return "models"
         case .usage: return "usage"
         case .queue: return "queue"
-        case .recovery: return "recovery"
         case .navigation: return "navigation"
         case .task: return "task"
         case .info: return "info"
@@ -33,7 +32,6 @@ enum ChatPanelAction {
 struct ChatTaskPanel: View {
     @ObservedObject var model: NativeChatModel
     let onQueue: () -> Void
-    let onRecovery: () -> Void
     let onLocateTool: (String) -> Void
     @State private var toolFilter: ChatTaskToolFilter = .all
     @State private var toolQuery = ""
@@ -76,9 +74,6 @@ struct ChatTaskPanel: View {
                     Button(action: onQueue) {
                         Label(queue.isEmpty ? "消息队列为空" : queue.summary,
                               systemImage: "text.line.first.and.arrowtriangle.forward")
-                    }
-                    Button(action: onRecovery) {
-                        Label("恢复发送与本地数据", systemImage: "lifepreserver")
                     }
                     Text("断开连接不代表回复已停止。发送结果不明确时先同步，不会自动重发。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -162,9 +157,9 @@ struct ChatTaskPanel: View {
                 }
             }
             .scrollContentBackground(.hidden).background(AppTheme.canvas)
-            .onReceive(model.$transcript.combineLatest(model.$phase, model.$gate.map(\.uncertain).removeDuplicates(), model.$suspended)) { values in
-                let (transcript, phase, uncertain, suspended) = values
-                let live = phase.isRunning && phase.isConnected && !uncertain && !suspended && !transcript.terminal
+            .onReceive(model.$transcript.combineLatest(model.timelineRuntimePublisher)) { values in
+                let (transcript, runtime) = values
+                let live = runtime.toolsAreLive && !transcript.terminal
                 if let identity = transcript.transcriptStructureID,
                    identity == projectedStructureID, live == projectedLive { return }
                 projectedStructureID = transcript.transcriptStructureID
@@ -199,7 +194,7 @@ struct ChatConversationInfo: View {
     let sessionID: String
     let scope: String
     /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
-    var authorization: AttachmentAuthorization = .cookieOnly
+    var authorization: AttachmentAuthorization = .anonymous
     let ratios: ImageRatioSnapshot
     let canExportFullHistory: Bool
     let onPanel: (ChatPanel) -> Void

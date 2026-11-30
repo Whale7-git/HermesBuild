@@ -50,7 +50,7 @@ enum ChatToolSummary {
         if success > 0 { labels.append("\(success) 成功") }
         if failed > 0 { labels.append("\(failed) 失败") }
         if unresolved > 0 {
-            labels.append("\(unresolved) \(allowsRunning ? "执行中" : "待核对")")
+            labels.append("\(unresolved) \(allowsRunning ? "执行中" : "结果未确认")")
         }
         return labels.joined(separator: " · ")
     }
@@ -66,7 +66,7 @@ enum ChatToolSummary {
             return "工具进度 \(settled)/\(items.count)\(failuresLabel)"
         }
         if failures > 0 { return "\(items.count) 项 · \(failures) 个失败" }
-        if items.contains(where: { !$0.done }) { return "\(items.count) 项 · 状态待核对" }
+        if items.contains(where: { !$0.done }) { return "\(items.count) 项 · 结果未确认" }
         return "已完成 \(items.count) 项操作"
     }
 }
@@ -86,7 +86,7 @@ enum ChatExecutionPresentation {
         if toolItems.contains(where: { !$0.done }) {
             // A disconnected run is neither visibly running nor verified as
             // completed. Do not paint it as a green successful process.
-            return "执行过程 · 状态待核对"
+            return "执行过程 · 结果未确认"
         }
         let steps = messageCount + toolItems.count
         return steps == 0 ? "执行过程" : "已执行 \(steps) 个步骤"

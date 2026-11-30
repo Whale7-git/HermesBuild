@@ -21,10 +21,12 @@ final class ChatSessionObjects: ObservableObject {
     let presentation: UUID
     let registry: ConversationRuntimeRegistry
     let timeline: ChatTimelineProjection
+    let queueEditor = QueueEditorPresentationState()
     /// 与模型同一作用域键的草稿存储：输入框用它做防抖落盘。
     let draftStore: ChatDraftStore
     /// 进入会话时取一次的比例快照，整个会话（含宿主重建）都用这一份。
     let imageRatios: ImageRatioSnapshot
+    let gateway: GatewayBackend
     /// 进入会话时读一次的「上次读到」位置。
     let initialReadingPosition: ChatReadingPosition?
     /// 进入会话时的本地草稿。放在这里而不是每次 body 去读 `model.draft`：
@@ -39,10 +41,11 @@ final class ChatSessionObjects: ObservableObject {
     let draftChanges: AnyPublisher<String, Never>
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(sessionID: String, api: HermesBackend, instanceID: String, accountScope: String,
+    init(sessionID: String, api: GatewayBackend, instanceID: String, accountScope: String,
          readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore,
          registry: ConversationRuntimeRegistry) {
         self.registry = registry
+        self.gateway = api
         let lease = UUID()
         self.presentation = lease
         let key = ConversationRuntimeRegistry.Key(instanceID: instanceID,
@@ -54,7 +57,7 @@ final class ChatSessionObjects: ObservableObject {
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                            sessionID: sessionID)
         let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-            sessionID: sessionID, legacyBaseURL: api.webConsoleBaseURL.absoluteString,
+            sessionID: sessionID, legacyBaseURL: api.gatewayBaseURL.absoluteString,
             fileStore: fileStore)
         let model = registry.claim(key, presentation: lease) {
             NativeChatModel(sessionID: sessionID, api: api, draftStore: store,
@@ -66,8 +69,9 @@ final class ChatSessionObjects: ObservableObject {
         self.imageRatios = ImageRatioStore.shared.snapshot(scope: scope, sessionID: sessionID)
         self.initialReadingPosition = readingStore.load()
         self.initialDraft = model.draftRecoveryUnreadable ? "" : store.load()
-        // 去掉首值：初值已经通过 initialDraft 播种，重复推送会白跑一次同步。
-        self.draftChanges = model.$draft.dropFirst().eraseToAnyPublisher()
+        // The view seeds syncedDraft with this same value. Keeping it in the
+        // publisher covers a host publication before the task starts.
+        self.draftChanges = model.$draft.prepend(model.draft).eraseToAnyPublisher()
         model.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &subscriptions)
@@ -143,6 +147,8 @@ struct NativeChatView: View {
     @State var visible = false
     @State var showAttachInfo = false
     @State var attachmentPickerTrigger = 0
+    @State var consumedHomeAttachmentIntent: UUID?
+    @State var pendingHomeAttachmentIntent: HomeAttachmentIntent?
     @State var attachmentTarget: String?
     @State var attachmentHighlight: String?
     @State var attachmentHighlightTask: Task<Void, Never>?
@@ -174,7 +180,7 @@ struct NativeChatView: View {
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) var colorScheme
 
-    init(sessionID: String, title: String, api: HermesBackend, instanceID: String, accountScope: String,
+    init(sessionID: String, title: String, api: GatewayBackend, instanceID: String, accountScope: String,
          readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore,
          registry: ConversationRuntimeRegistry,
          onOpenSidebar: @escaping () -> Void = {}) {
@@ -187,7 +193,7 @@ struct NativeChatView: View {
             instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         let attachmentDraftStore = ChatDraftStore(
             instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
-            legacyBaseURL: api.webConsoleBaseURL.absoluteString,
+            legacyBaseURL: api.gatewayBaseURL.absoluteString,
             fileStore: LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                           sessionID: sessionID))
         _attachments = StateObject(wrappedValue: AttachmentComposerModel(
@@ -199,6 +205,7 @@ struct NativeChatView: View {
         _objects = StateObject(wrappedValue: ChatSessionObjects(
             sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope,
             readingStore: readingStore, historyStore: historyStore, registry: registry))
+        _syncedDraft = State(initialValue: objects.initialDraft)
     }
 
     var model: NativeChatModel { objects.model }
@@ -290,6 +297,7 @@ struct NativeChatView: View {
             syncedDraft = objects.initialDraft
             let registry = objects.registry, key = objects.runtimeKey, lease = objects.presentation
             attachments.mayPersistDraft = { registry.owns(key, presentation: lease) }
+            attachments.consumeAdmittedIDs(Set(model.settledLocalAttachmentIDs))
             attachments.consumeSettledPaths(Set(model.settledAttachmentPaths))
             model.settledAttachmentPaths = []
             let instance = app.active.id
@@ -343,32 +351,29 @@ struct NativeChatView: View {
             guard !Task.isCancelled, visible, app.active.id == instance,
                   app.historyAccountScope == account, app.activeChangeToken == changeToken,
                   app.currentSessionID == sessionID else { return }
+            if let firstText = app.consumeHomeTurn(for: sessionID) {
+                // Claim once, then save to Outbox before waiting on history.
+                // The runtime still owns authority to make a POST.
+                if model.canAcceptMessage && model.draft == firstText {
+                    syncedDraft = firstText
+                    userIDBeforeSend = model.latestSubmissionFocus?.localID
+                    pendingUserTurnFocus = true
+                    let accepted = await model.acceptMessage()
+                    if !accepted { pendingUserTurnFocus = false }
+                } else {
+                    pendingUserTurnFocus = false
+                    model.notice = "新会话已创建，首条消息仍在草稿中。请打开草稿继续。"
+                }
+            }
+            guard !Task.isCancelled, visible, app.active.id == instance,
+                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
+                  app.currentSessionID == sessionID else { return }
             if model.suspended { await model.resumeForeground() }
             else { await model.load(silent: !model.transcript.messages.isEmpty, preserveLoadedOlder: true) }
             // The initial disk restore may already contain an unresolved
             // accepted POST; onChange cannot see that pre-existing value.
             model.scheduleAutomaticReconciliation()
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
-            if app.consumeHomeAttachmentRequest(for: sessionID) {
-                // An explicit Plus tap opens the real native Files/Photos
-                // source chooser in the destination Session; it NEVER posts.
-                attachmentPickerTrigger &+= 1
-            }
-            if let firstText = app.consumeHomeTurn(for: sessionID) {
-                // Claim BEFORE send. A failed/unknown POST cannot be replayed.
-                if model.canSend && !model.uncertain && model.draft == firstText {
-                    syncedDraft = firstText
-                    userIDBeforeSend = model.latestSubmissionFocus?.localID
-                    pendingUserTurnFocus = true
-                    let submitted = await model.send()
-                    if !submitted { pendingUserTurnFocus = false }
-                } else {
-                    pendingUserTurnFocus = false
-                    model.notice = "新会话已创建，但首条消息尚未提交。草稿已保存，请核对状态后手动发送。"
-                }
-            }
+            presentHomeAttachmentIntentIfReady()
             guard !Task.isCancelled, visible, app.active.id == instance,
                   app.historyAccountScope == account, app.activeChangeToken == changeToken,
                   app.currentSessionID == sessionID else { return }
@@ -391,14 +396,23 @@ struct NativeChatView: View {
                 model.draft = plan.text
                 syncedDraft = plan.text
                 draftSync = ChatComposerDraftSync(token: token, text: plan.text)
-                if plan.sendImmediately && model.canSend {
+                if plan.sendImmediately && model.canAcceptMessage {
                     // A03：历史附件是服务端已上传引用，分支重发原样带回，不重新上传。
-                    await model.send(attachments: plan.attachmentPaths.map { ChatAttachmentPayload(historyPath: $0) })
+                    await model.acceptMessage(attachments: plan.attachmentPaths.map { ChatAttachmentPayload(historyPath: $0) })
                 }
-                else if plan.sendImmediately { model.notice = "分支已建立；状态尚未确认，请核对后点击发送。" }
+                else if plan.sendImmediately { model.notice = "分支已建立，内容仍在草稿中。请打开草稿继续。" }
                 else { composerFocused = true }
             }
         }
+        .onAppear { presentHomeAttachmentIntentIfReady() }
+        .onChange(of: app.homeAttachmentIntent) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: preparingAttachmentSend) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: model.canAcceptMessage) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: model.draftRecoveryUnreadable) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: activePanel?.id) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: showAttachInfo) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: showRename) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: attachments.isImporting) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onDisappear {
             attachmentSendTask?.cancel(); attachmentSendTask = nil
             attachments.detachPresentation()
@@ -418,6 +432,10 @@ struct NativeChatView: View {
             Task { @MainActor [weak app] in
                 app?.wakeUnopenedSessionRecovery()
             }
+            if let intent = pendingHomeAttachmentIntent {
+                app.acknowledgeHomeAttachmentIntent(intent.id)
+                pendingHomeAttachmentIntent = nil
+            }
             pendingPanel = nil; afterPanelAction = nil; activePanel = nil
             attachmentHighlightTask?.cancel()
             attachmentHighlight = nil
@@ -429,6 +447,36 @@ struct NativeChatView: View {
         // AppState observes runtime state even after the presentation detaches.
     }
 
+    func presentHomeAttachmentIntentIfReady() {
+        guard visible, let intent = app.homeAttachmentIntent,
+              intent.owns(instanceID: app.historyInstanceID, accountScope: app.historyAccountScope,
+                          sessionID: sessionID) else { return }
+        if HomeAttachmentIntentPolicy.shouldOpen(intent,
+                available: objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
+                presenting: activePanel != nil || showAttachInfo || showRename,
+                readOnly: !model.canAcceptMessage || preparingAttachmentSend,
+                recovering: model.draftRecoveryUnreadable, importing: attachments.isImporting) {
+            pendingHomeAttachmentIntent = intent
+            // The destination view owns the trigger. AppState keeps the
+            // request until AttachmentComposerBar actually presents it.
+            attachmentPickerTrigger &+= 1
+        }
+    }
+
+    private func receiveModelDraft(_ value: String) {
+        guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
+              value != syncedDraft else { return }
+        let previous = syncedDraft
+        syncedDraft = value
+        let onlyIfCurrent = value.isEmpty ? previous : nil
+        let nextToken = draftSync.token &+ 1
+        draftSync = ChatComposerDraftSync(
+            token: nextToken,
+            text: value,
+            onlyIfCurrent: onlyIfCurrent,
+            onlyIfEmpty: !value.isEmpty)
+    }
+
     private var observationContent: some View {
         lifecycleContent
         .onChange(of: model.error) { _, _ in noticeBarDismissed = false }
@@ -438,16 +486,7 @@ struct NativeChatView: View {
         //   回填 → 仅当输入框已经空了（`if draft.isEmpty`）
         // 用 onReceive 而不是 onChange(of: model.draft)：后者让 body 依赖草稿字段，
         // 等于把「按键不失效」还回去；这里只消费模型主动改写的推送。
-        .onReceive(objects.draftChanges) { value in
-            guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-                  value != syncedDraft else { return }
-            let previous = syncedDraft
-            syncedDraft = value
-            draftSync = ChatComposerDraftSync(
-                token: draftSync.token &+ 1, text: value,
-                onlyIfCurrent: value.isEmpty ? previous : nil,
-                onlyIfEmpty: !value.isEmpty)
-        }
+        .onReceive(objects.draftChanges) { value in receiveModelDraft(value) }
         .onChange(of: model.uncertain) { _, value in
             if value {
                 noticeBarDismissed = false
@@ -459,6 +498,9 @@ struct NativeChatView: View {
         }
         .onChange(of: model.localPersistenceIssue) { _, value in if value != nil { noticeBarDismissed = false } }
         .onChange(of: model.queuePersistenceFailed) { _, value in if value { noticeBarDismissed = false } }
+        .onChange(of: model.outboxStorageNeedsAttention) { _, value in
+            if value { noticeBarDismissed = false }
+        }
         .onChange(of: attachments.errorMessage) { _, value in
             if let value { showToast(value) }
         }
@@ -474,6 +516,20 @@ struct NativeChatView: View {
         .onChange(of: findQuery) { _, _ in scheduleFind(.queryChanged, jump: false) }
         .onChange(of: timeline.itemsStamp) { _, _ in
             if showFind { scheduleFind(.contentChanged, jump: false) }
+            if pendingUserTurnFocus, let id = model.latestAdmittedMessageID,
+               let proof = model.latestSubmissionFocus, proof.localID == id,
+               id != userIDBeforeSend, timeline.items.contains(where: { $0.id == "m-\(id)" }) {
+                pendingUserTurnFocus = false
+                focusedUserTurnID = id
+                focusedUserTurnProof = proof
+                scrollCommand = ChatScrollCommand(sequence: scrollCommand.sequence &+ 1,
+                    animated: false, targetID: "m-\(id)", offsetInRow: 0,
+                    findOrdinal: nil, focusTurn: true)
+            }
+        }
+        .onChange(of: model.settledLocalAttachmentIDs) { _, ids in
+            guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
+            attachments.consumeAdmittedIDs(Set(ids))
         }
         .onChange(of: model.settledAttachmentPaths) { _, paths in
             guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
@@ -509,7 +565,6 @@ struct NativeChatView: View {
             focusedUserTurnID = nil
             focusedUserTurnProof = nil
             attachmentSendTask?.cancel(); attachmentSendTask = nil
-            attachments.cancelUploads()
             preparingAttachmentSend = false
             // The old account's attachment state is no longer writable.
             cancelExport()
@@ -581,7 +636,6 @@ struct NativeChatView: View {
                 // contract is unsafe: keep original bytes and require a new
                 // explicit send after foreground return.
                 attachmentSendTask?.cancel(); attachmentSendTask = nil
-                attachments.cancelUploads()
                 preparingAttachmentSend = false
                 cancelExport()
                 foregroundResumeTask?.cancel(); foregroundResumeTask = nil
