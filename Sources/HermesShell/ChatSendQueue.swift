@@ -68,6 +68,9 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var steerRunID: String?
     /// A server-side FIFO admission, independent of the currently displayed Run.
     var acceptedRunID: String?
+    /// Number of durable, same-key replays attempted for an ambiguous POST.
+    /// Optional so queue records created before keyed recovery still decode.
+    var keyedReplayAttempts: Int? = nil
     /// Immutable local attachment identities; bytes live in a protected stage.
     var stagedAttachments: [OutboxAttachmentReference] = []
 
@@ -81,6 +84,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
          submittedAt: Double? = nil, submissionKey: String? = nil,
          admittedAt: Double? = nil, admittedReasoningEffort: String? = nil,
          steerRunID: String? = nil, acceptedRunID: String? = nil,
+         keyedReplayAttempts: Int? = nil,
          stagedAttachments: [OutboxAttachmentReference] = []) {
         self.id = id
         self.text = text
@@ -97,6 +101,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.admittedReasoningEffort = admittedReasoningEffort
         self.steerRunID = steerRunID
         self.acceptedRunID = acceptedRunID
+        self.keyedReplayAttempts = keyedReplayAttempts
         self.stagedAttachments = stagedAttachments
     }
 
@@ -356,6 +361,7 @@ enum ChatSendQueueCodec {
             value["staged_attachments"] = turn.stagedAttachments.map { ["id": $0.id.uuidString, "name": $0.name] }
         }
         if let key = turn.submissionKey { value["submission_key"] = key }
+        if let attempts = turn.keyedReplayAttempts { value["keyed_replay_attempts"] = attempts }
         if let run = turn.steerRunID { value["steer_run_id"] = run }
         if let run = turn.acceptedRunID { value["accepted_run_id"] = run }
         if let admitted = turn.admittedAt {
@@ -459,6 +465,16 @@ enum ChatSendQueueCodec {
             guard delivery != .accepted else { return nil }
             acceptedRunID = nil
         }
+        let keyedReplayAttempts: Int?
+        if let raw = object["keyed_replay_attempts"] {
+            guard let attempts = raw as? Int, (0...2).contains(attempts),
+                  delivery == .uncertain, submissionKey != nil, submittedAt != nil else {
+                return nil
+            }
+            keyedReplayAttempts = attempts
+        } else {
+            keyedReplayAttempts = nil
+        }
         let staged: [OutboxAttachmentReference]
         if let raw = object["staged_attachments"] {
             guard version >= 5, let rows = raw as? [[String: String]], !rows.isEmpty,
@@ -481,7 +497,9 @@ enum ChatSendQueueCodec {
                               knownIDs: knownIDs, submittedAt: submittedAt,
                               submissionKey: submissionKey, admittedAt: admittedAt,
                               admittedReasoningEffort: admittedReasoningEffort, steerRunID: steerRunID,
-                              acceptedRunID: acceptedRunID, stagedAttachments: staged)
+                              acceptedRunID: acceptedRunID,
+                              keyedReplayAttempts: keyedReplayAttempts,
+                              stagedAttachments: staged)
     }
 }
 

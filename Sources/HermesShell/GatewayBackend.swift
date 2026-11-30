@@ -287,10 +287,20 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     var separatesRunAndHistory: Bool { true }
-    // Current Gateway capability discovery does not prove server FIFO
-    // admission. Keep running-turn followers in the local Outbox before any
-    // `.submitting` reservation is written.
-    var mayAttemptServerFIFOAdmission: Bool { false }
+
+    /// `run_unknown_resolution` is emitted only when the Gateway runs under
+    /// session authority, whose durable turn lease serializes writers for the
+    /// same conversation. The POST additionally uses an idempotency key.
+    func verifiesServerFIFOAdmission() async -> Bool {
+        do {
+            guard let capabilities = try await runRecoveryCapabilities() else { return false }
+            return capabilities.unknownResolutionSupported &&
+                capabilities.idempotencySupported &&
+                capabilities.durableStatusRetentionSeconds != nil
+        } catch {
+            return false
+        }
+    }
 
     // Compatibility projection for existing list/recovery consumers.
     // Message reads have no execution authority of their own.
@@ -769,10 +779,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         }
         let before = try? await runRecoveryCapabilities()
         if requireFIFO {
-            // Persisted idempotency and unknown resolution do not prove that
-            // this deployment serializes concurrent Runs. Without an explicit
-            // FIFO contract, keep the message on the one local Outbox FIFO.
-            return nil
+            // Canonical session authority is advertised through unknown-run
+            // resolution and uses a durable per-session turn lease. Without
+            // that authenticated contract, keep the follower in the local
+            // Outbox and do not POST.
+            guard let before, before.unknownResolutionSupported,
+                  before.idempotencySupported,
+                  before.durableStatusRetentionSeconds != nil else { return nil }
         }
         guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
         let request = try requests.startRun(sessionID: sessionID,

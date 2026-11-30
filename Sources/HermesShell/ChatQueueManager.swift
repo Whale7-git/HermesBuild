@@ -207,7 +207,7 @@ struct ChatQueueManager: View {
                 Label(turn.delivery == .accepted ? "已提交，等待回复" : turn.steerRunID != nil
                       ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发")
                       : (turn.delivery == .submitting ? "正在提交，等待服务端受理"
-                         : "发送结果未确认；重试前请先同步会话"),
+                         : "发送结果未确认；可按原提交标识安全重试"),
                       systemImage: turn.delivery == .uncertain ? "exclamationmark.triangle" : "clock")
                     .font(.caption2)
                     .foregroundStyle(turn.delivery == .uncertain
@@ -261,13 +261,18 @@ struct ChatQueueManager: View {
             recoveringID = turn.id
             Task {
                 defer { recoveringID = nil }
-                await model.dispatchSelectedQueuedTurn(id: turn.id)
+                if turn.delivery == .uncertain,
+                   model.pendingSend?.queuedTurnID == turn.id {
+                    _ = await model.resendPending()
+                } else {
+                    await model.dispatchSelectedQueuedTurn(id: turn.id)
+                }
             }
         } label: {
             Label(recoveringID == turn.id
                   ? "正在同步…"
                   : (turn.delivery == .uncertain
-                        ? "确认后重试"
+                        ? "安全重试"
                         : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")),
                   systemImage: turn.delivery == .uncertain
                       ? "arrow.clockwise" : "paperplane")
