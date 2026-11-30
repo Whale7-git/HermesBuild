@@ -1143,7 +1143,12 @@ private struct OutboxAttachmentFixture {
                    url.lastPathComponent.hasPrefix("outbox-attachment-"),
                    FileManager.default.fileExists(atPath: rejectMarker.path) {
                     if !FileManager.default.fileExists(atPath: removalSnapshotURL.path) {
-                        try? FileManager.default.copyItem(at: url, to: removalSnapshotURL)
+                        if let envelope = (try? JSONSerialization.jsonObject(
+                                with: Data(contentsOf: url))) as? [String: Any],
+                           let encodedPayload = envelope["payload"] as? String,
+                           let payload = Data(base64Encoded: encodedPayload) {
+                            try? payload.write(to: removalSnapshotURL, options: .atomic)
+                        }
                     }
                     return false
                 }
