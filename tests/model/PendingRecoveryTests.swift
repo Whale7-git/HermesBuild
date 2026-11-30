@@ -783,12 +783,19 @@ extension ModelTests {
             case .invalidPayload:
                 precondition(store.saveCheckpoint(Data("invalid checkpoint payload".utf8)).succeeded)
             case .wrongScope:
-                var other = checkpoint
-                other.scope = "another-instance|account"
+                let other = RunRecoveryCheckpoint(version: 1,
+                    scope: "another-instance|account", sessionID: checkpoint.sessionID,
+                    receipt: checkpoint.receipt, historyEnd: checkpoint.historyEnd,
+                    olderOffset: checkpoint.olderOffset, cursor: checkpoint.cursor,
+                    projection: checkpoint.projection, approvals: checkpoint.approvals,
+                    clarifies: checkpoint.clarifies)
                 precondition(store.saveCheckpoint(try JSONEncoder().encode(other)).succeeded)
             case .wrongSession:
-                var other = checkpoint
-                other.sessionID = "another-session"
+                let other = RunRecoveryCheckpoint(version: 1, scope: checkpoint.scope,
+                    sessionID: "another-session", receipt: checkpoint.receipt,
+                    historyEnd: checkpoint.historyEnd, olderOffset: checkpoint.olderOffset,
+                    cursor: checkpoint.cursor, projection: checkpoint.projection,
+                    approvals: checkpoint.approvals, clarifies: checkpoint.clarifies)
                 precondition(store.saveCheckpoint(try JSONEncoder().encode(other)).succeeded)
             }
             let service = PendingRecoveryService()
