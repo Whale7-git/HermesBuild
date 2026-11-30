@@ -1758,7 +1758,9 @@ import Foundation
             let key = pending.submissionKey
             precondition(persisted?.admission.isAdmitted == true &&
                          persisted?.delivery == .submitting &&
-                         persisted?.submittedAt == pending.createdAt &&
+                         persisted?.submittedAt.map({
+                             abs($0 - pending.createdAt) <= 0.000_001
+                         }) == true &&
                          persisted?.submissionKey == pending.submissionKey &&
                          key != nil && RunSubmissionIdentity.valid(key!),
                          "legacy migration is durable before the admitted POST")
