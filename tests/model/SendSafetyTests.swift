@@ -243,6 +243,62 @@ import Foundation
     }
 }
 
+/// Recovery transport for the unproven-finish regression. Keeping this fixture
+/// with its only consumer avoids coupling the isolated SendSafety model group
+/// to symbols declared in the shared executable entry file.
+@MainActor private final class SendSafetyRecoveryService: NativeChatService {
+    var startCalls = 0
+    var streamCalls = 0
+    var historyCalls = 0
+    var active: String?
+    var lastSubmittedText: String?
+    var throwsOnDisconnect = false
+    var historyWithoutAnswer = false
+    var dropsActiveOnDisconnect = false
+
+    func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
+        historyCalls += 1
+        let includeAnswer = active == nil && streamCalls > 0 && !historyWithoutAnswer
+        let completedRows: [[String: Any]] = [
+            ["id": "sent-user", "role": "user", "content": lastSubmittedText ?? ""],
+            ["id": "answer", "role": "assistant", "content": "AB"]
+        ]
+        var session: [String: Any] = [
+            "session_id": sessionID,
+            "messages": includeAnswer ? completedRows : [],
+            "read_only": false
+        ]
+        if let active { session["active_stream_id"] = active }
+        return try ChatSnapshot(data: JSONSerialization.data(withJSONObject: ["session": session]))
+    }
+
+    func startNativeTurn(sessionID: String, text: String) async throws -> String {
+        startCalls += 1
+        lastSubmittedText = text
+        active = "s"
+        return "s"
+    }
+
+    func stopNativeTurn(streamID: String) async throws { active = nil }
+
+    func streamNativeTurn(streamID: String, lastEventID: String?,
+                          onFrame: (SSEFrame) async throws -> Bool) async throws {
+        streamCalls += 1
+        _ = try await onFrame(SSEFrame(event: "token", data: #"{"text":"A"}"#, id: "s:1"))
+        if streamCalls == 1 {
+            if throwsOnDisconnect {
+                if dropsActiveOnDisconnect { active = nil }
+                throw URLError(.networkConnectionLost)
+            }
+            return
+        }
+        _ = try await onFrame(SSEFrame(event: "token", data: #"{"text":"B"}"#, id: "s:2"))
+        try await Task.sleep(nanoseconds: 70_000_000)
+        active = nil
+        _ = try await onFrame(SSEFrame(event: "stream_end", data: #"{"status":"completed"}"#, id: "s:3"))
+    }
+}
+
 @MainActor func testCanonicalFIFOInterruptedAdmission() async throws {
     for scenario in ["user-pause", "disconnect", "retired-callback"] {
         let suite = "HermesFIFOInterruption-" + scenario + "-" + UUID().uuidString
@@ -2046,7 +2102,7 @@ import Foundation
     // `activeStreamID == nil` 时直接 idle 返回，绕过完成计数与队列 flush 判定：
     // 一旦误判，`canSend` 变真，排队的那条被自动发出，两个轮次并发。
     do {
-        let service = RecoveryService()
+        let service = SendSafetyRecoveryService()
         service.throwsOnDisconnect = true
         // 断线时服务端把 run 摘掉（active 归 nil），但历史里没有 assistant 消息：
         // 既没有 active stream，也无法证实上一轮已结束。
