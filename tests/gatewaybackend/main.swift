@@ -162,7 +162,7 @@ actor ConcurrencyProbe {
             do {
                 let run = try await service.startAdmittedNativeTurn(sessionID: "s",
                     text: "same request", attachments: [], reasoningEffort: "high",
-                    submissionKey: "fixture-admission", isCurrent: {
+                    submissionKey: "fixture-admission", replayingSince: nil, isCurrent: {
                         scenario != "retired" || transport.requests.filter { $0.httpMethod == "POST" }.isEmpty
                     })
                 check(scenario == "durable" && run == AdmittedRunReceipt(runID: "run-fixture"),
