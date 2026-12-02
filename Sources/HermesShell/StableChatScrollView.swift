@@ -27,6 +27,7 @@ struct ChatListSnapshot: Equatable {
     var findQuery: String = ""
     var findOrdinal: Int? = nil
     var canResendPending = false
+    var pendingMessageID: String? = nil
     var pendingBusy = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -46,6 +47,7 @@ struct ChatListSnapshot: Equatable {
             && lhs.findQuery == rhs.findQuery
             && lhs.findOrdinal == rhs.findOrdinal
             && lhs.canResendPending == rhs.canResendPending
+            && lhs.pendingMessageID == rhs.pendingMessageID
             && lhs.pendingBusy == rhs.pendingBusy
     }
 }
@@ -592,7 +594,9 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
                 || ((item.id == previous?.focusedRowID || item.id == snapshot.focusedRowID)
                     && (previous?.findOrdinal != snapshot.findOrdinal || previous?.focusedRowID != snapshot.focusedRowID))
             let deliveryChanged = item.row.delivery == .unconfirmed
-                && (previous?.canResendPending != snapshot.canResendPending || previous?.pendingBusy != snapshot.pendingBusy)
+                && (previous?.canResendPending != snapshot.canResendPending
+                    || previous?.pendingMessageID != snapshot.pendingMessageID
+                    || previous?.pendingBusy != snapshot.pendingBusy)
             if geometryChanged || (mounted[item.id] != nil && (findChanged || deliveryChanged)) {
                 enqueueMeasurement(item.id)
             } else if mounted[item.id] != nil,

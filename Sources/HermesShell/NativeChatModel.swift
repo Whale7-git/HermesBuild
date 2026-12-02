@@ -484,16 +484,7 @@ final class NativeChatModel: ObservableObject {
             try Task.checkCancellation()
             guard !runtimeRetired, !suspended else { throw CancellationError() }
             if let receipt = activeTurnRecovery {
-                if let archived = archivedRunReplies.first(where: { $0.runID == receipt.runID }),
-                   let proof = archived.historySettlement,
-                   archived.receipt == receipt,
-                   api.restoreHistorySettlement(proof, sessionID: sessionID,
-                                                runID: receipt.runID) {
-                    if finalizeHistorySettledRecovery(receipt: receipt, proof: proof) {
-                        return SessionRunEvidence(sessionID: sessionID, evidence: .absent,
-                                                  pendingControls: nil)
-                    }
-                } else if let outcome = receipt.terminalStatus {
+                if let outcome = receipt.terminalStatus {
                     api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
                 } else {
                     if queuedTurns.contains(where: {
@@ -1527,7 +1518,8 @@ final class NativeChatModel: ObservableObject {
     /// One in-memory Outbox row must still equal the exact request reserved
     /// before the ambiguous POST. Text matching alone never grants replay.
     func exactKeyedReplayTurn(for pending: PendingSend) -> ChatQueuedTurn? {
-        guard let id = pending.queuedTurnID,
+        guard activeTurnRecovery == nil, streamID == nil, !observedRun.isActive,
+              !running, let id = pending.queuedTurnID,
               let key = pending.submissionKey, RunSubmissionIdentity.valid(key),
               let row = queuedTurns.first(where: { $0.id == id }),
               row.delivery == .uncertain,

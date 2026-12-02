@@ -200,7 +200,8 @@ final class GatewayRunStore {
     }
 
     func canSettleHistoryContent(sessionID: String, runID: String) -> Bool {
-        isValid && !persistenceFailed && unresolvedRunID(for: sessionID) == runID
+        isValid && !persistenceFailed && unresolvedRunID(for: sessionID) == runID &&
+            (self.runID(for: sessionID).map { $0 == runID } ?? true)
     }
 
     func settledHistoryRunID(sessionID: String) -> String? {

@@ -184,6 +184,7 @@ extension NativeChatModel {
         if let dependency = head.automaticAfterStreamID {
             let verified = completedRun == dependency ||
                 api.verifiedTerminalOutcome(sessionID: sessionID, runID: dependency) == .completed ||
+                api.wasHistorySettled(sessionID: sessionID, runID: dependency) ||
                 archivedRunReplies.contains {
                     $0.runID == dependency && $0.outcome == .completed
                 }
@@ -347,11 +348,29 @@ extension NativeChatModel {
         }
         turn.tools = buffer.tools
         buffer = turn
-        observedRun = .none
-        streamID = run
-        flush()
-        attach(streamID: run)
+        resumeAcceptedSubmission(AdmittedRunReceipt(runID: run,
+            sessionVerified: !api.separatesRunAndHistory))
         return true
+    }
+
+    /// Both ordinary and server-queued acknowledgements enter here after
+    /// receipt persistence. An omitted session echo routes to status recovery
+    /// before any stream or control can use the Run.
+    private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
+        if received.sessionVerified {
+            streamID = received.runID
+            attach(streamID: received.runID)
+        } else {
+            streamID = nil
+            observedRun.observe(.unknown(runID: received.runID))
+            streamActivity = .detached
+            if let receipt = activeTurnRecovery, receipt.runID == received.runID {
+                probeAcceptedRun(receipt)
+            } else {
+                scheduleAutomaticReconciliation(immediate: true)
+            }
+        }
+        flush()
     }
 
     #if !canImport(SwiftUI)
@@ -1142,16 +1161,19 @@ extension NativeChatModel {
     /// Boolean result avoids turning an ambiguous transport error into success.
     private func submitQueued(text: String, attachments: [ChatAttachmentPayload],
                               composerText: String, origin: ChatSendOrigin,
-                              slashCommand: ChatSlashCommand.Match?, queuedTurnID: String) async -> SubmitResult {
+                              slashCommand: ChatSlashCommand.Match?, queuedTurnID: String,
+                              replayingSince: Double? = nil) async -> SubmitResult {
         await performSubmit(text: text, attachments: attachments, composerText: composerText,
                             consumeDraft: false, origin: origin,
-                            slashCommand: slashCommand, queuedTurnID: queuedTurnID)
+                            slashCommand: slashCommand, queuedTurnID: queuedTurnID,
+                            replayingSince: replayingSince)
     }
 
     private func performSubmit(text: String, attachments: [ChatAttachmentPayload],
                                composerText: String, consumeDraft: Bool,
                                origin: ChatSendOrigin,
-                               slashCommand: ChatSlashCommand.Match?, queuedTurnID: String? = nil) async -> SubmitResult {
+                               slashCommand: ChatSlashCommand.Match?, queuedTurnID: String? = nil,
+                               replayingSince: Double? = nil) async -> SubmitResult {
         guard !runtimeRetired, !recoveryOnly else { return SubmitResult(accepted: false, completed: false) }
         let originalDraft: String? = consumeDraft ? draft : nil
         let queuedRequest = queuedTurnID.flatMap { id in
@@ -1309,25 +1331,28 @@ extension NativeChatModel {
         do {
             // 事实：POST 即将离开设备。key 为空表示这个后端不携带幂等身份
             // （`submissionKey` 为 nil），此类发送本来就没有可重放的身份。
-            let active: String
+            let received: AdmittedRunReceipt
             if queuedTurnID != nil {
-                active = try await api.startAdmittedNativeTurn(
+                received = try await api.startAdmittedNativeTurn(
                     sessionID: sessionID, text: pending.text,
                     attachments: pending.attachments,
                     reasoningEffort: pending.reasoningEffort,
                     submissionKey: pending.submissionKey,
+                    replayingSince: replayingSince,
                     isCurrent: { [weak self] in
                         guard let self else { return false }
                         return !self.runtimeRetired && !self.suspended && self.revision == generation
                             && self.pendingSend?.id == pendingID
                     })
             } else {
-                active = try await api.startNativeTurn(
+                let runID = try await api.startNativeTurn(
                     sessionID: sessionID, text: pending.text,
                     attachments: pending.attachments,
                     reasoningEffort: pending.reasoningEffort,
                     submissionKey: pending.submissionKey)
+                received = AdmittedRunReceipt(runID: runID)
             }
+            let active = received.runID
             // 事实：服务端已受理并给出权威 run id。200 与 202 replay 在这里
             // 汇合，`Idempotency-Replayed` 不改变「已受理」这个事实。
             // A non-cooperative HTTP completion can arrive after a different
@@ -1343,7 +1368,8 @@ extension NativeChatModel {
                 return SubmitResult(accepted: false, completed: true)
             }
             noteRunRecoveryState()
-            recordRuntimeLog(.info, "send", "post ok stream=\(active)")
+            recordRuntimeLog(.info, "send",
+                "post accepted session=\(received.sessionVerified ? "verified" : "awaiting-status")")
             // Persist a separate accepted-run receipt before discarding the
             // original PendingSend. A crash between these writes is safe:
             // at least one durable record still requires GET reconciliation.
@@ -1366,23 +1392,23 @@ extension NativeChatModel {
             }
             settleAcceptedAttachments(pending.attachments.map(\.path))
             pendingAbsent = false
-            flush()
-            streamID = active
-            observedRun.observe(.active(runID: active))
 
             guard generation == revision else {
                 submitting = false
+                streamID = received.sessionVerified ? active : nil
+                observedRun.observe(received.sessionVerified ? .active(runID: active) : .unknown(runID: active))
+                flush()
                 // Session was switched while POST was in flight. Only
                 // reconcile its result; do not attach an old stream to a new UI.
                 let shouldResume = resumeRequested || !suspended
                 resumeRequested = false
                 if shouldResume { await load(silent: true, preserveLoadedOlder: true) }
-                else { streamActivity = .streaming(connected: false) }
+                else if received.sessionVerified { streamActivity = .streaming(connected: false) }
                 return SubmitResult(accepted: true, completed: true)
             }
             resumeRequested = false
             submitting = false
-            attach(streamID: active)
+            resumeAcceptedSubmission(received)
             return SubmitResult(accepted: true, completed: true)
         } catch {
             // POST 失败时页面可能已经切走/刷新：失配就只做本地收尾，
@@ -1697,7 +1723,7 @@ extension NativeChatModel {
         let slashCommand = row.attachments.isEmpty ? ChatSlashCommand.parse(row.text) : nil
         let result = await submitQueued(text: row.text, attachments: row.attachments,
             composerText: row.composerText, origin: row.origin,
-            slashCommand: slashCommand, queuedTurnID: row.id)
+            slashCommand: slashCommand, queuedTurnID: row.id, replayingSince: pending.createdAt)
         if result.accepted { return true }
         if queuedTurns.contains(where: { $0.id == row.id }) {
             _ = messageOutbox.markingUncertain(id: row.id).map(commitQueueMutation)

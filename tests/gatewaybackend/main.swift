@@ -28,6 +28,7 @@ actor ConcurrencyProbe {
         "run_id": "run-fixture", "session_id": "s", "status": "queued"
     ]
     var echoesStartRunSessionID = true
+    var acceptedRunStatusCode = 200
     var capabilityCode = 200
     var postFailures: [Int] = []
     var loseCapabilityAfterPost = false
@@ -88,6 +89,7 @@ actor ConcurrencyProbe {
                     accepted["session_id"] = requestedSessionID
                 }
                 body = accepted
+                code = acceptedRunStatusCode
             }
         } else if url.path == "/v1/runs/run-fixture" {
             body = ["run_id": "run-fixture", "session_id": statusSessionID, "status": status]
@@ -160,10 +162,11 @@ actor ConcurrencyProbe {
             do {
                 let run = try await service.startAdmittedNativeTurn(sessionID: "s",
                     text: "same request", attachments: [], reasoningEffort: "high",
-                    submissionKey: "fixture-admission", isCurrent: {
+                    submissionKey: "fixture-admission", replayingSince: nil, isCurrent: {
                         scenario != "retired" || transport.requests.filter { $0.httpMethod == "POST" }.isEmpty
                     })
-                check(scenario == "durable" && run == "run-fixture", "only a proven replay succeeds")
+                check(scenario == "durable" && run == AdmittedRunReceipt(runID: "run-fixture"),
+                      "only a proven replay succeeds")
             } catch {
                 check(scenario != "durable", "durable replay must recover a lost receipt")
             }
@@ -177,6 +180,42 @@ actor ConcurrencyProbe {
             }
         }
         print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
+        do {
+            let transport = FixtureTransport()
+            transport.acceptedRunStatusCode = 202
+            transport.acceptedRunBody = ["run_id": "run-fixture", "status": "queued", "replayed": false]
+            let store = GatewayRunStore(scope: nil)
+            let service = GatewayBackend(
+                gatewayBaseURL: URL(string: "https://fixture.invalid")!,
+                apiKey: "fixture-only", transport: transport, runStore: store)
+            let receipt = try await service.startAdmittedNativeTurn(sessionID: "s",
+                text: "hello", attachments: [], reasoningEffort: nil,
+                submissionKey: "official-202", isCurrent: { true })
+            check(receipt == AdmittedRunReceipt(runID: "run-fixture", sessionVerified: false),
+                  "official HTTP 202 acknowledges delivery without granting execution ownership")
+            check(store.runID(for: "s") == receipt.runID,
+                  "lack of an echoed Session must not lose the accepted Run identity")
+            transport.statusSessionID = "other"
+            let wrongSession = try await service.probeActiveRun(sessionID: "s", runID: receipt.runID)
+            check(wrongSession == .unknown, "a mismatched status cannot authorize streaming")
+            transport.statusSessionID = "s"
+            transport.status = "completed"
+            let exactStatus = try await service.probeActiveRun(sessionID: "s", runID: receipt.runID)
+            check(exactStatus == .terminal(.completed), "the original Run's verified status settles it")
+            check(transport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+                  "binding the acknowledged Run never replays the original POST")
+
+            do {
+                _ = try await service.startAdmittedNativeTurn(sessionID: "s", text: "hello",
+                    attachments: [], reasoningEffort: nil, submissionKey: "official-202",
+                    replayingSince: Date().timeIntervalSince1970, isCurrent: { true })
+                check(false, "recovery must reject an existing-key replay without durable capability")
+            } catch NativeChatServiceError.replayUnavailable {
+                check(transport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+                      "an unavailable durable capability prevents the existing-key POST")
+            }
+        }
+        print("GATEWAY_OFFICIAL_ADMISSION_PASS HTTP 202 delivery, exact status and no unverified replay")
         let fifoTransport = FixtureTransport()
         fifoTransport.unknownResolutionSupported = true
         fifoTransport.advertisedIdempotency = ["supported": true, "durable": true,

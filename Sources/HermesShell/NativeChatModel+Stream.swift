@@ -77,21 +77,8 @@ extension NativeChatModel {
               activeTurnRecovery == receipt,
               let proof = receipt.historyContentSettlement(in: [covered]) else { return false }
 
-        // Recheck the independent execution endpoint after pagination. A Run
-        // that became explicitly live wins over stale history content.
-        let currentRun = try await api.fetchSessionRunEvidence(sessionID: sessionID)
-        guard generation == revision, !Task.isCancelled, !runtimeRetired, !suspended,
-              activeTurnRecovery == receipt,
-              api.canSettleHistoryContent(sessionID: sessionID, runID: receipt.runID) else {
-            return false
-        }
-        if case .active = currentRun.evidence { return false }
-        if currentRun.evidence == .unknown,
-           currentRun.unavailableRunID != receipt.runID { return false }
-
-        // Status and history are separate reads. Revalidate the exact content
-        // head after the execution check so a changed transcript cannot inherit
-        // this settlement proof.
+        // Revalidate the head after pagination so a changed transcript
+        // cannot inherit the proof from an earlier window.
         let currentHead = try await api.readHistoryPage(sessionID: sessionID, before: nil)
         guard generation == revision, !Task.isCancelled, !runtimeRetired, !suspended,
               activeTurnRecovery == receipt,
@@ -115,6 +102,10 @@ extension NativeChatModel {
             }
         }) else { return false }
 
+        // The ordinary Run poll can return a cached unknown. Require a fresh
+        // 404 from the exact Run before settling on canonical content.
+        guard try await api.confirmsMissingRunForHistorySettlement(sessionID: sessionID, runID: receipt.runID),
+              generation == revision, !Task.isCancelled, activeTurnRecovery == receipt else { return false }
         guard finalizeArchivedRun(runID: receipt.runID, outcome: nil,
                 historySettlement: (pages: [covered], proof: proof)) else {
             return false
@@ -147,14 +138,6 @@ extension NativeChatModel {
     func load(silent: Bool = false, preserveLoadedOlder: Bool = false,
               allowWhileReconciling: Bool = false) async {
         guard !runtimeRetired else { return }
-        if let receipt = activeTurnRecovery,
-           let archived = archivedRunReplies.first(where: { $0.runID == receipt.runID }),
-           let proof = archived.historySettlement,
-           archived.receipt == receipt,
-           api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID),
-           finalizeHistorySettledRecovery(receipt: receipt, proof: proof) {
-            return
-        }
         // A detached presentation may reopen while STOP is waiting for its
         // exact Run even after SSE was torn down. Loading ordinary history
         // must never replace that STOP-owned phase.
@@ -186,6 +169,7 @@ extension NativeChatModel {
         // local admission remains available throughout the read.
         conversationStore.executionAuthorityVerified = false
         suspended = false
+        restoreHistorySettledReceipt()
         // 正在显示磁盘历史时**不能**改成 `.loading`：那样会丢掉「当前显示的是
         // 缓存」这个事实，而 `applySnapshot` 正靠它决定丢弃过期的 model/usage
         // 元数据（缓存里存的是上次快照的值，联网后必须被权威值替换而不是合并）。
@@ -271,7 +255,13 @@ extension NativeChatModel {
                     // Otherwise absence of a local index is not proof of completion.
                     break
                 }
-                recordRuntimeLog(.info, "run-status", "source=GET status=\(run.serverStatus ?? "no-verified-status")")
+                let status: String
+                switch run.evidence {
+                case .absent: status = run.serverStatus ?? "no-locally-indexed-run"
+                case .active: status = run.serverStatus ?? "active"
+                case .unknown: status = run.serverStatus ?? "unverified"
+                }
+                recordRuntimeLog(.info, "run-status", "observation=\(status)")
                 // Recover a crash between explicit missing-Run release and
                 // protected receipt retirement, without another mutation.
                 if let receipt = activeTurnRecovery, run.evidence == .absent,
@@ -756,18 +746,14 @@ extension NativeChatModel {
         return receipt == nil || !uncertain
     }
 
-    /// Resume retirement from a durable archive written before a crash. The
-    /// archive and backend marker already own the content proof, so this path
-    /// needs no network response and still cannot replay the original POST.
-    @discardableResult
-    func finalizeHistorySettledRecovery(receipt: ActiveTurnRecovery,
-                                        proof: HistoryContentSettlement) -> Bool {
-        guard !runtimeRetired, !suspended, activeTurnRecovery == receipt,
-              receipt.terminalStatus == nil, api.wasHistorySettled(sessionID: sessionID,
-                                                                  runID: receipt.runID) else {
-            return false
-        }
-        guard clearAcceptedTurnRecovery() else { return false }
+    /// Finish a local archive handoff interrupted by a crash. The calling
+    /// load still owns the ordinary execution read and any later dispatch.
+    private func restoreHistorySettledReceipt() {
+        guard let receipt = activeTurnRecovery, receipt.terminalStatus == nil,
+              let archived = archivedRunReplies.first(where: { $0.runID == receipt.runID }),
+              let proof = archived.historySettlement, archived.receipt == receipt,
+              api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID),
+              clearAcceptedTurnRecovery() else { return }
         streamID = nil
         lastEventID = nil
         buffer.lastEventID = nil
@@ -776,20 +762,15 @@ extension NativeChatModel {
         reapedTransportRunID = nil
         observedRun = .none
         submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
-        confirmedHistoryEnd = proof.coveredTo
+        confirmedHistoryEnd = nil
         latestRecoverySnapshot = nil
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
-        historyFresh = true
-        reconciling = false
-        historyReadActivity = .idle
-        streamActivity = .detached
+        historyFresh = false
         clearRecoveryPauseAfterQueueProof()
         historyLoadFailurePending = false
         error = nil
         notice = "已在服务端历史中确认这轮回复，旧消息未重发。"
         flush()
-        requestOutboxDispatch()
-        return !uncertain
     }
 
     /// Display a server-owned history window while execution status is unknown.

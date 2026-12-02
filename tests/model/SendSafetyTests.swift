@@ -149,13 +149,14 @@ import Foundation
     }
     func startAdmittedNativeTurn(sessionID: String, text: String,
                                  attachments: [ChatAttachmentPayload], reasoningEffort: String?,
-                                 submissionKey: String?,
-                                 isCurrent: @MainActor () -> Bool) async throws -> String {
+                                 submissionKey: String?, replayingSince: Double?,
+                                 isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt {
         guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
         admittedStartCalls += 1
         beforeAdmittedStart?()
-        return try await startNativeTurn(sessionID: sessionID, text: text,
+        let runID = try await startNativeTurn(sessionID: sessionID, text: text,
             attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
+        return AdmittedRunReceipt(runID: runID)
     }
     func stopNativeTurn(streamID: String) async throws {
         stopCalls += 1

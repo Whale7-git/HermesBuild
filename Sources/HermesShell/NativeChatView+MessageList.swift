@@ -20,6 +20,7 @@ extension NativeChatView {
                     findQuery: showFind ? findQuery : "",
                     findOrdinal: activeFindRowID.flatMap { findOrdinal(for: $0) },
                     canResendPending: model.canResendPending,
+                    pendingMessageID: model.pendingSend?.id,
                     pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting),
                 isGenerating: model.running,
                 command: scrollCommand,
@@ -62,11 +63,18 @@ extension NativeChatView {
                         findQuery: showFind ? findQuery : "",
                         activeFindOrdinal: findOrdinal(for: item.id),
                         canResendPending: model.canResendPending,
+                        pendingMessageID: model.pendingSend?.id,
                         pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting,
-                        onResendPending: { _ in
-                            Task { _ = await model.resendPending() }
+                        onResendPending: { id in
+                            Task {
+                                guard model.pendingSend?.id == id else { return }
+                                _ = await model.resendPending()
+                            }
                         },
-                        onDiscardPending: { _ in model.discardPending() }
+                        onDiscardPending: { id in
+                            guard model.pendingSend?.id == id else { return }
+                            model.discardPending()
+                        }
                     )
                     .overlay {
                         if item.id == activeFindRowID || item.id == attachmentHighlight {

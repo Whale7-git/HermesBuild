@@ -29,6 +29,8 @@ struct ChatRowCell: View {
     var activeFindOrdinal: Int? = nil
     /// 投递未确认时的动作行接线；同步入口由页面顶部提示条唯一承担。
     var canResendPending: Bool = false
+    /// Only the message owning the current pending transaction may expose its actions.
+    var pendingMessageID: String? = nil
     var pendingBusy: Bool = false
     var onResendPending: (String) -> Void = { _ in }
     var onDiscardPending: (String) -> Void = { _ in }
@@ -71,9 +73,10 @@ struct ChatRowCell: View {
                     )
                     if message.role == "user", item.row.delivery != .confirmed {
                         ChatDeliveryStatusLine(delivery: item.row.delivery,
-                                               canResend: canResendPending)
+                                               canResend: canResendPending && pendingMessageID == message.id)
                     }
-                    if message.role == "user", item.row.delivery == .unconfirmed {
+                    if message.role == "user", item.row.delivery == .unconfirmed,
+                       pendingMessageID == message.id {
                         deliveryActions(for: message)
                     }
                 }
