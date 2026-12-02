@@ -54,6 +54,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     // MARK: - 传输
 
     private func perform(_ request: URLRequest) async throws -> Data {
+        try await successfulResponse(request).data
+    }
+
+    private func successfulResponse(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
         let (data, http) = try await transport.data(for: request)
         guard (200...299).contains(http.statusCode) else {
             // 网关错误是 OpenAI 风格：{"error":{"message","type","code"}}
@@ -61,7 +65,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 ?? String(data: data, encoding: .utf8) ?? ""
             throw APIError.http(http.statusCode, message)
         }
-        return data
+        return (data, http.statusCode)
     }
 
     private static func errorMessage(from data: Data) -> String? {
@@ -310,6 +314,11 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         return try ChatSnapshot(page: page, run: run)
     }
 
+    private static let liveRunStatuses: Set<String> = [
+        "queued", "started", "running", "waiting_for_approval",
+        "waiting_for_clarification", "stopping"
+    ]
+
     /// An unresolved tombstone is sticky until the exact same Run reports a
     /// real terminal status. Alive and transient failure never resurrect it.
     private func verifyUnresolvedRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
@@ -325,8 +334,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                     ? .terminal(terminal) : .unknown
             }
             switch status {
-            case "queued", "started", "running", "waiting_for_approval",
-                 "waiting_for_clarification", "stopping":
+            case _ where Self.liveRunStatuses.contains(status):
                 clearFailedRunProbes(runID: runID)
                 return .alive
             case "unknown" where Self.canonicalUnknown(root):
@@ -358,6 +366,19 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func canSettleHistoryContent(sessionID: String, runID: String) -> Bool {
         runStore.canSettleHistoryContent(sessionID: sessionID, runID: runID)
+    }
+
+    /// Confirm the existing tombstone against a real 404 from this Run.
+    /// The normal poll may return a cached unknown or a transport failure.
+    func confirmsMissingRunForHistorySettlement(sessionID: String, runID: String) async throws -> Bool {
+        guard runStore.canSettleHistoryContent(sessionID: sessionID, runID: runID) else { return false }
+        do {
+            _ = try await perform(requests.runStatus(runID: runID))
+            return false
+        } catch APIError.http(404, _) {
+            try Task.checkCancellation()
+            return runStore.canSettleHistoryContent(sessionID: sessionID, runID: runID)
+        }
     }
 
     func restoreHistorySettlement(_ proof: HistoryContentSettlement,
@@ -488,7 +509,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             // failure or a terminal result. Keep its exact identity available.
             clearFailedRunProbes(runID: runID)
             return .unknown
-        case "queued", "started", "running", "waiting_for_approval", "waiting_for_clarification", "stopping":
+        case _ where Self.liveRunStatuses.contains(status):
             clearFailedRunProbes(runID: runID)
             // The receipt can outlive a local run-store cleanup after a crash or
             // account-scope repair. A status response that proves both the
@@ -624,9 +645,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     /// Scoped execution-index lookup. No messages GET is performed here.
     /// An absent local index is not completion evidence for an accepted Run.
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
-        if let settledRunID = runStore.settledHistoryRunID(sessionID: sessionID) {
+        if runStore.settledHistoryRunID(sessionID: sessionID) != nil {
             return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil,
-                serverStatus: "history-settled:\(settledRunID)")
+                serverStatus: "history-settled")
         }
         guard let runID = runStore.runID(for: sessionID) else {
             guard let unresolvedID = runStore.unresolvedRunID(for: sessionID) else {
@@ -702,8 +723,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             clearFailedRunProbes(runID: runID)
             return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
                 unavailableRunID: runID, serverStatus: status)
-        case "queued", "started", "running", "waiting_for_approval",
-             "waiting_for_clarification", "stopping":
+        case _ where Self.liveRunStatuses.contains(status):
             clearFailedRunProbes(runID: runID)
             let controls = pendingControls ?? (
                 status == "waiting_for_approval" || status == "waiting_for_clarification"
@@ -791,23 +811,26 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         let body = inputText(text: text, attachments: attachments)
         // Send exactly once. An old server may ignore this optional header.
         // Never retry a failed keyed request or fall back to an unkeyed POST.
-        let data = try await perform(try requests.startRun(
+        let response = try await successfulResponse(try requests.startRun(
             sessionID: sessionID, text: body, model: nil, provider: nil,
             reasoningEffort: reasoningEffort, submissionKey: submissionKey ?? RunSubmissionIdentity.make()))
-        return try recordAcceptedRun(data, sessionID: sessionID)
+        let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
+        indexAcceptedRun(receipt.runID, sessionID: sessionID)
+        return receipt.runID
     }
 
     /// Only the new Outbox path can opt into this operation. Build one
     /// immutable request, using this backend's fixed origin and credential.
-    /// Probe both before and after the failed attempt. No credential, body,
-    /// header or identity is regenerated, and no replay survives process
-    /// death until a durable exact-request recovery contract is implemented.
+    /// An in-flight retry reuses the same URLRequest. Recovery of a prior
+    /// durable request has a separate attempt budget and never retries here.
     func startAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
-        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        submissionKey: String?, replayingSince: Double? = nil,
+        isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt {
         guard let result = try await submitAdmittedRequest(sessionID: sessionID, text: text,
             attachments: attachments, reasoningEffort: reasoningEffort,
-            submissionKey: submissionKey, requireFIFO: false, isCurrent: isCurrent) else {
+            submissionKey: submissionKey, requireFIFO: false, replayingSince: replayingSince,
+            isCurrent: isCurrent) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
         return result
@@ -818,17 +841,33 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         submissionKey: String, isCurrent: @MainActor () -> Bool) async throws -> String? {
         try await submitAdmittedRequest(sessionID: sessionID, text: text,
             attachments: attachments, reasoningEffort: reasoningEffort,
-            submissionKey: submissionKey, requireFIFO: true, isCurrent: isCurrent)
+            submissionKey: submissionKey, requireFIFO: true, isCurrent: isCurrent)?.runID
     }
 
     private func submitAdmittedRequest(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
-        submissionKey: String?, requireFIFO: Bool,
-        isCurrent: @MainActor () -> Bool) async throws -> String? {
+        submissionKey: String?, requireFIFO: Bool, replayingSince: Double? = nil,
+        isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt? {
         guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
-        let before = try? await runRecoveryCapabilities()
+        let before: RunRecoveryCapabilities?
+        if let replayingSince {
+            // Old records store their upload references before optional
+            // instance path mapping. The mapping can change across launches.
+            guard attachments.allSatisfy({
+                !$0.path.contains(GatewayAttachmentPaths.webuiMarker)
+            }) else { throw NativeChatServiceError.replayUnavailable }
+            before = try await runRecoveryCapabilities()
+            let age = Date().timeIntervalSince1970 - replayingSince
+            guard let before, before.idempotencySupported,
+                  let retention = before.durableStatusRetentionSeconds,
+                  age >= 0, age + 300 < Double(retention) else {
+                throw NativeChatServiceError.replayUnavailable
+            }
+        } else {
+            before = try? await runRecoveryCapabilities()
+        }
         if requireFIFO {
             // Canonical session authority is advertised through unknown-run
             // resolution and uses a durable per-session turn lease. Without
@@ -843,12 +882,12 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
         let started = ProcessInfo.processInfo.systemUptime
-        let data: Data
+        let response: (data: Data, statusCode: Int)
         do {
-            data = try await perform(request)
+            response = try await successfulResponse(request)
         } catch {
             let originalFailure = error
-            guard isCurrent(), !Task.isCancelled,
+            guard replayingSince == nil, isCurrent(), !Task.isCancelled,
                   Self.isReplayableTransportFailure(error),
                   let before, before.idempotencySupported,
                   let oldRetention = before.durableStatusRetentionSeconds else { throw error }
@@ -864,10 +903,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 throw originalFailure
             }
             // Exactly one recovery attempt, no recursion and no unkeyed fallback.
-            data = try await perform(request)
+            response = try await successfulResponse(request)
         }
-        if requireFIFO { return try decodeAcceptedRun(data, sessionID: sessionID) }
-        return try recordAcceptedRun(data, sessionID: sessionID)
+        let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
+        if !requireFIFO, isCurrent() {
+            indexAcceptedRun(receipt.runID, sessionID: sessionID)
+        }
+        return receipt
     }
 
     func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
@@ -892,21 +934,31 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         return false
     }
 
-    private func decodeAcceptedRun(_ data: Data, sessionID: String) throws -> String {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+    private func decodeAcceptedRun(_ response: (data: Data, statusCode: Int),
+                                   sessionID: String) throws -> AdmittedRunReceipt {
+        guard let root = (try? JSONSerialization.jsonObject(with: response.data)) as? [String: Any],
               let runID = root["run_id"] as? String,
-              !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              root["session_id"] as? String == sessionID else {
+              !runID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw APIError.badResponse
         }
-        return runID
+        if let returnedSession = root["session_id"] {
+            guard returnedSession as? String == sessionID else { throw APIError.badResponse }
+            return AdmittedRunReceipt(runID: runID)
+        }
+        // Official POST /v1/runs returns HTTP 202 without session_id.
+        // The same envelope is used when an idempotent retry returns the
+        // original Run. It proves receipt of the request, not Run ownership.
+        guard response.statusCode == 202, let status = root["status"] as? String,
+              Self.liveRunStatuses.contains(status) || status == "unknown" ||
+                RunTerminalStatus(rawValue: status) != nil else {
+            throw APIError.badResponse
+        }
+        return AdmittedRunReceipt(runID: runID, sessionVerified: false)
     }
 
-    private func recordAcceptedRun(_ data: Data, sessionID: String) throws -> String {
-        let runID = try decodeAcceptedRun(data, sessionID: sessionID)
+    private func indexAcceptedRun(_ runID: String, sessionID: String) {
         runStore.remember(runID: runID, sessionID: sessionID)
         clearFailedRunProbes(runID: runID)
-        return runID
     }
 
     /// 新会话可能的附件形态：已上传的引用以绝对路径追加，让 agent 用 read_file 取。

@@ -5,6 +5,13 @@ enum AdmittedSteerResult: Equatable, Sendable {
     case refused
 }
 
+/// The reply to the POST establishes delivery. When it omits the Session
+/// echo, execution is observed through the exact Run status endpoint.
+struct AdmittedRunReceipt: Equatable, Sendable {
+    let runID: String
+    var sessionVerified = true
+}
+
 enum ActiveRunProbe: Equatable, Sendable {
     case alive
     case terminal(RunTerminalStatus)
@@ -84,6 +91,7 @@ protocol NativeChatService:AnyObject {
     /// is unavailable. This is not a fabricated terminal outcome.
     func wasHistorySettled(sessionID: String, runID: String) -> Bool
     func canSettleHistoryContent(sessionID: String, runID: String) -> Bool
+    func confirmsMissingRunForHistorySettlement(sessionID: String, runID: String) async throws -> Bool
     func restoreHistorySettlement(_ proof: HistoryContentSettlement,
                                   sessionID: String, runID: String) -> Bool
     func settleHistoryContent(sessionID: String, runID: String,
@@ -107,7 +115,8 @@ protocol NativeChatService:AnyObject {
     /// only when the actual deployment proves durable idempotency.
     func startAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
-        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String
+        submissionKey: String?, replayingSince: Double?,
+        isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt
     /// Returns nil only when capability discovery refused before a POST.
     /// A returned Run is durably tracked by the caller's Outbox, not the
     /// currently displayed Run index.
@@ -144,10 +153,13 @@ extension NativeChatService {
 
     func startAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
-        submissionKey: String?, isCurrent: @MainActor () -> Bool) async throws -> String {
+        submissionKey: String?, replayingSince: Double?,
+        isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt {
+        guard replayingSince == nil else { throw NativeChatServiceError.replayUnavailable }
         guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
-        return try await startNativeTurn(sessionID: sessionID, text: text,
+        let runID = try await startNativeTurn(sessionID: sessionID, text: text,
             attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
+        return AdmittedRunReceipt(runID: runID)
     }
     func requiresAuthentication(after error: Error) -> Bool { false }
     var runRecoveryUnavailable: Bool { false }
@@ -176,6 +188,7 @@ extension NativeChatService {
     func wasMissingRunReleased(sessionID: String, runID: String) -> Bool { false }
     func wasHistorySettled(sessionID: String, runID: String) -> Bool { false }
     func canSettleHistoryContent(sessionID: String, runID: String) -> Bool { false }
+    func confirmsMissingRunForHistorySettlement(sessionID: String, runID: String) async throws -> Bool { false }
     func restoreHistorySettlement(_ proof: HistoryContentSettlement,
                                   sessionID: String, runID: String) -> Bool { false }
     func settleHistoryContent(sessionID: String, runID: String,
@@ -216,12 +229,13 @@ extension NativeChatService {
 }
 
 enum NativeChatServiceError: LocalizedError {
-    case attachmentsUnsupported, reasoningUnsupported, submissionIdentityUnsupported
+    case attachmentsUnsupported, reasoningUnsupported, submissionIdentityUnsupported, replayUnavailable
     var errorDescription: String? {
         switch self {
         case .attachmentsUnsupported: return "当前聊天服务未实现附件发送，附件未提交。"
         case .reasoningUnsupported: return "当前聊天后端不支持推理强度覆盖，消息未发送；请改用服务端默认。"
         case .submissionIdentityUnsupported: return "当前服务无法携带发送标识，本次未发送。"
+        case .replayUnavailable: return "未能确认原消息仍可安全重试，已保留发送记录。"
         }
     }
 }
