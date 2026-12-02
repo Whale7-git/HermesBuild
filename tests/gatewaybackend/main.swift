@@ -180,25 +180,31 @@ actor ConcurrencyProbe {
             }
         }
         print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
-        do {
+        for (submissionKey, responseCode, responseStatus) in [
+            ("official-202", 202, "queued"),
+            ("codex-shim-200", 200, "started")
+        ] {
             let transport = FixtureTransport()
-            transport.acceptedRunStatusCode = 202
-            transport.acceptedRunBody = ["run_id": "run-fixture", "status": "queued", "replayed": false]
+            transport.acceptedRunStatusCode = responseCode
+            transport.acceptedRunBody = ["run_id": "run-fixture", "status": responseStatus, "replayed": false]
             let store = GatewayRunStore(scope: nil)
             let service = GatewayBackend(
                 gatewayBaseURL: URL(string: "https://fixture.invalid")!,
                 apiKey: "fixture-only", transport: transport, runStore: store)
             let receipt = try await service.startAdmittedNativeTurn(sessionID: "s",
                 text: "hello", attachments: [], reasoningEffort: nil,
-                submissionKey: "official-202", isCurrent: { true })
+                submissionKey: submissionKey, isCurrent: { true })
             check(receipt == AdmittedRunReceipt(runID: "run-fixture", sessionVerified: false),
-                  "official HTTP 202 acknowledges delivery without granting execution ownership")
+                  "\(submissionKey) acknowledges delivery without granting execution ownership")
             check(store.runID(for: "s") == receipt.runID,
                   "lack of an echoed Session must not lose the accepted Run identity")
             transport.statusSessionID = "other"
             let wrongSession = try await service.probeActiveRun(sessionID: "s", runID: receipt.runID)
             check(wrongSession == .unknown, "a mismatched status cannot authorize streaming")
             transport.statusSessionID = "s"
+            transport.status = "running"
+            let runningStatus = try await service.probeActiveRun(sessionID: "s", runID: receipt.runID)
+            check(runningStatus == .alive, "the original Run's exact Session authorizes streaming")
             transport.status = "completed"
             let exactStatus = try await service.probeActiveRun(sessionID: "s", runID: receipt.runID)
             check(exactStatus == .terminal(.completed), "the original Run's verified status settles it")
@@ -207,7 +213,7 @@ actor ConcurrencyProbe {
 
             do {
                 _ = try await service.startAdmittedNativeTurn(sessionID: "s", text: "hello",
-                    attachments: [], reasoningEffort: nil, submissionKey: "official-202",
+                    attachments: [], reasoningEffort: nil, submissionKey: submissionKey,
                     replayingSince: Date().timeIntervalSince1970, isCurrent: { true })
                 check(false, "recovery must reject an existing-key replay without durable capability")
             } catch NativeChatServiceError.replayUnavailable {
@@ -216,6 +222,7 @@ actor ConcurrencyProbe {
             }
         }
         print("GATEWAY_OFFICIAL_ADMISSION_PASS HTTP 202 delivery, exact status and no unverified replay")
+        print("GATEWAY_CODEX_SHIM_ADMISSION_PASS HTTP 200 delivery, exact status and no unverified replay")
         let fifoTransport = FixtureTransport()
         fifoTransport.unknownResolutionSupported = true
         fifoTransport.advertisedIdempotency = ["supported": true, "durable": true,
