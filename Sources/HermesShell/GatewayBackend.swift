@@ -318,11 +318,22 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   root["run_id"] as? String == runID,
                   root["session_id"] as? String == sessionID,
-                  let status = root["status"] as? String,
-                  let terminal = RunTerminalStatus(rawValue: status) else { return .unresolved }
-            return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
-                                           output: Self.terminalOutput(from: root))
-                ? .terminal(terminal) : .unknown
+                  let status = root["status"] as? String else { return .unresolved }
+            if let terminal = RunTerminalStatus(rawValue: status) {
+                return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                               output: Self.terminalOutput(from: root))
+                    ? .terminal(terminal) : .unknown
+            }
+            switch status {
+            case "queued", "started", "running", "waiting_for_approval",
+                 "waiting_for_clarification", "stopping":
+                clearFailedRunProbes(runID: runID)
+                return .alive
+            case "unknown" where Self.canonicalUnknown(root):
+                return .unknown
+            default:
+                return .unresolved
+            }
         } catch let error as APIError {
             if case .http(let code, _) = error, code == 401 || code == 403 { throw error }
             return .unresolved
@@ -339,6 +350,35 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func wasMissingRunReleased(sessionID: String, runID: String) -> Bool {
         runStore.wasUserReleased(sessionID: sessionID, runID: runID)
+    }
+
+    func wasHistorySettled(sessionID: String, runID: String) -> Bool {
+        runStore.wasHistorySettled(sessionID: sessionID, runID: runID)
+    }
+
+    func canSettleHistoryContent(sessionID: String, runID: String) -> Bool {
+        runStore.canSettleHistoryContent(sessionID: sessionID, runID: runID)
+    }
+
+    func restoreHistorySettlement(_ proof: HistoryContentSettlement,
+                                  sessionID: String, runID: String) -> Bool {
+        guard runStore.restoreHistorySettlement(proof, sessionID: sessionID, runID: runID) else {
+            return false
+        }
+        clearFailedRunProbes(runID: runID)
+        return true
+    }
+
+    /// Persist exact history proof before the model retires its receipt. The
+    /// backend clears only this Run's local index/tombstone and never creates
+    /// terminal authority or retries the original POST.
+    func settleHistoryContent(sessionID: String, runID: String,
+                              proof: HistoryContentSettlement) -> Bool {
+        guard runStore.settleHistoryContent(sessionID: sessionID, runID: runID, proof: proof) else {
+            return false
+        }
+        clearFailedRunProbes(runID: runID)
+        return true
     }
 
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool {
@@ -392,7 +432,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func probeActiveRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
-        if runStore.wasUserReleased(sessionID: sessionID, runID: runID) { return .unknown }
+        if runStore.wasUserReleased(sessionID: sessionID, runID: runID) ||
+            runStore.wasHistorySettled(sessionID: sessionID, runID: runID) {
+            return .unknown
+        }
         if let terminal = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
             return .terminal(terminal)
         }
@@ -581,6 +624,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     /// Scoped execution-index lookup. No messages GET is performed here.
     /// An absent local index is not completion evidence for an accepted Run.
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
+        if let settledRunID = runStore.settledHistoryRunID(sessionID: sessionID) {
+            return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil,
+                serverStatus: "history-settled:\(settledRunID)")
+        }
         guard let runID = runStore.runID(for: sessionID) else {
             guard let unresolvedID = runStore.unresolvedRunID(for: sessionID) else {
                 return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
@@ -601,6 +648,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                runStore.unresolvedRunID(for: sessionID) == nil {
                 clearFailedRunProbes(runID: unresolvedID)
                 return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
+            }
+            if proof == .alive {
+                return SessionRunEvidence(sessionID: sessionID, evidence: .active(unresolvedID),
+                    pendingControls: nil, serverStatus: "running")
             }
             nextRunProbeAt[unresolvedID] = Date().timeIntervalSince1970 + 20
             return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,

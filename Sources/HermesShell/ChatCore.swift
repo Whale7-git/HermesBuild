@@ -957,6 +957,55 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
     /// Missing for pre-246 receipts; their old projection remains readable.
     var submittedAt: Double? = nil
 
+    /// Content-only proof for a turn whose execution status expired.
+    ///
+    /// This never claims a terminal Run status. It records that one contiguous
+    /// canonical window contains the exact accepted user row and its following
+    /// assistant reply. The caller must persist this proof before retiring the
+    /// receipt, and must never use it to replay the original POST.
+    func historyContentSettlement(in pages: [ChatSnapshot]) -> HistoryContentSettlement? {
+        guard let newest = pages.first, let oldest = pages.last,
+              let historyEnd, oldest.olderOffset <= historyEnd else { return nil }
+        for index in pages.indices {
+            let page = pages[index]
+            guard page.sessionID == newest.sessionID, !page.readOnly else { return nil }
+            if index > 0 {
+                let later = pages[index - 1]
+                guard page.rawMessageEndIndex == later.olderOffset,
+                      page.olderOffset < later.olderOffset else { return nil }
+            }
+        }
+        let fresh = pages.reversed().flatMap(\.messages).filter {
+            guard let index = $0.sourceIndex else { return false }
+            return index >= historyEnd && !knownIDs.contains($0.id)
+                && ChatBackgroundEnvelope.userBody($0) == nil
+        }
+        let answered = fresh.indices.compactMap { index -> (ChatMessage, ChatMessage)? in
+            let sent = fresh[index]
+            guard sent.role == "user", sent.content == text,
+                  Set(sent.attachmentPaths) == attachmentPaths else { return nil }
+            let turn = fresh.dropFirst(index + 1).prefix { $0.role != "user" }
+            guard let reply = turn.last(where: { $0.role == "assistant" }) else { return nil }
+            return (sent, reply)
+        }
+        // A later identical local row without a reply does not disqualify the
+        // one matching user whose own turn contains an answer. Two answered
+        // matches remain ambiguous and fail closed.
+        guard answered.count == 1, let match = answered.first,
+              let sentIndex = match.0.sourceIndex,
+              let replyIndex = match.1.sourceIndex, replyIndex > sentIndex else {
+            return nil
+        }
+        return HistoryContentSettlement(
+            historyEnd: historyEnd,
+            coveredFrom: oldest.olderOffset,
+            coveredTo: newest.rawMessageEndIndex,
+            userMessageID: match.0.id,
+            userSourceIndex: sentIndex,
+            replyMessageID: match.1.id,
+            replySourceIndex: replyIndex)
+    }
+
     /// A single GET can cover the entire turn, or only the newest 60 raw
     /// records. Keep identical evidence rules for both cases.
     func confirmsCompletion(in snap: ChatSnapshot) -> Bool {
@@ -1007,6 +1056,19 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
               let replyIndex = last.sourceIndex, replyIndex > sentIndex else { return false }
         return true
     }
+}
+
+/// Exact content evidence for a receipt whose Run status is no longer
+/// available. It deliberately has no terminal outcome and never authorizes a
+/// POST replay.
+struct HistoryContentSettlement: Codable, Equatable, Sendable {
+    let historyEnd: Int
+    let coveredFrom: Int
+    let coveredTo: Int
+    let userMessageID: String
+    let userSourceIndex: Int
+    let replyMessageID: String
+    let replySourceIndex: Int
 }
 
 /// A terminal SSE frame may precede the authoritative final history row.

@@ -41,8 +41,8 @@ struct ConversationStore {
                                        userConfirmedEnded: Bool,
                                        to store: ChatDraftStore) -> LocalStoreWriteResult {
         if let existing = archives.first(where: { $0.runID == receipt.runID }) {
-            let exact = existing.receipt == receipt && existing.valid(scope: scope,
-                sessionID: sessionID, runID: receipt.runID)
+            let exact = existing.receipt == receipt && existing.historySettlement == nil &&
+                existing.valid(scope: scope, sessionID: sessionID, runID: receipt.runID)
             return exact ? .ok : .failed(.corruptFile)
         }
         var projections: [ChatTranscript] = []
@@ -63,6 +63,20 @@ struct ConversationStore {
         let record = RunReplyArchive.capture(scope: scope, sessionID: sessionID,
             receipt: receipt, outcome: receipt.terminalStatus, projections: projections,
             output: output, userConfirmedEnded: userConfirmedEnded)
+        return persistArchive(record, to: store)
+    }
+
+    mutating func persistHistorySettledReply(for receipt: ActiveTurnRecovery,
+                                             pages: [ChatSnapshot], proof: HistoryContentSettlement,
+                                             scope: String, sessionID: String,
+                                             to store: ChatDraftStore) -> LocalStoreWriteResult {
+        if let existing = archives.first(where: { $0.runID == receipt.runID }) {
+            let exact = existing.receipt == receipt && existing.historySettlement == proof &&
+                existing.valid(scope: scope, sessionID: sessionID, runID: receipt.runID)
+            return exact ? .ok : .failed(.corruptFile)
+        }
+        let record = RunReplyArchive.captureHistorySettlement(scope: scope, sessionID: sessionID,
+            receipt: receipt, pages: pages, proof: proof)
         return persistArchive(record, to: store)
     }
 
@@ -138,17 +152,34 @@ struct RunReplyArchive: Codable, Sendable {
     let createdAt: Double
     let messages: [ChatMessage]
     let tools: [ChatTool]
+    /// Exact contiguous history proof for an accepted Run whose execution
+    /// status is unavailable. It is content evidence, never a terminal status.
+    var historySettlement: HistoryContentSettlement? = nil
 
     func valid(scope: String, sessionID: String, runID: String) -> Bool {
         guard self.scope == scope, self.sessionID == sessionID, self.runID == runID,
               !runID.isEmpty, Set(messages.map(\.id)).count == messages.count,
               Set(tools.map(\.id)).count == tools.count else { return false }
         if let receipt {
-            return version == 1 && observedRunID == nil && receipt.terminalStatus == outcome &&
-                (outcome != nil || userConfirmedEnded == true)
+            guard version == 1 && observedRunID == nil &&
+                    receipt.terminalStatus == outcome &&
+                    (outcome != nil || userConfirmedEnded == true || historySettlement != nil) else {
+                return false
+            }
+            guard let proof = historySettlement else { return outcome != nil || userConfirmedEnded == true }
+            let messageIDs = Set(messages.map(\.id))
+            return outcome == nil && userConfirmedEnded != true &&
+                proof.historyEnd == receipt.historyEnd &&
+                proof.coveredFrom <= proof.userSourceIndex &&
+                proof.coveredTo > proof.replySourceIndex &&
+                proof.userSourceIndex >= proof.historyEnd &&
+                proof.replySourceIndex > proof.userSourceIndex &&
+                messageIDs.contains(proof.userMessageID) &&
+                messageIDs.contains(proof.replyMessageID)
         }
         let ids = Set(messages.map(\.id))
-        return version == 2 && observedRunID == runID && outcome != nil &&
+        return historySettlement == nil &&
+            version == 2 && observedRunID == runID && outcome != nil &&
             userConfirmedEnded != true &&
             messages.allSatisfy { $0.role == "assistant" && $0.sourceIndex == nil } &&
             tools.allSatisfy { $0.afterMessageID.map { ids.contains($0) } == true }
@@ -214,6 +245,28 @@ struct RunReplyArchive: Codable, Sendable {
         return Self(version: 1, scope: scope, sessionID: sessionID, receipt: receipt,
             outcome: outcome, userConfirmedEnded: userConfirmedEnded ? true : nil,
             createdAt: createdAt, messages: messages, tools: tools)
+    }
+
+    /// Persist the canonical turn exactly as read, after the model has proven
+    /// that the unique post-boundary user and its reply are contiguous. No Run
+    /// status is synthesized and no POST permission is derived from the proof.
+    static func captureHistorySettlement(scope: String, sessionID: String,
+                                         receipt: ActiveTurnRecovery,
+                                         pages: [ChatSnapshot],
+                                         proof: HistoryContentSettlement) -> Self {
+        let visible = pages.reversed().flatMap { page in
+            page.messages.filter { message in
+                guard let index = message.sourceIndex else { return false }
+                return index >= proof.userSourceIndex && index <= proof.replySourceIndex
+            }
+        }
+        let visibleIDs = Set(visible.map(\.id))
+        let tools = pages.reversed().flatMap(\.tools).filter {
+            $0.afterMessageID.map(visibleIDs.contains) == true
+        }
+        return Self(version: 1, scope: scope, sessionID: sessionID, receipt: receipt,
+            outcome: nil, userConfirmedEnded: nil, createdAt: receipt.submittedAt ?? Date().timeIntervalSince1970,
+            messages: visible, tools: tools, historySettlement: proof)
     }
 
     /// Preserve exact locally streamed content without inventing a submission.
