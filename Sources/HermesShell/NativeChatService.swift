@@ -80,6 +80,14 @@ protocol NativeChatService:AnyObject {
     /// No remote mutation, no synthetic terminal result, no original POST.
     /// A durable explicit release is distinct from a fabricated terminal.
     func wasMissingRunReleased(sessionID: String, runID: String) -> Bool
+    /// Exact canonical content settled an accepted Run whose execution status
+    /// is unavailable. This is not a fabricated terminal outcome.
+    func wasHistorySettled(sessionID: String, runID: String) -> Bool
+    func canSettleHistoryContent(sessionID: String, runID: String) -> Bool
+    func restoreHistorySettlement(_ proof: HistoryContentSettlement,
+                                  sessionID: String, runID: String) -> Bool
+    func settleHistoryContent(sessionID: String, runID: String,
+                              proof: HistoryContentSettlement) -> Bool
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer?
     /// User-confirmed mutation only. Never automatically repeat it.
@@ -166,6 +174,12 @@ extension NativeChatService {
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {}
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {}
     func wasMissingRunReleased(sessionID: String, runID: String) -> Bool { false }
+    func wasHistorySettled(sessionID: String, runID: String) -> Bool { false }
+    func canSettleHistoryContent(sessionID: String, runID: String) -> Bool { false }
+    func restoreHistorySettlement(_ proof: HistoryContentSettlement,
+                                  sessionID: String, runID: String) -> Bool { false }
+    func settleHistoryContent(sessionID: String, runID: String,
+                              proof: HistoryContentSettlement) -> Bool { false }
     func releaseMissingRunAfterUserConfirmation(sessionID: String, runID: String) async throws -> Bool { false }
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer? { nil }
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe { .unknown }

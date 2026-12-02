@@ -10,7 +10,10 @@ final class GatewayRunStore {
     private let terminalKey: String
     private let protectedOutputScope: (instance: String, account: String, root: URL)?
     private let userReleasedKey: String
+    private let historySettledKey: String
     private var userReleased: [String: [String]] = [:]
+    private var historySettled: [String: [String]] = [:]
+    private var contentSettlements: [String: HistoryContentSettlement] = [:]
     private struct TerminalReceipt: Codable, Equatable {
         let runID: String
         let outcome: RunTerminalStatus
@@ -49,6 +52,7 @@ final class GatewayRunStore {
         unresolvedKey = key + ".unresolved"
         terminalKey = key + ".terminals"
         userReleasedKey = key + ".userReleased"
+        historySettledKey = key + ".historySettled"
         generation = defaults.string(forKey: generationKey) ?? UUID().uuidString
         if scope != nil { defaults.set(generation, forKey: generationKey) }
         values = scope == nil ? [:] : (defaults.dictionary(forKey: key) as? [String: String] ?? [:])
@@ -181,6 +185,105 @@ final class GatewayRunStore {
 
     func wasUserReleased(sessionID: String, runID: String) -> Bool {
         currentUserReleased()[sessionID]?.contains(runID) == true
+    }
+
+    private func currentHistorySettled() -> [String: [String]] {
+        guard isValid else { return [:] }
+        if let defaults {
+            return defaults.dictionary(forKey: historySettledKey) as? [String: [String]] ?? [:]
+        }
+        return historySettled
+    }
+
+    func wasHistorySettled(sessionID: String, runID: String) -> Bool {
+        currentHistorySettled()[sessionID]?.contains(runID) == true
+    }
+
+    func canSettleHistoryContent(sessionID: String, runID: String) -> Bool {
+        isValid && !persistenceFailed && unresolvedRunID(for: sessionID) == runID
+    }
+
+    func settledHistoryRunID(sessionID: String) -> String? {
+        guard current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
+              let settled = currentHistorySettled()[sessionID]?.last else { return nil }
+        return settled
+    }
+
+    private var historySettlementKey: String { key + ".historySettlements" }
+
+    private func currentHistorySettlements() -> [String: HistoryContentSettlement] {
+        guard isValid else { return [:] }
+        guard let defaults else { return contentSettlements }
+        guard let data = defaults.data(forKey: historySettlementKey) else { return [:] }
+        return (try? JSONDecoder().decode([String: HistoryContentSettlement].self, from: data)) ?? [:]
+    }
+
+    private func persistHistorySettlements(_ records: [String: HistoryContentSettlement]) -> Bool {
+        guard isValid, let data = try? JSONEncoder().encode(records) else { return false }
+        guard let defaults else {
+            contentSettlements = records
+            return true
+        }
+        defaults.set(data, forKey: historySettlementKey)
+        return defaults.data(forKey: historySettlementKey) == data
+    }
+
+    private func historySettlementStorageKey(sessionID: String, runID: String) -> String {
+        "\(sessionID.utf8.count):\(sessionID)\(runID.utf8.count):\(runID)"
+    }
+
+    func historySettlement(sessionID: String, runID: String) -> HistoryContentSettlement? {
+        guard self.runID(for: sessionID) == runID ||
+                unresolvedRunID(for: sessionID) == runID ||
+                wasHistorySettled(sessionID: sessionID, runID: runID) else { return nil }
+        return currentHistorySettlements()[
+            historySettlementStorageKey(sessionID: sessionID, runID: runID)]
+    }
+
+    func restoreHistorySettlement(_ proof: HistoryContentSettlement,
+                                  sessionID: String, runID: String) -> Bool {
+        guard isValid, !runID.isEmpty, !wasUserReleased(sessionID: sessionID, runID: runID) else { return false }
+        if let existing = historySettlement(sessionID: sessionID, runID: runID) {
+            guard existing == proof else { return false }
+            return settleHistoryContent(sessionID: sessionID, runID: runID)
+        }
+        var records = currentHistorySettlements()
+        records[historySettlementStorageKey(sessionID: sessionID, runID: runID)] = proof
+        guard persistHistorySettlements(records) else { persistenceFailed = true; return false }
+        return settleHistoryContent(sessionID: sessionID, runID: runID)
+    }
+
+    /// Persist content-only settlement before retiring the local Run index and
+    /// tombstone. This is not a terminal outcome and never grants replay.
+    @discardableResult
+    func settleHistoryContent(sessionID: String, runID: String,
+                              proof: HistoryContentSettlement? = nil) -> Bool {
+        guard isValid, !persistenceFailed, !runID.isEmpty,
+              self.runID(for: sessionID).map({ $0 == runID }) ?? true,
+              unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true,
+              wasUserReleased(sessionID: sessionID, runID: runID) == false else { return false }
+        let proofKey = historySettlementStorageKey(sessionID: sessionID, runID: runID)
+        if let proof, let existing = currentHistorySettlements()[proofKey], existing != proof {
+            return false
+        }
+        if let proof {
+            var proofs = currentHistorySettlements()
+            proofs[proofKey] = proof
+            guard persistHistorySettlements(proofs) else { persistenceFailed = true; return false }
+        }
+        var records = currentHistorySettled()
+        var settled = records[sessionID] ?? []
+        if !settled.contains(runID) { settled.append(runID) }
+        records[sessionID] = Array(settled.suffix(32))
+        if let defaults {
+            defaults.set(records, forKey: historySettledKey)
+            guard (defaults.dictionary(forKey: historySettledKey) as? [String: [String]] ?? [:]) == records
+            else { persistenceFailed = true; return false }
+        } else { historySettled = records }
+        if unresolvedRunID(for: sessionID) == runID,
+           !clearUnresolved(runID: runID, sessionID: sessionID) { return false }
+        if self.runID(for: sessionID) == runID { finish(runID: runID) }
+        return !persistenceFailed
     }
 
     func canReleaseMissingRun(sessionID: String, runID: String) -> Bool {
@@ -335,7 +438,8 @@ final class GatewayRunStore {
         guard isValid, !persistenceFailed, !runID.isEmpty,
               current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
               currentTerminals()[sessionID] == nil,
-              !wasUserReleased(sessionID: sessionID, runID: runID) else { return }
+              !wasUserReleased(sessionID: sessionID, runID: runID),
+              !wasHistorySettled(sessionID: sessionID, runID: runID) else { return }
         remember(runID: runID, sessionID: sessionID)
     }
 
@@ -343,7 +447,8 @@ final class GatewayRunStore {
         guard isValid else { noteRetired(); return }
         // A delayed status response must not resurrect a 404-retired Run.
         if unresolvedRunID(for: sessionID) == runID ||
-            wasUserReleased(sessionID: sessionID, runID: runID) { return }
+            wasUserReleased(sessionID: sessionID, runID: runID) ||
+            wasHistorySettled(sessionID: sessionID, runID: runID) { return }
         discardTerminal(sessionID: sessionID)
         values = current()
         values[sessionID] = runID
@@ -380,6 +485,8 @@ final class GatewayRunStore {
             defaults.removeObject(forKey: prefix + accountScope + ".unresolved")
             defaults.removeObject(forKey: prefix + accountScope + ".terminals")
             defaults.removeObject(forKey: prefix + accountScope + ".userReleased")
+            defaults.removeObject(forKey: prefix + accountScope + ".historySettled")
+            defaults.removeObject(forKey: prefix + accountScope + ".historySettlements")
             defaults.set(UUID().uuidString, forKey: generationPrefix + accountScope)
         } else {
             let keys = defaults.dictionaryRepresentation().keys
@@ -393,6 +500,8 @@ final class GatewayRunStore {
                 defaults.removeObject(forKey: prefix + account + ".unresolved")
                 defaults.removeObject(forKey: prefix + account + ".terminals")
                 defaults.removeObject(forKey: prefix + account + ".userReleased")
+                defaults.removeObject(forKey: prefix + account + ".historySettled")
+                defaults.removeObject(forKey: prefix + account + ".historySettlements")
                 defaults.set(UUID().uuidString, forKey: generationPrefix + account)
             }
         }

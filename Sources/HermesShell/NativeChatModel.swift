@@ -484,7 +484,16 @@ final class NativeChatModel: ObservableObject {
             try Task.checkCancellation()
             guard !runtimeRetired, !suspended else { throw CancellationError() }
             if let receipt = activeTurnRecovery {
-                if let outcome = receipt.terminalStatus {
+                if let archived = archivedRunReplies.first(where: { $0.runID == receipt.runID }),
+                   let proof = archived.historySettlement,
+                   archived.receipt == receipt,
+                   api.restoreHistorySettlement(proof, sessionID: sessionID,
+                                                runID: receipt.runID) {
+                    if finalizeHistorySettledRecovery(receipt: receipt, proof: proof) {
+                        return SessionRunEvidence(sessionID: sessionID, evidence: .absent,
+                                                  pendingControls: nil)
+                    }
+                } else if let outcome = receipt.terminalStatus {
                     api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
                 } else {
                     if queuedTurns.contains(where: {
@@ -1139,6 +1148,20 @@ final class NativeChatModel: ObservableObject {
         let result = conversationStore.persistTerminalReply(for: receipt, scope: displayScope,
             sessionID: sessionID, output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
             userConfirmedEnded: userConfirmedEnded, to: store)
+        return recordArchiveWriteResult(result, store: store)
+    }
+
+    /// Persist content proof before retiring a receipt whose Run status is no
+    /// longer available. This is not a terminal status and cannot replay a POST.
+    func archiveHistorySettledRun(_ receipt: ActiveTurnRecovery,
+                                  pages: [ChatSnapshot],
+                                  proof: HistoryContentSettlement) -> Bool {
+        guard !runtimeRetired, activeTurnRecovery == receipt,
+              receipt.terminalStatus == nil,
+              pages.first?.sessionID == sessionID,
+              let store = draftStore else { return false }
+        let result = conversationStore.persistHistorySettledReply(for: receipt, pages: pages,
+            proof: proof, scope: displayScope, sessionID: sessionID, to: store)
         return recordArchiveWriteResult(result, store: store)
     }
 
