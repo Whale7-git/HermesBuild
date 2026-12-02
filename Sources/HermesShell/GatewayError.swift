@@ -31,3 +31,16 @@ enum APIError: LocalizedError, HTTPStatusProviding {
         }
     }
 }
+
+extension APIError: HermesErrorPresentationProviding {
+    var userFacingMessage: String {
+        errorDescription ?? HermesErrorPresentation.serverFailure
+    }
+
+    var diagnosticCategory: String {
+        switch self {
+        case .badResponse: return "gateway:invalid-response"
+        case .http(let status, _): return "gateway:http-\(status)"
+        }
+    }
+}

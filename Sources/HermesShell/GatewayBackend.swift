@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 #if canImport(Combine)
 import Combine
 #endif
@@ -945,14 +946,20 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             guard returnedSession as? String == sessionID else { throw APIError.badResponse }
             return AdmittedRunReceipt(runID: runID)
         }
-        // Official POST /v1/runs returns HTTP 202 without session_id.
-        // The same envelope is used when an idempotent retry returns the
-        // original Run. It proves receipt of the request, not Run ownership.
-        guard response.statusCode == 202, let status = root["status"] as? String,
-              Self.liveRunStatuses.contains(status) || status == "unknown" ||
-                RunTerminalStatus(rawValue: status) != nil else {
+        guard let status = root["status"] as? String else { throw APIError.badResponse }
+        switch response.statusCode {
+        case 202 where Self.liveRunStatuses.contains(status) || status == "unknown" ||
+                       RunTerminalStatus(rawValue: status) != nil:
+            break
+        case 200 where status == "started":
+            // The Codex compatibility gateway includes a Boolean replay marker.
+            guard let replayed = root["replayed"] as? NSNumber,
+                  CFGetTypeID(replayed) == CFBooleanGetTypeID() else { throw APIError.badResponse }
+        default:
             throw APIError.badResponse
         }
+        // Both envelopes acknowledge the POST. Only an exact Run status
+        // observation can bind the accepted Run to this Session.
         return AdmittedRunReceipt(runID: runID, sessionVerified: false)
     }
 
