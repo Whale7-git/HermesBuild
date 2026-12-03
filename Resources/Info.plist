@@ -7,9 +7,9 @@
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
     <key>CFBundleShortVersionString</key>
-    <string>2.66.6</string>
+    <string>2.66.7</string>
     <key>CFBundleVersion</key>
-    <string>253</string>
+    <string>254</string>
     <key>UILaunchScreen</key>
     <dict>
         <key>UIColorName</key>

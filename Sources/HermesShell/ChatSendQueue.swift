@@ -515,8 +515,30 @@ enum ChatQueueDispatchPlan: Equatable {
     case reconcile(index: Int)
 
     static func make(turns: [ChatQueuedTurn], completedStreamID: String?,
-                     paused: Bool, editing: Bool = false) -> Self {
-        guard !editing, let first = turns.first else { return .blocked }
+                     paused: Bool, editing: Bool = false,
+                     deferKeyedPredecessors: Bool = false) -> Self {
+        guard !editing, !turns.isEmpty else { return .blocked }
+        if deferKeyedPredecessors {
+            for (index, turn) in turns.enumerated() {
+                switch turn.delivery {
+                case .accepted, .uncertain:
+                    continue
+                case .submitting:
+                    return .blocked
+                case .waiting:
+                    if turn.needsReconcile { return .reconcile(index: index) }
+                    guard turn.isUnsubmittedAdmission else {
+                        return .admissionRequired(index: index)
+                    }
+                    if completedStreamID != nil && paused { return .blocked }
+                    if let completedStreamID,
+                       turn.automaticAfterStreamID != completedStreamID { return .blocked }
+                    return .dispatch(index: index)
+                }
+            }
+            return .blocked
+        }
+        let first = turns[0]
         if first.needsReconcile { return .reconcile(index: 0) }
         guard first.delivery == .waiting else { return .blocked }
         guard first.isUnsubmittedAdmission else { return .admissionRequired(index: 0) }

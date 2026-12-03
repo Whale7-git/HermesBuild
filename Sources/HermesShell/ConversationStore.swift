@@ -104,10 +104,21 @@ struct ConversationStore {
 
     mutating func detachArchivedProjection(runID: String) {
         guard let archived = archives.first(where: { $0.runID == runID }) else { return }
-        let messageIDs = Set(archived.messages.map(\.id))
-        let toolIDs = Set(archived.tools.map(\.id))
-        accumulator.messages.removeAll { $0.sourceIndex == nil && messageIDs.contains($0.id) }
-        accumulator.tools.removeAll { toolIDs.contains($0.id) }
+        let archivedMessages = Set(archived.messages.map(\.id))
+        let archivedTools = Set(archived.tools.map(\.id))
+        var messages: [ChatMessage] = []
+        messages.reserveCapacity(accumulator.messages.count)
+        for message in accumulator.messages
+        where message.sourceIndex != nil || !archivedMessages.contains(message.id) {
+            messages.append(message)
+        }
+        var tools: [ChatTool] = []
+        tools.reserveCapacity(accumulator.tools.count)
+        for tool in accumulator.tools where !archivedTools.contains(tool.id) {
+            tools.append(tool)
+        }
+        if messages.count != accumulator.messages.count { accumulator.messages = messages }
+        if tools.count != accumulator.tools.count { accumulator.tools = tools }
     }
 
     private mutating func persistArchive(_ record: RunReplyArchive,
@@ -391,9 +402,20 @@ struct RunReplyArchive: Codable, Sendable {
     /// an ambiguous association must keep the protected local copy.
     static func project(_ source: ChatTranscript, archives: [Self]) -> ChatTranscript {
         guard !archives.isEmpty else { return source }
-        var rows = source.messages
-        var tools = source.tools
         let canonical = source.messages
+        var canonicalIndices: [String: Int] = [:]
+        canonicalIndices.reserveCapacity(canonical.count)
+        for (index, row) in canonical.enumerated() where canonicalIndices[row.id] == nil {
+            canonicalIndices[row.id] = index
+        }
+        var rows = canonical
+        var rowIndices = canonicalIndices
+        var tools = source.tools
+        var toolIndices: [String: Int] = [:]
+        toolIndices.reserveCapacity(tools.count)
+        for (index, tool) in tools.enumerated() where toolIndices[tool.id] == nil {
+            toolIndices[tool.id] = index
+        }
         for archive in archives {
             let receipt = archive.receipt
             let originalID = receipt.map { $0.pendingSendID ?? "archived-user:" + $0.runID }
@@ -413,11 +435,11 @@ struct RunReplyArchive: Codable, Sendable {
                 return false
             } ?? rows.count
             var replyRows: ArraySlice<ChatMessage> = []
-            if let user, let index = canonical.firstIndex(where: { $0.id == user.id }) {
+            if let user, let index = canonicalIndices[user.id] {
                 if let originalID { aliases[originalID] = user.id }
                 replyRows = canonical.dropFirst(index + 1).prefix { $0.role != "user" }
                 let last = replyRows.last ?? user
-                if let visible = rows.firstIndex(where: { $0.id == last.id }) {
+                if let visible = rowIndices[last.id] {
                     insertion = visible + 1
                 }
             }
@@ -439,19 +461,27 @@ struct RunReplyArchive: Codable, Sendable {
                 if ambiguous && row.displayKind == nil {
                     row.displayKind = "local_unlinked_archive"
                 }
-                if let index = rows.firstIndex(where: { $0.id == row.id }) {
+                if let index = rowIndices[row.id] {
                     if row.content.hasPrefix(rows[index].content) { rows[index] = row }
                     insertion = max(insertion, index + 1)
                 } else if aliases[row.id] == nil {
                     rows.insert(row, at: min(insertion, rows.count))
+                    var shifted: [String: Int] = [:]
+                    shifted.reserveCapacity(rowIndices.count + 1)
+                    for (id, existing) in rowIndices {
+                        shifted[id] = existing >= insertion ? existing + 1 : existing
+                    }
+                    rowIndices = shifted
+                    rowIndices[row.id] = insertion
                     insertion += 1
                 }
             }
-            for var tool in archive.tools where !tools.contains(where: { $0.id == tool.id }) {
+            for var tool in archive.tools where toolIndices[tool.id] == nil {
                 if let anchor = tool.afterMessageID, let alias = aliases[anchor] {
                     tool.afterMessageID = alias
                 }
                 tools.append(tool)
+                toolIndices[tool.id] = tools.count - 1
             }
         }
         var result = source

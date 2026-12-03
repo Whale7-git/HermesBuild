@@ -39,6 +39,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private var notFoundProbes: [String: Int] = [:]
     private var nextRunProbeAt: [String: TimeInterval] = [:]
     private static let maxFailedRunProbes = 5
+    private var cachedRunRecoveryCapabilities: RunRecoveryCapabilities?
+    private var cachedRunRecoveryCapabilitiesAt: TimeInterval?
+    private static let runRecoveryCapabilityCacheLifetime: TimeInterval = 300
 
     init(gatewayBaseURL: URL, apiKey: String, gatewayDataPath: String = "",
          recoveryScope: String? = nil, transport: GatewayTransport? = nil,
@@ -298,7 +301,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     /// same conversation. The POST additionally uses an idempotency key.
     func verifiesServerFIFOAdmission() async -> Bool {
         do {
-            guard let capabilities = try await runRecoveryCapabilities() else { return false }
+            guard let capabilities = try await admissionRunRecoveryCapabilities() else { return false }
             return capabilities.unknownResolutionSupported &&
                 capabilities.idempotencySupported &&
                 capabilities.durableStatusRetentionSeconds != nil
@@ -538,6 +541,19 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     /// Decode independent capabilities conservatively. A malformed optional
     /// feature cannot disable another correctly advertised contract.
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        try await loadRunRecoveryCapabilities(useCache: false)
+    }
+
+    private func admissionRunRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        try await loadRunRecoveryCapabilities(useCache: true)
+    }
+
+    private func loadRunRecoveryCapabilities(useCache: Bool) async throws -> RunRecoveryCapabilities? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if useCache, let cachedRunRecoveryCapabilitiesAt,
+           now - cachedRunRecoveryCapabilitiesAt < Self.runRecoveryCapabilityCacheLifetime {
+            return cachedRunRecoveryCapabilities
+        }
         struct Endpoint: Decodable {
             let method: String
             let path: String
@@ -564,7 +580,11 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         do {
             let data = try await perform(requests.advertisedCapabilities())
             try Task.checkCancellation()
-            guard let doc = try? JSONDecoder().decode(Document.self, from: data) else { return nil }
+            guard let doc = try? JSONDecoder().decode(Document.self, from: data) else {
+                cachedRunRecoveryCapabilities = nil
+                cachedRunRecoveryCapabilitiesAt = now
+                return nil
+            }
             func route(_ name: String, _ method: String, _ path: String) -> Bool {
                 doc.endpoints[name]?.method == method && doc.endpoints[name]?.path == path
             }
@@ -574,12 +594,25 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 route("run_status", "GET", "/v1/runs/{run_id}")
             let retention = supported && feature?.durable == true &&
                 (feature?.retention_seconds ?? 0) > 0 ? feature?.retention_seconds : nil
-            return RunRecoveryCapabilities(idempotencySupported: supported,
+            let capabilities = RunRecoveryCapabilities(idempotencySupported: supported,
                 durableStatusRetentionSeconds: retention,
                 unknownResolutionSupported: doc.features.run_unknown_resolution == true &&
                     route("run_unknown_resolution", "POST", "/v1/runs/{run_id}/resolve-unknown"))
+            cachedRunRecoveryCapabilities = capabilities
+            cachedRunRecoveryCapabilitiesAt = now
+            return capabilities
         } catch let error as APIError {
-            if case .http(let code, _) = error, code == 404 || code == 501 { return nil }
+            if case .http(let code, _) = error, code == 404 || code == 501 {
+                cachedRunRecoveryCapabilities = nil
+                cachedRunRecoveryCapabilitiesAt = now
+                return nil
+            }
+            cachedRunRecoveryCapabilitiesAt = nil
+            cachedRunRecoveryCapabilities = nil
+            throw error
+        } catch {
+            cachedRunRecoveryCapabilitiesAt = nil
+            cachedRunRecoveryCapabilities = nil
             throw error
         }
     }
@@ -867,7 +900,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 throw NativeChatServiceError.replayUnavailable
             }
         } else {
-            before = try? await runRecoveryCapabilities()
+            before = try? await admissionRunRecoveryCapabilities()
         }
         if requireFIFO {
             // Canonical session authority is advertised through unknown-run

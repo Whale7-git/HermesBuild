@@ -216,8 +216,9 @@ struct MessageOutbox: Equatable {
         stageInspectionFailed || !unresolvedStageFiles.isEmpty
     }
 
-    func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
-        userPaused || recoveryPaused || pausePersistenceFailed
+    func automaticDispatchPaused(pausePersistenceFailed: Bool,
+                                 deferringRunRecovery: Bool = false) -> Bool {
+        userPaused || pausePersistenceFailed || (recoveryPaused && !deferringRunRecovery)
     }
     var hasUnresolvedDelivery: Bool {
         disposition.unresolved
@@ -226,8 +227,15 @@ struct MessageOutbox: Equatable {
     /// unsafe without claiming that the last reply or POST has an unknown
     /// outcome. Keep the two user-facing meanings separate.
     var blocksNetworkMutation: Bool {
-        hasUnresolvedDelivery || storageHealth != .ok ||
-            attachmentOwnershipUnverified || stageCleanupBlocksNetworkMutation
+        hasUnresolvedDelivery || blocksLocalNetworkMutation
+    }
+    /// Durable local damage blocks every network mutation. An unresolved
+    /// earlier delivery does not: canonical Gateway FIFO can accept a later,
+    /// different idempotency key while the exact earlier receipt is retained
+    /// and cannot be replayed as a fresh request.
+    var blocksLocalNetworkMutation: Bool {
+        storageHealth != .ok || attachmentOwnershipUnverified ||
+            stageCleanupBlocksNetworkMutation
     }
 
     /// One local admission proposal owns the durable queue row. The caller
