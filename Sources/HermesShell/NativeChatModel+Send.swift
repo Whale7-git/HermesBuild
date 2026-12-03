@@ -156,32 +156,39 @@ extension NativeChatModel {
         pauseQueueForRecovery()
     }
 
-    /// Resume only a durable, never-submitted head. A dependency is retired
-    /// by exact completed-Run evidence, never by history, EOF or a missing ID.
+    /// Resume the oldest durable, never-submitted message. Accepted or
+    /// unresolved predecessors remain exact evidence in the Outbox, but a
+    /// verified canonical FIFO can accept the later message under a different
+    /// idempotency key.
     func requestOutboxDispatch() {
         guard attachmentPreparationID == nil else { return }
+        guard let candidate = queuedTurns.first(where: { $0.isUnsubmittedAdmission }) else {
+            if let head = queuedTurns.first, head.delivery == .accepted {
+                let id = head.id
+                Task { [weak self] in
+                    guard let self, self.queuedTurns.first?.id == id,
+                          !Task.isCancelled else { return }
+                    _ = self.adoptServerFIFOHead()
+                }
+            }
+            return
+        }
+        let needsFIFO = queuedDispatchRequiresServerFIFO(candidate)
+        if needsFIFO && !serverFIFOAdmissionVerified {
+            refreshServerFIFOAuthority()
+            return
+        }
+        if needsFIFO && !parkQueuedPendingForServerFIFO() { return }
         if running {
             requestServerFIFOAdmission()
             return
         }
-        if let head = queuedTurns.first, head.delivery == .accepted {
-            // Let the previous SSE terminal handler finish its own UI
-            // cleanup before installing another stream generation.
-            let id = head.id
-            Task { [weak self] in
-                guard let self, self.queuedTurns.first?.id == id,
-                      !Task.isCancelled else { return }
-                _ = self.adoptServerFIFOHead()
-            }
-            return
-        }
         guard serverQueueDeliveryID == nil, canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed,
-              queueEditingTurnID == nil, let head = queuedTurns.first,
-              head.isUnsubmittedAdmission else { return }
+              queueEditingTurnID == nil else { return }
         let completedRun: String?
         if case .settled(let id, .completed) = observedRun { completedRun = id }
         else { completedRun = nil }
-        if let dependency = head.automaticAfterStreamID {
+        if let dependency = candidate.automaticAfterStreamID {
             let verified = completedRun == dependency ||
                 api.verifiedTerminalOutcome(sessionID: sessionID, runID: dependency) == .completed ||
                 api.wasHistorySettled(sessionID: sessionID, runID: dependency) ||
@@ -190,11 +197,13 @@ extension NativeChatModel {
                 }
             guard verified else { return }
             var next = queuedTurns
-            next[0].automaticAfterStreamID = nil
+            guard let index = next.firstIndex(where: { $0.id == candidate.id }) else { return }
+            next[index].automaticAfterStreamID = nil
             guard commitQueueMutation(next) else { return }
         }
         if queueRecoveryPaused {
-            guard completedRun != nil, pendingSend == nil, activeTurnRecovery == nil,
+            guard completedRun != nil, pendingSend == nil,
+                  activeTurnRecovery == nil || needsFIFO,
                   localRecordIssues[.queuedTurns] == nil,
                   localRecordIssues[.pendingSend] == nil,
                   localRecordIssues[.activeRun] == nil,
@@ -202,24 +211,65 @@ extension NativeChatModel {
             resumeQueueAfterRecovery()
         }
         guard !queueAutomaticDispatchPaused else { return }
-        let id = head.id
+        let id = candidate.id
         Task { [weak self] in
             guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
-                  self.canSend, self.queuedTurns.first?.id == id,
-                  self.queuedTurns.first?.isUnsubmittedAdmission == true,
-                  self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
+                  self.canSend,
+                  self.queuedTurns.first(where: { $0.id == id })?.isUnsubmittedAdmission == true,
+                  self.queuedTurns.first(where: { $0.id == id })?.automaticAfterStreamID == nil else { return }
             await self.flushQueuedIfNeeded(expectedTurnID: id)
         }
+    }
+
+    private func queuedDispatchRequiresServerFIFO(_ candidate: ChatQueuedTurn) -> Bool {
+        if pendingSend != nil || messageOutbox.hasUnresolvedDelivery ||
+            observedRun.isUnknown ||
+            (activeTurnRecovery != nil && !running) {
+            return true
+        }
+        guard let index = queuedTurns.firstIndex(where: { $0.id == candidate.id }) else {
+            return true
+        }
+        return queuedTurns[..<index].contains {
+            $0.delivery == .accepted || $0.delivery == .uncertain
+        }
+    }
+
+    /// Move a queued ambiguous POST back under its existing queue row before a
+    /// different message is admitted. Both records keep the original key and
+    /// request; only the single global PendingSend slot is released.
+    private func parkQueuedPendingForServerFIFO() -> Bool {
+        guard let pending = pendingSend else { return true }
+        guard let id = pending.queuedTurnID,
+              let index = queuedTurns.firstIndex(where: { $0.id == id }),
+              queuedTurns[index].needsReconcile,
+              queuedTurns[index].submissionKey == pending.submissionKey,
+              queuedTurns[index].text == pending.text,
+              queuedTurns[index].attachments == pending.attachments else { return false }
+        if queuedTurns[index].delivery != .uncertain {
+            var next = queuedTurns
+            next[index].delivery = .uncertain
+            next[index].automaticAfterStreamID = nil
+            guard commitQueueMutation(next) else { return false }
+        }
+        guard clearPendingSend(expectedID: pending.id) else { return false }
+        submissionDisposition = .awaitingDecision
+        return true
     }
 
     /// In canonical mode, deliver subsequent messages to the service FIFO.
     /// Keep accepted IDs on their own Outbox rows until the corresponding
     /// Run becomes the local stream owner. No current Run index is replaced.
     private func requestServerFIFOAdmission() {
+        guard serverFIFOAdmissionVerified else {
+            refreshServerFIFOAuthority()
+            return
+        }
+        if pendingSend != nil && !parkQueuedPendingForServerFIFO() { return }
         guard serverQueueDeliveryID == nil, attachmentPreparationID == nil, draftStore != nil, canSendWhileRunning,
               !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
               let current = streamID,
-              let candidate = queuedTurns.first(where: { $0.delivery != .accepted }),
+              let candidate = queuedTurns.first(where: { $0.isUnsubmittedAdmission }),
               candidate.isUnsubmittedAdmission else { return }
         let id = candidate.id
         let generation = revision
@@ -240,7 +290,9 @@ extension NativeChatModel {
                   self.queueEditingTurnID == nil,
                   self.canSendWhileRunning, self.streamID == current,
                   let initialIndex = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-                  self.queuedTurns[..<initialIndex].allSatisfy({ $0.delivery == .accepted }) else { return }
+                  self.queuedTurns[..<initialIndex].allSatisfy({
+                      $0.delivery == .accepted || $0.delivery == .uncertain
+                  }) else { return }
             if !self.queuedTurns[initialIndex].stagedAttachments.isEmpty {
                 guard await self.prepareOutboxAttachments(id: id) else { return }
             }
@@ -250,7 +302,9 @@ extension NativeChatModel {
                   !self.stopping, !self.queueAutomaticDispatchPaused, self.queueEditingTurnID == nil,
                   self.canSendWhileRunning, self.streamID == current,
                   let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-                  self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }),
+                  self.queuedTurns[..<index].allSatisfy({
+                      $0.delivery == .accepted || $0.delivery == .uncertain
+                  }),
                   self.queuedTurns[index].stagedAttachments.isEmpty else { return }
             // The earlier Run can still be writing history, so a FIFO
             // admission records exact identity but no history boundary.
@@ -298,7 +352,7 @@ extension NativeChatModel {
                 updated[i].delivery = .uncertain
                 updated[i].automaticAfterStreamID = nil
                 _ = self.commitQueueMutation(updated)
-                self.pauseQueueForRecovery()
+                self.pauseQueueForRunRecovery()
                 self.notice = "排队消息是否送达尚未确认，原消息已保留。"
             }
         }
@@ -361,22 +415,14 @@ extension NativeChatModel {
     }
 
     /// Both ordinary and server-queued acknowledgements enter here after
-    /// receipt persistence. An omitted session echo routes to status recovery
-    /// before any stream or control can use the Run.
+    /// receipt persistence. The POST's exact Run ID and the locally indexed
+    /// session owner are sufficient to subscribe. Some canonical Gateways omit
+    /// `session_id` from the 202 envelope, so waiting for its echo needlessly
+    /// converted every accepted message into an unresolved status receipt.
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
-        if received.sessionVerified {
-            streamID = received.runID
-            attach(streamID: received.runID)
-        } else {
-            streamID = nil
-            observedRun.observe(.unknown(runID: received.runID))
-            streamActivity = .detached
-            if let receipt = activeTurnRecovery, receipt.runID == received.runID {
-                probeAcceptedRun(receipt)
-            } else {
-                scheduleAutomaticReconciliation(immediate: true)
-            }
-        }
+        streamID = received.runID
+        observedRun.observe(.active(runID: received.runID))
+        attach(streamID: received.runID)
         flush()
     }
 
@@ -611,28 +657,50 @@ extension NativeChatModel {
     /// completion can dispatch the next turn in order.
     @discardableResult
     func flushQueuedIfNeeded(completedStreamID: String? = nil, expectedTurnID: String? = nil) async -> Bool {
-        guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged,
-              expectedTurnID == nil || queuedTurns.first?.id == expectedTurnID else { return false }
-        if queuedTurns.first?.delivery == .accepted { return adoptServerFIFOHead() }
+        guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged else {
+            return false
+        }
+        if queuedTurns.first?.delivery == .accepted,
+           !queuedTurns.contains(where: { $0.isUnsubmittedAdmission }) {
+            return adoptServerFIFOHead()
+        }
         guard serverQueueDeliveryID == nil, attachmentPreparationID == nil else { return false }
+        let candidate: ChatQueuedTurn
+        if let expectedTurnID {
+            guard let expected = queuedTurns.first(where: { $0.id == expectedTurnID }) else { return false }
+            candidate = expected
+        } else {
+            guard let first = queuedTurns.first(where: { $0.isUnsubmittedAdmission }) else { return false }
+            candidate = first
+        }
+        let needsFIFO = queuedDispatchRequiresServerFIFO(candidate)
+        if needsFIFO && !serverFIFOAdmissionVerified {
+            refreshServerFIFOAuthority()
+            return false
+        }
+        if needsFIFO && !parkQueuedPendingForServerFIFO() { return false }
         // Removing a submitting entry is owned by the completion path. It
         // must never be dispatched again from a foreground/load callback.
         switch ChatQueueDispatchPlan.make(
             turns: queuedTurns, completedStreamID: completedStreamID,
-            paused: queueAutomaticDispatchPaused, editing: queueEditingTurnID != nil) {
+            paused: queueAutomaticDispatchPaused, editing: queueEditingTurnID != nil,
+            deferKeyedPredecessors: needsFIFO) {
         case .blocked:
             return false
-        case .admissionRequired:
+        case .admissionRequired(let index):
             pauseQueueForRecovery()
-            error = "这条旧版队列消息需要先确认发送设置；尚未向服务器提交。"
+            error = "第 \(index + 1) 条旧版队列消息需要先确认发送设置；尚未向服务器提交。"
             return false
-        case .reconcile:
-            error = "队列首条消息的发送结果尚未确认。请先重试、跳过或删除，避免重复提交。"
+        case .reconcile(let index):
+            error = "第 \(index + 1) 条消息的发送结果尚未确认；它仍保留原提交身份，不会被重发。"
             return false
-        case .dispatch:
+        case .dispatch(let index):
+            guard queuedTurns.indices.contains(index), queuedTurns[index].id == candidate.id,
+                  queuedTurns[index].steerRunID == nil else { return false }
             guard canSend else { return false }
         }
-        guard let queued = queuedTurns.first, queued.steerRunID == nil else { return false }
+        guard let queued = queuedTurns.first(where: { $0.id == candidate.id }),
+              queued.steerRunID == nil else { return false }
         if !queued.stagedAttachments.isEmpty {
             let wasPaused = queueAutomaticDispatchPaused
             guard await prepareOutboxAttachments(id: queued.id),

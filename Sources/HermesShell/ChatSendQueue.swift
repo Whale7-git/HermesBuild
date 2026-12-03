@@ -515,8 +515,30 @@ enum ChatQueueDispatchPlan: Equatable {
     case reconcile(index: Int)
 
     static func make(turns: [ChatQueuedTurn], completedStreamID: String?,
-                     paused: Bool, editing: Bool = false) -> Self {
-        guard !editing, let first = turns.first else { return .blocked }
+                     paused: Bool, editing: Bool = false,
+                     deferKeyedPredecessors: Bool = false) -> Self {
+        guard !editing, !turns.isEmpty else { return .blocked }
+        if deferKeyedPredecessors {
+            for (index, turn) in turns.enumerated() {
+                switch turn.delivery {
+                case .accepted, .uncertain:
+                    continue
+                case .submitting:
+                    return .blocked
+                case .waiting:
+                    if turn.needsReconcile { return .reconcile(index: index) }
+                    guard turn.isUnsubmittedAdmission else {
+                        return .admissionRequired(index: index)
+                    }
+                    if completedStreamID != nil && paused { return .blocked }
+                    if let completedStreamID,
+                       turn.automaticAfterStreamID != completedStreamID { return .blocked }
+                    return .dispatch(index: index)
+                }
+            }
+            return .blocked
+        }
+        let first = turns[0]
         if first.needsReconcile { return .reconcile(index: 0) }
         guard first.delivery == .waiting else { return .blocked }
         guard first.isUnsubmittedAdmission else { return .admissionRequired(index: 0) }
@@ -531,24 +553,11 @@ enum ChatQueueDispatchPlan: Equatable {
 /// reports insertion offsets against the pre-move array; normalizing that here
 /// keeps the persisted queue deterministic and testable without UIKit.
 enum ChatQueueOrdering {
-    /// Reconciliation work must never sit behind ordinary queued text. The
-    /// sort is stable within each state, preserving the user's chosen order.
+    /// Delivery state is mutable metadata. Reordering persisted user turns by
+    /// that state made accepted/unresolved rows jump over newer messages and
+    /// changed the conversation order. The Outbox array is the user's order.
     static func prioritize(_ turns: [ChatQueuedTurn]) -> [ChatQueuedTurn] {
-        turns.enumerated().sorted { left, right in
-            let leftPriority = priority(left.element.delivery)
-            let rightPriority = priority(right.element.delivery)
-            if leftPriority != rightPriority { return leftPriority < rightPriority }
-            return left.offset < right.offset
-        }.map(\.element)
-    }
-
-    private static func priority(_ delivery: ChatQueuedDelivery) -> Int {
-        switch delivery {
-        case .accepted: return 0
-        case .uncertain: return 1
-        case .submitting: return 2
-        case .waiting: return 3
-        }
+        turns
     }
 
     static func move(_ turns: [ChatQueuedTurn], fromOffsets: IndexSet,

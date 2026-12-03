@@ -331,6 +331,11 @@ final class NativeChatModel: ObservableObject {
     /// One transport owner for concurrent server FIFO admission. The durable
     /// row, not this transient ticket, records what happened across restart.
     var serverQueueDeliveryID: String?
+    /// Verified once per capability-cache window. Only a Gateway that proves
+    /// FIFO, durable idempotency and unknown-run resolution may defer an older
+    /// unresolved Run while a later keyed message proceeds.
+    @Published var serverFIFOAdmissionVerified = false
+    var serverFIFOAuthorityTask: Task<Void, Never>?
     @Published var attachmentPreparationID: String?
     let outboxAttachmentDelivery = MessageOutbox.AttachmentDelivery()
     @Published var settledLocalAttachmentIDs: [UUID] = []
@@ -534,6 +539,8 @@ final class NativeChatModel: ObservableObject {
     func retireRuntime() {
         guard !runtimeRetired else { return }
         runtimeRetired = true
+        serverFIFOAuthorityTask?.cancel()
+        serverFIFOAuthorityTask = nil
         cancelCheckpointEncoding()
         #if canImport(UIKit)
         runtimeObservation?.cancel()
@@ -796,6 +803,17 @@ final class NativeChatModel: ObservableObject {
         queueRecoveryPaused = true
     }
 
+    /// A Run whose status expired is one retained execution receipt, not a
+    /// lock over every later message. On a canonical Gateway the dispatcher
+    /// verifies FIFO/idempotency before admitting a different key.
+    func pauseQueueForRunRecovery() {
+        if api.carriesRunSubmissionIdentity && api.separatesRunAndHistory {
+            requestOutboxDispatch()
+        } else {
+            pauseQueueForRecovery()
+        }
+    }
+
     func resumeQueueAfterRecovery() {
         guard !recoveryOnly else { return }
         queueRecoveryPaused = false
@@ -936,7 +954,8 @@ final class NativeChatModel: ObservableObject {
     private func restoreQueueSnapshot(_ turns: [ChatQueuedTurn]) {
         messageOutbox.restore(turns)
         // Do not treat a durable, never-submitted admission as a failed POST.
-        if messageOutbox.requiresRecoveryPauseAfterRestore {
+        if messageOutbox.requiresRecoveryPauseAfterRestore &&
+            !(api.carriesRunSubmissionIdentity && api.separatesRunAndHistory) {
             pauseQueueForRecovery()
         }
     }
@@ -947,7 +966,10 @@ final class NativeChatModel: ObservableObject {
     /// PendingSend evidence after a failed retirement or cold restart.
     private func restoreDurableOutboxRecoveryPause() {
         guard pendingSend != nil || recoveryRecordsUnreadable else { return }
-        pauseQueueForRecovery()
+        if recoveryRecordsUnreadable ||
+            !(api.carriesRunSubmissionIdentity && api.separatesRunAndHistory) {
+            pauseQueueForRecovery()
+        }
     }
 
     /// A crash can leave the keyed queue record committed just before its
@@ -962,7 +984,7 @@ final class NativeChatModel: ObservableObject {
               RunSubmissionIdentity.valid(key) else { return }
         _ = preparePendingSubmission(pending)
         submissionDisposition = .awaitingDecision
-        pauseQueueForRecovery()
+        pauseQueueForRunRecovery()
     }
 
     func abandonUnreadablePending() {
@@ -1489,12 +1511,39 @@ final class NativeChatModel: ObservableObject {
     /// message acceptance or the composer: an unresolved receipt is a
     /// delivery constraint, not a restriction on the next user's input.
     private var networkMutationSafe: Bool {
-        !readOnly && !runtimeRetired && !suspended && !uncertain &&
+        let mayDeferOlderRun = canDeferOlderRunToServerFIFO
+        return !readOnly && !runtimeRetired && !suspended &&
             conversationStore.executionAuthorityVerified &&
-            !messageOutbox.blocksNetworkMutation &&
+            !messageOutbox.blocksLocalNetworkMutation &&
             !recoveryRecordsUnreadable &&
-            !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }) &&
-            (activeTurnRecovery == nil || running)
+            (mayDeferOlderRun || !messageOutbox.hasUnresolvedDelivery) &&
+            (mayDeferOlderRun || !observedRun.isUnknown) &&
+            (mayDeferOlderRun ||
+                !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil })) &&
+            (mayDeferOlderRun || activeTurnRecovery == nil || running)
+    }
+
+    /// This permits a later, different idempotency key to proceed. It never
+    /// grants replay of the older key and is unavailable until the current
+    /// deployment proves canonical FIFO and durable idempotency.
+    var canDeferOlderRunToServerFIFO: Bool {
+        api.carriesRunSubmissionIdentity && api.separatesRunAndHistory &&
+            serverFIFOAdmissionVerified && !pendingControlsAreIncomplete
+    }
+
+    func refreshServerFIFOAuthority() {
+        guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory,
+              !serverFIFOAdmissionVerified, serverFIFOAuthorityTask == nil,
+              !runtimeRetired, !suspended else { return }
+        serverFIFOAuthorityTask = Task { [weak self] in
+            guard let self else { return }
+            let verified = await self.api.verifiesServerFIFOAdmission()
+            guard !self.runtimeRetired else { return }
+            self.serverFIFOAuthorityTask = nil
+            guard verified, !Task.isCancelled else { return }
+            self.serverFIFOAdmissionVerified = true
+            self.requestOutboxDispatch()
+        }
     }
 
     var canSend: Bool {

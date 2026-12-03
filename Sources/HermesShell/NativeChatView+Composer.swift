@@ -23,6 +23,9 @@ extension NativeChatView {
             if model.syncing || model.loading || model.reconciling {
                 return "正在同步消息，新消息可排队。"
             }
+            if model.canDeferOlderRunToServerFIFO {
+                return "上一条结果仍待同步；新消息会按服务端顺序继续发送。"
+            }
             return "正在确认上一条消息，新消息会先保存在本机。"
         }
         if model.cachedHistoryDate != nil {
@@ -61,8 +64,10 @@ extension NativeChatView {
             hasAttachmentItems: !attachments.batch.items.isEmpty || attachments.isImporting ||
                 attachments.errorMessage != nil || attachments.lastPersistenceResult?.failure != nil,
             onSend: { text in
-                guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend,
-                      objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
+                guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend else {
+                    showToast(model.error ?? "当前消息还不能保存，请重新打开会话后重试。")
+                    return
+                }
                 preparingAttachmentSend = true
                 defer { preparingAttachmentSend = false }
                 let localBatch = attachments.batch.persistedValue
