@@ -368,15 +368,17 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired, checkpointEncodingTask == nil,
               let store = draftStore, let receipt = activeTurnRecovery,
               receipt.terminalStatus == nil, pendingSend == nil,
-              streamID == receipt.runID, let cursor = lastEventID,
-              buffer.canResume(at: cursor) else { return }
+              streamID == receipt.runID, let cursor = lastEventID else { return }
         // A preceding archive may still be awaiting its canonical boundary.
         // Save the exact cursor and local projection even in that case.
         let historyEnd = confirmedHistoryEnd
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastCheckpointWrite >= 2 else { return }
+        // Resume validity and payload cost scan the complete projection. Run
+        // them only after the cheap time/capability fence, not for every frame.
+        guard buffer.canPersistCheckpoint(
+            at: cursor, maxBytes: LocalDataFileStore.maxCheckpointBytes) else { return }
         lastCheckpointWrite = now
-        guard !buffer.exceedsCheckpointPayloadBudget(LocalDataFileStore.maxCheckpointBytes) else { return }
         let checkpoint = RunRecoveryCheckpoint(version: 1, scope: displayScope,
             sessionID: sessionID, receipt: receipt, historyEnd: historyEnd,
             olderOffset: olderOffset, cursor: cursor, projection: buffer,
@@ -1096,14 +1098,17 @@ final class NativeChatModel: ObservableObject {
     @discardableResult
     func rememberAcceptedTurn(runID: String, text: String,
                               attachments: [ChatAttachmentPayload],
-                              knownIDs: Set<String>) -> Bool {
+                              knownIDs: Set<String>,
+                              pendingSend: PendingSend,
+                              command: ChatSlashCommand.Match?) -> Bool {
         guard !runtimeRetired else { return false }
         // PendingSend owns the immutable pre-POST boundary until the accepted
         // receipt replaces it. Reading only the receipt here made the newly
         // created recovery record permanently unable to prove completion.
-        let boundary = messageOutbox.pendingSend?.historyEnd ?? activeTurnHistoryBoundary
+        let boundary = pendingSend.historyEnd
         let receipt = messageOutbox.acceptedReceipt(runID: runID, historyEnd: boundary,
-            knownIDs: knownIDs, text: text, attachments: attachments, command: pendingSlashCommand)
+            knownIDs: knownIDs, text: text, attachments: attachments,
+            pendingSend: pendingSend, command: command)
         let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
@@ -1687,6 +1692,12 @@ final class NativeChatModel: ObservableObject {
         self.draftStore = draftStore
         self.historyStore = historyStore
         self.displayScope = displayScope
+        // Display ownership survives a cold launch even before the first
+        // canonical history page arrives. This is presentation-only; the
+        // receipt's execution authority is still verified below.
+        let initialActiveRun = draftStore?.loadActiveRun()
+        messageOutbox.acceptedReceipt = initialActiveRun?.value
+            .flatMap { try? JSONDecoder().decode(ActiveTurnRecovery.self, from: $0) }
         if api.supportsReasoningEffort {
             requestedReasoningEffort = ReasoningEffortPolicy.validated(
                 UserDefaults.standard.string(forKey:
@@ -1705,7 +1716,13 @@ final class NativeChatModel: ObservableObject {
             if let pending = try? JSONDecoder().decode(PendingSend.self, from: data) {
                 messageOutbox.restorePending(pending)
                 submissionDisposition = .awaitingDecision
-                if pending.hiddenFromTranscript != true {
+                let acceptedOwnsPending = messageOutbox.acceptedReceipt.map { receipt in
+                    receipt.submissionKey == pending.submissionKey &&
+                        (receipt.pendingSendID == pending.id ||
+                         (pending.queuedTurnID != nil &&
+                          receipt.queuedTurnID == pending.queuedTurnID))
+                } ?? false
+                if pending.hiddenFromTranscript != true && !acceptedOwnsPending {
                     buffer.messages = [ChatMessage(id: pending.id, role: "user", content: pending.text,
                         timestamp: pending.createdAt, sourceIndex: nil,
                         attachmentPaths: pending.attachments.map(\.path), delivery: .unconfirmed)]
@@ -1724,8 +1741,7 @@ final class NativeChatModel: ObservableObject {
             submissionDisposition = .awaitingDecision
             localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: failure, observedAt: Date())
         }
-        let restoredActive = draftStore?.loadActiveRun()
-        if let data = restoredActive?.value {
+        if let data = initialActiveRun?.value {
             if let receipt = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
                 activeTurnRecovery = receipt
                 if let outcome = receipt.terminalStatus {
@@ -1743,7 +1759,7 @@ final class NativeChatModel: ObservableObject {
                 localRecordIssues[.activeRun] = LocalDataIssue(
                     kind: .runRecovery, failure: .corruptFile, observedAt: Date())
             }
-        } else if let failure = restoredActive?.result.failure {
+        } else if let failure = initialActiveRun?.result.failure {
             activeRecoveryUnreadable = true
             // 读失败同样可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
             observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
@@ -2071,18 +2087,24 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
         // unchanged; never infer a message association by repeated text.
         guard let historyEnd else {
             let base = projection.messages.filter { $0.sourceIndex != nil }
-            guard snapshot.messages == base,
-                  snapshot.tools.allSatisfy({ projection.tools.contains($0) }) else { return nil }
+            guard snapshot.messages == base else { return nil }
+            let toolsByID = Dictionary(projection.tools.map { ($0.id, $0) },
+                                       uniquingKeysWith: { first, _ in first })
+            guard snapshot.tools.allSatisfy({ toolsByID[$0.id] == $0 }) else { return nil }
             return projection
         }
         guard historyEnd >= 0, historyEnd < Int.max,
               snapshot.rawMessageEndIndex >= historyEnd,
               snapshot.rawMessageEndIndex <= historyEnd + 1 else { return nil }
         var result = projection
+        var messageIndexByID = Dictionary(
+            result.messages.enumerated().map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first })
         // A newer canonical assistant or tool window is incompatible with this
         // projection; rebuild from server history instead of risking duplicates.
         for row in snapshot.messages {
-            if let existing = result.messages.first(where: { $0.id == row.id }) {
+            if let index = messageIndexByID[row.id] {
+                let existing = result.messages[index]
                 guard existing.role == row.role, existing.content == row.content,
                       existing.sourceIndex == row.sourceIndex,
                       existing.attachmentPaths == row.attachmentPaths else { return nil }
@@ -2098,16 +2120,19 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
                       }) else { return nil }
                 let previousID = result.messages[index].id
                 result.messages[index] = row
+                messageIndexByID.removeValue(forKey: previousID)
+                messageIndexByID[row.id] = index
                 for toolIndex in result.tools.indices where result.tools[toolIndex].afterMessageID == previousID {
                     result.tools[toolIndex].afterMessageID = row.id
                 }
             }
         }
+        let toolsByID = Dictionary(result.tools.map { ($0.id, $0) },
+                                   uniquingKeysWith: { first, _ in first })
         for tool in snapshot.tools {
-            guard result.tools.contains(where: {
-                $0.id == tool.id && $0.done == tool.done && $0.isError == tool.isError &&
-                $0.result == tool.result && $0.args == tool.args
-            }) else { return nil }
+            guard let existing = toolsByID[tool.id],
+                  existing.done == tool.done, existing.isError == tool.isError,
+                  existing.result == tool.result, existing.args == tool.args else { return nil }
         }
         return result
     }

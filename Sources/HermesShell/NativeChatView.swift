@@ -641,14 +641,14 @@ struct NativeChatView: View {
     }
 
     func messageReaderSheet(_ message: ChatMessage) -> some View {
-        ChatMessageReader(
+        let reply = ChatTimeline.replyText(
+            endingAt: message.id, messages: model.transcript.messages)
+        return ChatMessageReader(
             message: message,
-            replyText: ChatTimeline.replyText(
-                endingAt: message.id, messages: model.transcript.messages),
+            replyText: reply,
             initialPosition: readerPositionStore.position(
                 messageID: message.id,
-                content: ChatTimeline.replyText(
-                    endingAt: message.id, messages: model.transcript.messages)),
+                content: reply),
             onPositionChange: { _ in },
             onPositionPersist: { snapshot in
                 readerPositionStore.save(
@@ -656,8 +656,7 @@ struct NativeChatView: View {
                     maximumOffset: snapshot.maximumOffset,
                     viewportWidth: snapshot.viewportWidth,
                     messageID: message.id,
-                    content: ChatTimeline.replyText(
-                        endingAt: message.id, messages: model.transcript.messages))
+                    content: reply)
             },
             makeShareFile: { makeReplyShareFile(endingAt: message.id) }
         )

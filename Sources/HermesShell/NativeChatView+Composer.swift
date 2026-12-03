@@ -65,6 +65,13 @@ extension NativeChatView {
                 attachments.errorMessage != nil || attachments.lastPersistenceResult?.failure != nil,
             onSend: { text in
                 guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend else {
+                    // ChatComposer claims the tap synchronously. Release that
+                    // lease on every rejection path, including races where the
+                    // rendered button was enabled but this action is no longer
+                    // valid.
+                    draftSync = ChatComposerDraftSync(
+                        token: draftSync.token &+ 1, text: text,
+                        onlyIfCurrent: text)
                     showToast(model.error ?? "当前消息还不能保存，请重新打开会话后重试。")
                     return
                 }
@@ -76,8 +83,29 @@ extension NativeChatView {
                 userIDBeforeSend = model.latestSubmissionFocus?.localID
                 pendingUserTurnFocus = !model.running
                 let accepted = model.admitMessage(localAttachments: localBatch)
-                if !accepted {
+                if accepted && (model.draft.isEmpty || model.draft != text) {
+                    // Local admission is synchronous and has already cleared
+                    // the model draft. Clear the mounted editor in the same
+                    // action so a host publication cannot make the tap look
+                    // ignored and encourage a duplicate submission.
+                    syncedDraft = ""
+                    draftSync = ChatComposerDraftSync(
+                        token: draftSync.token &+ 1, text: "",
+                        onlyIfCurrent: text)
+                } else if accepted {
+                    // The Outbox row is durable. If the separate draft cleanup
+                    // could not be verified, keep the editor contents instead
+                    // of pretending they were safely cleared.
                     pendingUserTurnFocus = false
+                    model.notice = "消息已保存；原草稿清理失败，正文仍保留在输入框。"
+                    draftSync = ChatComposerDraftSync(
+                        token: draftSync.token &+ 1, text: text,
+                        onlyIfCurrent: text)
+                } else {
+                    pendingUserTurnFocus = false
+                    draftSync = ChatComposerDraftSync(
+                        token: draftSync.token &+ 1, text: text,
+                        onlyIfCurrent: text)
                     showToast(model.error ?? "消息未保存，请检查本地存储。")
                 }
             },

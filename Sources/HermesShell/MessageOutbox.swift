@@ -161,15 +161,19 @@ enum OutboxStorageHealth: Equatable, Sendable {
 struct OutboxTimelineOverlay {
     private var cachedStructure: UUID?
     private var cachedEntries: [ChatQueuedTurn] = []
+    private var cachedAcceptedReceipt: ActiveTurnRecovery?
     private var cachedRows: [ChatMessage] = []
 
     mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] {
         let structure = transcript.transcriptStructureID
-        if let structure, structure == cachedStructure, outbox.entries == cachedEntries {
+        let accepted = outbox.acceptedReceipt
+        if let structure, structure == cachedStructure, outbox.entries == cachedEntries,
+           accepted == cachedAcceptedReceipt {
             return cachedRows
         }
         cachedStructure = structure
         cachedEntries = outbox.entries
+        cachedAcceptedReceipt = accepted
         cachedRows = outbox.displayMessages(excluding: transcript.messages)
         return cachedRows
     }
@@ -518,12 +522,13 @@ struct MessageOutbox: Equatable {
 
     func acceptedReceipt(runID: String, historyEnd: Int?, knownIDs: Set<String>,
                          text: String, attachments: [ChatAttachmentPayload],
+                         pendingSend: OutboxPendingSend,
                          command: ChatSlashCommand.Match?) -> ActiveTurnRecovery {
         var receipt = ActiveTurnRecovery(
             runID: runID, historyEnd: historyEnd, knownIDs: knownIDs, text: text,
             attachmentPaths: Set(attachments.map(\.path)),
-            pendingSendID: pendingSend?.id, queuedTurnID: pendingSend?.queuedTurnID,
-            submissionKey: pendingSend?.submissionKey, submittedAt: pendingSend?.createdAt)
+            pendingSendID: pendingSend.id, queuedTurnID: pendingSend.queuedTurnID,
+            submissionKey: pendingSend.submissionKey, submittedAt: pendingSend.createdAt)
         if let command, attachments.isEmpty {
             switch command.kind {
             case .compress, .reset: receipt.commandAllowsEmptyReply = true
@@ -609,11 +614,10 @@ struct MessageOutbox: Equatable {
     /// or in Run reconciliation. A canonical in-flight row owns the same ID.
     func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
         let admitted = entries.filter { $0.admittedAt != nil }
-        guard !admitted.isEmpty else { return [] }
         let inFlight = Set(admitted.filter { !$0.isWaiting }.map(\.localMessageID))
         let existing = inFlight.isEmpty ? Set<String>() :
             Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
-        return admitted.compactMap { entry in
+        var result = admitted.compactMap { entry -> ChatMessage? in
             guard !existing.contains(entry.localMessageID) else { return nil }
             let delivery: ChatDeliveryState
             switch entry.delivery {
@@ -628,6 +632,51 @@ struct MessageOutbox: Equatable {
                 displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
                 delivery: delivery)
         }
+        if let receipt = acceptedReceipt,
+           let row = acceptedDisplayMessage(receipt, excluding: canonical),
+           !canonical.contains(where: { $0.id == row.id }),
+           !result.contains(where: { $0.id == row.id }) {
+            // The accepted Run is at most one turn ahead of the remaining
+            // queue. Put its fallback row before followers that have not been
+            // admitted yet.
+            result.insert(row, at: 0)
+        }
+        return result
+    }
+
+    /// An accepted receipt remains the display owner until exactly one
+    /// canonical user row proves the same turn. Matching only text is unsafe:
+    /// the pre-POST boundary, known IDs, attachments and Run identity must all
+    /// still agree.
+    func acceptedDisplayMessage(_ receipt: ActiveTurnRecovery,
+                                excluding canonical: [ChatMessage]) -> ChatMessage? {
+        let matches = canonical.filter { row in
+            guard row.role == "user", let index = row.sourceIndex,
+                  row.displayKind != "internal_notification",
+                  !receipt.knownIDs.contains(row.id),
+                  row.content == receipt.text,
+                  Set(row.attachmentPaths) == receipt.attachmentPaths else { return false }
+            if let historyEnd = receipt.historyEnd {
+                return index >= historyEnd
+            }
+            // FIFO receipts have no pre-POST content boundary. A timestamp is
+            // weaker than an index, so require it to be present and no earlier
+            // than the reserved submission time. Otherwise keep the local
+            // accepted row rather than hiding it against an older identical
+            // message.
+            guard let submittedAt = receipt.submittedAt,
+                  let timestamp = row.timestamp, timestamp.isFinite else { return false }
+            return timestamp + 2 >= submittedAt
+        }
+        guard matches.count != 1 else { return nil }
+        let localID = receipt.pendingSendID ?? receipt.queuedTurnID.map { "local-outbox-" + $0 }
+            ?? "accepted-" + receipt.runID
+        return ChatMessage(id: localID, role: "user", content: receipt.text,
+            timestamp: receipt.submittedAt, sourceIndex: nil,
+            attachmentPaths: receipt.attachmentPaths.sorted(),
+            displayKind: receipt.commandAllowsEmptyReply == true
+                ? "outbox_placeholder" : "outbox_message",
+            delivery: .accepted)
     }
 
     static func persist(_ snapshot: [ChatQueuedTurn],

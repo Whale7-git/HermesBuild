@@ -65,6 +65,10 @@ struct ChatComposer: View {
     @State private var sendTick = 0
     @State private var stopTick = 0
     @State private var composing = false
+    /// A tap is claimed synchronously. The lease is released only after the
+    /// parent's draft-sync rewrite reaches this view, preventing a second tap
+    /// from creating another durable admission during that update window.
+    @State private var submissionInFlight = false
     @State private var caretOffset = 0
     @State private var commandInsertion: ChatDraftCommandInsertion?
     @State private var pendingCommand: String?
@@ -128,7 +132,10 @@ struct ChatComposer: View {
     }
 
     private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var sendEnabled: Bool { canSend && !preparingSubmission && !composing && (!trimmed.isEmpty || hasReadyAttachments) }
+    private var sendEnabled: Bool {
+        canSend && !preparingSubmission && !submissionInFlight && !composing
+            && (!trimmed.isEmpty || hasReadyAttachments)
+    }
     private var showsAttachments: Bool { hasAttachmentItems }
     private var editingEnabled: Bool { !readOnly && !preparingSubmission }
 
@@ -185,6 +192,7 @@ struct ChatComposer: View {
     /// 外部改写输入框（清空 / 分支预填 / 失败回填）。token 是唯一的触发条件，
     /// 因此父视图不必把输入内容纳入自己的状态。
     private func applyDraftSync() {
+        submissionInFlight = false
         if let expected = draftSync.onlyIfCurrent, persistedText != expected { return }
         if draftSync.onlyIfEmpty, !text.isEmpty || quoteReference != nil { return }
         let parsed = ChatQuote.splitDraft(draftSync.text)
@@ -565,6 +573,7 @@ struct ChatComposer: View {
 
     private func submit() {
         guard sendEnabled else { return }
+        submissionInFlight = true
         sendTick += 1
         onSend(persistedText)
     }

@@ -415,11 +415,8 @@ extension NativeChatModel {
     }
 
     /// Both ordinary and server-queued acknowledgements enter here after
-    /// receipt persistence. A Session-verified receipt can subscribe directly.
-    /// A canonical Gateway may omit `session_id` from the 202 envelope; that
-    /// receipt must first prove the exact Run against the authenticated status
-    /// endpoint. Attaching optimistically hid the accepted Run from recovery
-    /// and left a queued follower waiting for a terminal that never arrived.
+    /// receipt persistence. Attach only after the Session echo or an exact
+    /// Run-status proof; a 202 without `session_id` is not Session authority.
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
         streamID = received.runID
         observedRun.observe(.active(runID: received.runID))
@@ -1443,14 +1440,11 @@ extension NativeChatModel {
             let active = received.runID
             // 事实：服务端已受理并给出权威 run id。200 与 202 replay 在这里
             // 汇合，`Idempotency-Replayed` 不改变「已受理」这个事实。
-            // A non-cooperative HTTP completion can arrive after a different
-            // session/authentication phase has taken ownership. Never publish
-            // its bubble, draft, stream ID or terminal phase into that newer UI.
-            // Return not-accepted to the queue owner: it must retain an
-            // uncertain durable row, even when the old server accepted POST.
-            // Manual sends keep their pre-POST PendingSend for GET-only review.
-            if runtimeRetired || (generation != revision &&
-               (!submitting || pendingSend?.id != pendingID)) {
+            // A non-cooperative HTTP completion can arrive after the visible
+            // generation or authentication phase changed. The exact accepted
+            // receipt is session-scoped recovery evidence, so persist it before
+            // deciding whether this response may publish into the current UI.
+            if runtimeRetired {
                 recordRuntimeLog(.warning, "send",
                     "retired POST success retained for read-only reconciliation")
                 return SubmitResult(accepted: false, completed: true)
@@ -1463,7 +1457,8 @@ extension NativeChatModel {
             // at least one durable record still requires GET reconciliation.
             let acceptedRecoverySaved = rememberAcceptedTurn(
                 runID: active, text: pending.text,
-                attachments: pending.attachments, knownIDs: pending.knownIDs)
+                attachments: pending.attachments, knownIDs: pending.knownIDs,
+                pendingSend: pending, command: slashCommand)
             if let originalDraft { clearOriginalDraft(originalDraft) }
             setDelivery(.accepted, for: pending.id)
             // Keep the original PendingSend when persisting its replacement
@@ -1481,18 +1476,18 @@ extension NativeChatModel {
             settleAcceptedAttachments(pending.attachments.map(\.path))
             pendingAbsent = false
 
-            guard generation == revision else {
-                submitting = false
-                streamID = received.sessionVerified ? active : nil
-                observedRun.observe(received.sessionVerified ? .active(runID: active) : .unknown(runID: active))
+            if generation != revision {
+                if submitting && pendingSend?.id == pendingID {
+                    submitting = false
+                }
                 flush()
                 // Session was switched while POST was in flight. Only
-                // reconcile its result; do not attach an old stream to a new UI.
-                let shouldResume = resumeRequested || !suspended
+                // reconcile its now-durable result; do not attach an old
+                // stream to a newer presentation/authentication phase.
+                let shouldResume = resumeRequested || (!suspended && !authenticationRequired)
                 resumeRequested = false
                 if shouldResume { await load(silent: true, preserveLoadedOlder: true) }
-                else if received.sessionVerified { streamActivity = .streaming(connected: false) }
-                return SubmitResult(accepted: true, completed: true)
+                return SubmitResult(accepted: acceptedRecoverySaved, completed: true)
             }
             resumeRequested = false
             submitting = false

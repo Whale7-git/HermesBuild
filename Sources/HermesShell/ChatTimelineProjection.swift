@@ -36,8 +36,13 @@ final class ChatTimelineProjection: ObservableObject {
     }
     private let itemsOwner = UUID()
     private var itemsVersion: UInt64 = 0
+    private var itemsStructureVersion: UInt64 = 0
+    private var changedItemID: String?
+    private var changedItemIndex: Int?
     var itemsStamp: ChatTimelineItemsStamp {
-        ChatTimelineItemsStamp(owner: itemsOwner, version: itemsVersion)
+        ChatTimelineItemsStamp(owner: itemsOwner, version: itemsVersion,
+            structureVersion: itemsStructureVersion,
+            changedItemID: changedItemID, changedItemIndex: changedItemIndex)
     }
     private var subscription: AnyCancellable?
     private var previousSource: Source?
@@ -78,7 +83,8 @@ final class ChatTimelineProjection: ObservableObject {
                     // second whole-history Source equality scan.
                     if let updated = self.fastStreamingUpdate(from: previous, to: source) {
                         self.previousSource = source
-                        self.items = updated
+                        self.publish(updated.items, changedItemID: updated.id,
+                                     changedItemIndex: updated.index)
                         return
                     }
                     if source == previous {
@@ -87,7 +93,8 @@ final class ChatTimelineProjection: ObservableObject {
                     }
                     if let updated = self.fastToolUpdate(from: previous, to: source) {
                         self.previousSource = source
-                        self.items = updated
+                        self.publish(updated.items, changedItemID: updated.id,
+                                     changedItemIndex: updated.index)
                         return
                     }
                 }
@@ -96,9 +103,8 @@ final class ChatTimelineProjection: ObservableObject {
                     ? source.messages.last?.id : nil
                 let activeTools = source.toolsAreLive
                     ? ChatActivity.activeToolIDs(messages: source.messages, tools: source.tools) : []
-                let turnIDs = ChatTimeline.turnIDs(for: source.messages)
                 let userTurnIDs = source.messages.compactMap { message in
-                    message.role == "user" ? turnIDs[message.id] : nil
+                    message.role == "user" ? message.id : nil
                 }
                 if let leading = userTurnIDs.first {
                     self.protectedLeadingTurnIDs.insert(leading)
@@ -153,8 +159,17 @@ final class ChatTimelineProjection: ObservableObject {
                 }
                 self.toolRowByID = validOwnership ? toolRows : [:]
                 self.toolIndicesByRowID = validOwnership ? toolIndices : [:]
-                self.items = projected
+                self.publish(projected, structureChanged: true)
             }
+    }
+
+    private func publish(_ next: [ChatRowItem], structureChanged: Bool = false,
+                         changedItemID: String? = nil,
+                         changedItemIndex: Int? = nil) {
+        if structureChanged { itemsStructureVersion &+= 1 }
+        self.changedItemID = changedItemID
+        self.changedItemIndex = changedItemIndex
+        items = next
     }
 
     /// The live tail is the only row that changes on every token batch. If all
@@ -163,7 +178,7 @@ final class ChatTimelineProjection: ObservableObject {
     /// regrouping up to 2,000 rows every 40–140 ms. Any structural change takes
     /// the normal full projection path.
     private func fastStreamingUpdate(from previous: Source,
-                                     to next: Source) -> [ChatRowItem]? {
+                                     to next: Source) -> (items: [ChatRowItem], id: String, index: Int)? {
         guard previous.outboxMessages == next.outboxMessages,
               ChatStreamingTailProof.canReplaceTail(
                 from: previous.streamingTailSnapshot,
@@ -176,14 +191,14 @@ final class ChatTimelineProjection: ObservableObject {
         }
         var updated = items
         updated[index] = updated[index].replacingMessage(newLast)
-        return updated
+        return (updated, updated[index].id, index)
     }
 
     /// A tool event can update one already-visible group. Rebuild only when the
     /// IDs, order or anchors change; payload-only updates keep the row and its
     /// measured viewport anchor stable.
     private func fastToolUpdate(from previous: Source,
-                                to next: Source) -> [ChatRowItem]? {
+                                to next: Source) -> (items: [ChatRowItem], id: String, index: Int)? {
         guard previous.messages == next.messages,
               previous.outboxMessages == next.outboxMessages,
               previous.notices == next.notices,
@@ -204,24 +219,19 @@ final class ChatTimelineProjection: ObservableObject {
                 changedRows.insert(rowID)
             }
         }
-        guard !changedRows.isEmpty else { return nil }
+        guard changedRows.count == 1, let rowID = changedRows.first else { return nil }
         let activeTools = next.toolsAreLive
             ? ChatActivity.activeToolIDs(messages: next.messages, tools: next.tools) : []
-        // Materialize only the changed groups, using the exact structural
-        // order. Unchanged groups no longer allocate and compare payload arrays.
+        guard let indices = toolIndicesByRowID[rowID],
+              indices.allSatisfy({ next.tools.indices.contains($0) }),
+              let index = itemIndexByID[rowID] else { return nil }
+        let replacement = indices.map { next.tools[$0] }
+        guard let value = items[index].replacingTools(
+            replacement,
+            toolsAreLive: replacement.contains { activeTools.contains($0.id) }) else { return nil }
         var updated = items
-        for rowID in changedRows {
-            guard let indices = toolIndicesByRowID[rowID],
-                  indices.allSatisfy({ next.tools.indices.contains($0) }) else { return nil }
-            let replacement = indices.map { next.tools[$0] }
-            guard let index = itemIndexByID[rowID],
-                  let value = updated[index].replacingTools(
-                    replacement,
-                    toolsAreLive: replacement.contains { activeTools.contains($0.id) })
-            else { return nil }
-            updated[index] = value
-        }
-        return updated
+        updated[index] = value
+        return (updated, rowID, index)
     }
 }
 

@@ -82,6 +82,10 @@ extension ChatScrollController {
             ChatPerformanceRecorder.shared.finish(.firstPaint, firstPaintSample)
             firstPaintSample = nil
         }
+        // The frame table has just been committed. Invalidate the cached
+        // viewport even when its visible indices and content version are equal,
+        // because positions and render costs may have changed underneath them.
+        lastWindowSignature = nil
         ChatPerformanceRecorder.shared.finish(.geometryLayout, geometrySample)
         updateWindow()
         applyNavigationIfReady()
