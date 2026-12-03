@@ -467,8 +467,11 @@ enum ChatSendQueueCodec {
         }
         let keyedReplayAttempts: Int?
         if let raw = object["keyed_replay_attempts"] {
+            // A replay writes its budget before entering submitting.
+            // Cold restore keeps that budget and marks delivery uncertain.
             guard let attempts = raw as? Int, (0...2).contains(attempts),
-                  delivery == .uncertain, submissionKey != nil, submittedAt != nil else {
+                  delivery == .uncertain || delivery == .submitting,
+                  submissionKey != nil, submittedAt != nil else {
                 return nil
             }
             keyedReplayAttempts = attempts

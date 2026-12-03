@@ -73,7 +73,8 @@ struct ChatQueueManager: View {
                     NavigationLink {
                         OutboxDeliveryDetails(model: model, onNewConversation: onNewConversation)
                     } label: {
-                        Label("发送与本地数据", systemImage: "checkmark.shield")
+                        Label(model.canConfirmPendingEndedLocally ? "查看上一条消息" : "发送与本地数据",
+                              systemImage: "checkmark.shield")
                     }
                     .disabled(editingID != nil)
                     .accessibilityHint("查看消息送达情况和本地保存问题，不会自动重发消息")

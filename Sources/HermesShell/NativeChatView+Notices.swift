@@ -320,6 +320,7 @@ extension NativeChatView {
     /// The action shown is the action actually executed.
     private var noticeAction: ChatNoticeAction {
         if model.stopping { return .verifyStatus }
+        if model.canConfirmPendingEndedLocally { return .details }
         return ChatNoticeAction.choose(
             hasPendingSend: model.hasPendingSend,
             uncertain: model.uncertain || model.activity == .needsVerification,
@@ -388,8 +389,10 @@ extension NativeChatView {
                 switch result {
                 case .delivered: showToast("消息已送达，没有重复发送")
                 case .absent: showToast("未找到这条消息，可以选择重试或放弃")
-                case .failed: showToast(model.pendingDeliveryIsVerified
-                    ? "消息已送达，任务是否结束待确认" : "尚未确认送达，正在自动同步")
+                case .failed:
+                    showToast(model.canConfirmPendingEndedLocally
+                        ? "请在详情中确认原任务状态"
+                        : "尚未确认送达，原消息已保留")
                 }
             case .verifyStatus, .retry:
                 if model.stopping {

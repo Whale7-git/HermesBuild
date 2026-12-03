@@ -18,6 +18,16 @@ extension ChatQueuedTurn {
 /// retained as a model-scoped compatibility alias so existing callers and
 /// persisted records keep the same encoded shape.
 struct OutboxPendingSend: Codable, Equatable {
+    struct ReplyCandidate: Equatable {
+        let user: ChatMessage
+        let reply: ChatMessage
+    }
+
+    struct EndConfirmation: Equatable {
+        let pending: OutboxPendingSend
+        let candidate: ReplyCandidate?
+    }
+
     let id: String
     let text: String
     let attachments: [ChatAttachmentPayload]
@@ -46,6 +56,30 @@ struct OutboxPendingSend: Codable, Equatable {
         DeliveryReconciliationPolicy.resolve(
             text: text, attachments: attachments, historyEnd: historyEnd,
             knownIDs: knownIDs, pages: pages)
+    }
+
+    /// Older FIFO admissions did not save a history boundary. The latest
+    /// matching text and reply can help the person identify the old request.
+    /// Neither row proves the submission key or grants automatic recovery.
+    func replyCandidateForConfirmation(in head: ChatSnapshot) -> ReplyCandidate? {
+        guard historyEnd == nil, submissionKey != nil, attachments.isEmpty,
+              !head.readOnly, head.activeRunEvidence == .absent else { return nil }
+        let rows = head.messages
+        let anchor = rows.lastIndex { $0.sourceIndex != nil && knownIDs.contains($0.id) }
+        let matching = rows.indices.filter { index in
+            let row = rows[index]
+            let newer = anchor.map { $0 < index } ??
+                (row.timestamp.map { $0.isFinite && $0 >= floor(createdAt) } == true)
+            return newer && row.role == "user" && row.sourceIndex != nil &&
+                row.displayKind != "internal_notification" && !knownIDs.contains(row.id) &&
+                row.attachmentPaths.isEmpty &&
+                row.content.trimmingCharacters(in: .whitespacesAndNewlines) == text
+        }
+        guard matching.count == 1, let index = matching.first,
+              let reply = rows.dropFirst(index + 1).prefix(while: { $0.role != "user" }).last,
+              reply.role == "assistant", reply.sourceIndex != nil,
+              !knownIDs.contains(reply.id), ChatRenderableText.hasVisibleContent(reply.content) else { return nil }
+        return ReplyCandidate(user: rows[index], reply: reply)
     }
 
     func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult {

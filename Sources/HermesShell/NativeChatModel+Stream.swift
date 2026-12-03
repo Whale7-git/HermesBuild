@@ -739,7 +739,7 @@ extension NativeChatModel {
         } else if historySettlement != nil {
             requestOutboxDispatch()
         } else if queuedTurns.first?.delivery == .accepted ||
-            (outcome == .completed && !verifiedStop && !userConfirmedEnded && !restoreAutomaticQueue) {
+            (outcome == .completed && !verifiedStop && !userConfirmedEnded) {
             requestOutboxDispatch()
         }
         recordRuntimeLog(.info, "run-settlement", "outcome=\(outcome?.rawValue ?? "user-confirmed") run=\(observedRun.label) pending=\(submissionDisposition.label) store=\(outboxStorageHealth.label) historyFresh=\(historyFresh)")
@@ -1829,9 +1829,6 @@ extension NativeChatModel {
                             if outcome == .completed {
                                 completedReplies &+= 1
                                 pendingSlashCommand = nil
-                                if !observedRun.isUnknown {
-                                    await flushQueuedIfNeeded(completedStreamID: active)
-                                }
                             }
                         } else {
                             reconciling = false

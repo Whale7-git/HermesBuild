@@ -14,6 +14,7 @@ struct OutboxDeliveryDetails: View {
     @State private var confirmAbandonDraft = false
     @State private var confirmAbandonActive = false
     @State private var confirmPendingEnded = false
+    @State private var pendingEndOffer: OutboxPendingSend.EndConfirmation?
     @State private var confirmAbandonCorruptActive = false
     @State private var reconciling = false
     @State private var resultText: String?
@@ -78,9 +79,26 @@ struct OutboxDeliveryDetails: View {
                         .disabled(reconciling || model.loading || model.syncing
                                   || model.submitting || model.reconciling)
                     }
-                    if model.canConfirmPendingEndedLocally {
-                        Button("已确认任务结束，恢复原会话") { confirmPendingEnded = true }
-                        Text("已在历史中找到原消息。请先在服务端确认任务结束；不会重发或继续队列。")
+                    if let offer = model.pendingEndConfirmation {
+                        if let candidate = offer.candidate {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(candidate.user.content).font(.subheadline).lineLimit(2)
+                                Text(candidate.reply.content).font(.caption).lineLimit(3)
+                                if let timestamp = candidate.user.timestamp, timestamp.isFinite {
+                                    Text(Date(timeIntervalSince1970: timestamp),
+                                         format: .dateTime.month().day().hour().minute())
+                                        .font(.caption)
+                                }
+                            }
+                            .foregroundStyle(.secondary)
+                            .accessibilityElement(children: .combine)
+                        }
+                        Button("确认任务结束，恢复原会话") {
+                            pendingEndOffer = offer
+                            confirmPendingEnded = true
+                        }
+                        Text(offer.candidate == nil ? "请先在服务端确认原任务已经结束。"
+                            : "请在服务端确认这条历史消息和回复属于你要恢复的那一轮。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -279,17 +297,17 @@ struct OutboxDeliveryDetails: View {
                 Text("不会重发、停止或删除服务端消息。请先确认历史中是否已收到这条消息。")
             }
             .confirmationDialog("确认这条消息的任务已结束？", isPresented: $confirmPendingEnded,
-                                titleVisibility: .visible) {
+                                titleVisibility: .visible, presenting: pendingEndOffer) { offer in
                 Button("确认结束并恢复原会话", role: .destructive) {
                     Task {
-                        let recovered = await model.confirmDeliveredPendingEndedLocally()
-                        resultText = recovered ? "原会话已恢复，可以继续发送。"
-                            : (model.notice ?? "尚无法安全恢复。")
+                        let recovered = await model.confirmDeliveredPendingEndedLocally(expected: offer)
+                        resultText = recovered ? "原会话已恢复。返回消息队列可继续发送。"
+                            : (model.notice ?? "发送状态已变化，请重新同步。")
                     }
                 }
                 Button("取消", role: .cancel) {}
-            } message: {
-                Text("历史中的用户消息只能证明送达，不能证明执行结束。请先通过服务端确认任务已结束。本操作不重发原消息，队列保持暂停。")
+            } message: { _ in
+                Text("请先在服务端确认原任务已结束。历史会保留原消息和回复。你可在消息队列中开启自动续发。")
             }
             .confirmationDialog("确认旧任务已经在服务端结束？",
                                 isPresented: $confirmAbandonActive, titleVisibility: .visible) {
@@ -374,9 +392,14 @@ struct OutboxDeliveryDetails: View {
             switch result {
             case .delivered: resultText = "已在历史中找到消息，不会重复发送。"
             case .absent: resultText = "已确认这条消息未送达。返回会话可重试或隐藏这条记录。"
-            case .failed: resultText = model.pendingDeliveryIsVerified
-                ? "消息已送达，尚未确认任务结束。可按服务端实际状态处理。"
-                : "暂时无法确认发送结果。未重复发送，请稍后再试。"
+            case .failed:
+                if model.pendingDeliveryIsVerified {
+                    resultText = "消息已送达，可按服务端状态确认任务是否结束。"
+                } else if model.pendingEndConfirmation?.candidate != nil {
+                    resultText = "历史中找到一条可能对应的回复。"
+                } else {
+                    resultText = "暂时无法确认发送结果，原消息已保留。"
+                }
             }
         }
     }
