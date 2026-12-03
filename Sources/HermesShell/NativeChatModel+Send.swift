@@ -235,7 +235,9 @@ extension NativeChatModel {
             }
             // Discovery is read-only. A deployment lacking canonical authority
             // remains on the same local FIFO without any extra POST.
-            guard !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
+            guard self.revision == generation, !Task.isCancelled,
+                  !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
+                  self.queueEditingTurnID == nil,
                   self.canSendWhileRunning, self.streamID == current,
                   let initialIndex = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   self.queuedTurns[..<initialIndex].allSatisfy({ $0.delivery == .accepted }) else { return }
@@ -245,7 +247,7 @@ extension NativeChatModel {
             guard await self.api.verifiesServerFIFOAdmission(),
                   self.revision == generation, !Task.isCancelled,
                   self.serverQueueDeliveryID == id,
-                  !self.stopping, !self.queueAutomaticDispatchPaused,
+                  !self.stopping, !self.queueAutomaticDispatchPaused, self.queueEditingTurnID == nil,
                   self.canSendWhileRunning, self.streamID == current,
                   let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }),
@@ -265,7 +267,8 @@ extension NativeChatModel {
                         guard let self else { return false }
                         return !self.runtimeRetired && !self.suspended && !self.stopping &&
                             self.revision == generation && self.streamID == current &&
-                            !self.queueAutomaticDispatchPaused && self.serverQueueDeliveryID == id &&
+                            !self.queueAutomaticDispatchPaused && self.queueEditingTurnID == nil &&
+                            self.serverQueueDeliveryID == id &&
                             self.queuedTurns.contains(where: { $0.id == id &&
                                 $0.delivery == .submitting && $0.submissionKey == key })
                     })

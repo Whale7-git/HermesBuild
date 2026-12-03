@@ -84,7 +84,7 @@ struct OutboxDeliveryDetails: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(candidate.user.content).font(.subheadline).lineLimit(2)
                                 Text(candidate.reply.content).font(.caption).lineLimit(3)
-                                if let timestamp = candidate.user.timestamp {
+                                if let timestamp = candidate.user.timestamp, timestamp.isFinite {
                                     Text(Date(timeIntervalSince1970: timestamp),
                                          format: .dateTime.month().day().hour().minute())
                                         .font(.caption)
@@ -396,7 +396,7 @@ struct OutboxDeliveryDetails: View {
                 if model.pendingDeliveryIsVerified {
                     resultText = "消息已送达，可按服务端状态确认任务是否结束。"
                 } else if model.pendingEndConfirmation?.candidate != nil {
-                    resultText = "历史中找到一条可核对的回复。"
+                    resultText = "历史中找到一条可能对应的回复。"
                 } else {
                     resultText = "暂时无法确认发送结果，原消息已保留。"
                 }

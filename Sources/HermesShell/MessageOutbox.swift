@@ -78,7 +78,7 @@ struct OutboxPendingSend: Codable, Equatable {
         guard matching.count == 1, let index = matching.first,
               let reply = rows.dropFirst(index + 1).prefix(while: { $0.role != "user" }).last,
               reply.role == "assistant", reply.sourceIndex != nil,
-              !knownIDs.contains(reply.id) else { return nil }
+              !knownIDs.contains(reply.id), ChatRenderableText.hasVisibleContent(reply.content) else { return nil }
         return ReplyCandidate(user: rows[index], reply: reply)
     }
 

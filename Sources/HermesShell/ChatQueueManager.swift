@@ -73,7 +73,7 @@ struct ChatQueueManager: View {
                     NavigationLink {
                         OutboxDeliveryDetails(model: model, onNewConversation: onNewConversation)
                     } label: {
-                        Label(model.canConfirmPendingEndedLocally ? "核对上一条消息" : "发送与本地数据",
+                        Label(model.canConfirmPendingEndedLocally ? "查看上一条消息" : "发送与本地数据",
                               systemImage: "checkmark.shield")
                     }
                     .disabled(editingID != nil)
