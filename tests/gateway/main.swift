@@ -369,6 +369,7 @@ private func gatewayEventMappingTests() throws {
     let benchmarkData = #"{"event":"message.delta","run_id":"run_1","delta":"streamed token"}"#
     let iterations = 500
     func legacyTokenBytes() -> Int {
+        var transcript = ChatTranscript()
         var total = 0
         for _ in 0..<iterations {
             guard let root = (try? JSONSerialization.jsonObject(
@@ -377,19 +378,18 @@ private func gatewayEventMappingTests() throws {
                   let encoded = try? JSONSerialization.data(
                     withJSONObject: ["text": delta]),
                   let json = String(data: encoded, encoding: .utf8) else { return total }
-            var transcript = ChatTranscript()
             try? transcript.apply(SSEFrame(event: "token", data: json, id: "1"))
             total += transcript.messages.last?.content.utf8.count ?? 0
         }
         return total
     }
     func fastTokenBytes() -> Int {
+        var transcript = ChatTranscript()
         var total = 0
         for _ in 0..<iterations {
             let decoded = GatewayEventMap.transportFrame(
                 SSEFrame(event: "message", data: benchmarkData, id: "1"))
             guard let token = decoded.mapped.first else { return total }
-            var transcript = ChatTranscript()
             try? transcript.apply(token)
             total += transcript.messages.last?.content.utf8.count ?? 0
         }

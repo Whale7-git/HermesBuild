@@ -784,10 +784,14 @@ extension NativeChatModel {
             switch await reconcilePending() {
             case .delivered:
                 // The common history settlement owns durable removal.
+                clearRecoveryPauseAfterQueueProof()
+                requestOutboxDispatch()
                 return false
             case .absent:
                 discardPending(restoreDraft: false)
                 guard pendingSend == nil else { return false }
+                clearRecoveryPauseAfterQueueProof()
+                requestOutboxDispatch()
             case .failed:
                 error = pendingDeliveryIsVerified ? "消息已送达，仍需确认任务是否结束。请在恢复中心处理。"
                     : "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"

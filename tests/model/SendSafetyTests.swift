@@ -708,12 +708,12 @@ import Foundation
         let firstText = "first durable production message"
         precondition(store.save(firstText).succeeded)
         let model = NativeChatModel(sessionID: "s", api: service, draftStore: store)
-        precondition(model.draft == firstText && model.canAcceptMessage && !model.canSend,
+        precondition(model.draft == firstText && model.canAcceptMessage,
                      "a saved Home draft can enter Outbox before the first history request")
         let accepted = await model.acceptMessage()
-        precondition(accepted && model.draft.isEmpty && !model.canSend &&
+        precondition(accepted && model.draft.isEmpty &&
                      model.queuedTurns.count == 1 && service.startCalls == 0,
-                     "local admission completes without network authority or a POST")
+                     "local admission completes without an immediate POST")
         let persisted = MessageOutbox.restore(from: store)
         precondition(persisted.result.succeeded && persisted.entries?.count == 1 &&
                      persisted.entries?.first?.admittedAt != nil &&

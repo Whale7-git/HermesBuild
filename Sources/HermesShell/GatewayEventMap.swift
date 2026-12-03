@@ -34,7 +34,7 @@ enum GatewayEventMap {
             let name = eventName(
                 json: fields.string("event"),
                 sse: frame.event.lowercased() == "message" ? nil : frame.event)
-            if let mapped = fastTextFrames(frame, fields: fields) {
+            if let mapped = fastTextFrames(frame, fields: fields, wirePayload: false) {
                 return TransportFrame(rawName: name, mapped: mapped,
                     runID: fields.identity("run_id"),
                     sessionID: fields.identity("session_id"),
@@ -378,21 +378,22 @@ private extension GatewayEventMap {
     }
 
     static func fastTextFrames(_ frame: SSEFrame,
-                               fields: [String: FastJSONObject.Value]) -> [SSEFrame]? {
+                               fields: [String: FastJSONObject.Value],
+                               wirePayload: Bool = true) -> [SSEFrame]? {
         let name = eventName(json: fields.string("event"),
             sse: frame.event.lowercased() == "message" ? nil : frame.event)
         guard !name.isEmpty, name != "message" else { return nil }
         switch name {
         case "message.delta":
             guard let delta = fields.string("delta") else { return [] }
-            return emitText("token", delta, id: frame.id)
+            return emitText("token", delta, id: frame.id, wirePayload: wirePayload)
         case "message.interim":
             if case .boolean(true)? = fields["already_streamed"] { return [] }
             guard let interim = fields.string("text") ?? fields.string("interim") else { return [] }
-            return emitText("token", interim, id: frame.id)
+            return emitText("token", interim, id: frame.id, wirePayload: wirePayload)
         case "reasoning.available":
             guard let reasoning = fields.string("text") else { return [] }
-            return emitText("reasoning", reasoning, id: frame.id)
+            return emitText("reasoning", reasoning, id: frame.id, wirePayload: wirePayload)
         default:
             return nil
         }
@@ -409,8 +410,9 @@ private extension GatewayEventMap {
         }
     }
 
-    static func emitText(_ event: String, _ text: String, id: String?) -> [SSEFrame] {
-        [SSEFrame(event: event, data: FastJSONObject.textEnvelope(text),
+    static func emitText(_ event: String, _ text: String, id: String?,
+                         wirePayload: Bool = true) -> [SSEFrame] {
+        [SSEFrame(event: event, data: wirePayload ? FastJSONObject.textEnvelope(text) : "",
                   id: id, mappedText: text)]
     }
 
