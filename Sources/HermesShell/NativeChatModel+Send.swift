@@ -415,14 +415,19 @@ extension NativeChatModel {
     }
 
     /// Both ordinary and server-queued acknowledgements enter here after
-    /// receipt persistence. The POST's exact Run ID and the locally indexed
-    /// session owner are sufficient to subscribe. Some canonical Gateways omit
-    /// `session_id` from the 202 envelope, so waiting for its echo needlessly
-    /// converted every accepted message into an unresolved status receipt.
+    /// receipt persistence. A Session-verified receipt can subscribe directly.
+    /// A canonical Gateway may omit `session_id` from the 202 envelope; that
+    /// receipt must first prove the exact Run against the authenticated status
+    /// endpoint. Attaching optimistically hid the accepted Run from recovery
+    /// and left a queued follower waiting for a terminal that never arrived.
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
         streamID = received.runID
         observedRun.observe(.active(runID: received.runID))
-        attach(streamID: received.runID)
+        if received.sessionVerified {
+            attach(streamID: received.runID)
+        } else if let receipt = activeTurnRecovery, receipt.runID == received.runID {
+            probeAcceptedRun(receipt)
+        }
         flush()
     }
 

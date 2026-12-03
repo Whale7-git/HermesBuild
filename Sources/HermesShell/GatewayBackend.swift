@@ -945,8 +945,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             let originalFailure = error
             guard replayingSince == nil, isCurrent(), !Task.isCancelled,
                   Self.isReplayableTransportFailure(error),
-                  before?.idempotencySupported != false,
-                  before?.durableStatusRetentionSeconds != nil || before == nil else {
+                  before == nil || (
+                    before?.idempotencySupported == true &&
+                    before?.durableStatusRetentionSeconds != nil) else {
                 throw error
             }
             let after = try? await runRecoveryCapabilities()
@@ -957,7 +958,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             // a margin. Monotonic time prevents a wall-clock jump from
             // making an expired reservation appear retryable.
             let elapsed = ProcessInfo.processInfo.systemUptime - started
-            guard elapsed >= 0, elapsed + 60 < Double(newRetention) else {
+            let provenRetention = min(
+                newRetention,
+                before?.durableStatusRetentionSeconds ?? newRetention)
+            guard elapsed >= 0, elapsed + 60 < Double(provenRetention) else {
                 throw originalFailure
             }
             // Exactly one recovery attempt, no recursion and no unkeyed fallback.
