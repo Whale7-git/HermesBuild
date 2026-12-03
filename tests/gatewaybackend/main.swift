@@ -236,11 +236,15 @@ actor ConcurrencyProbe {
         let queued = try await service.enqueueAdmittedNativeTurn(sessionID: "s",
             text: "follow-up", attachments: [], reasoningEffort: nil,
             submissionKey: "stable-follow-up", isCurrent: { true })
-        check(queued == nil, "no advertised FIFO contract keeps followers on the local Outbox")
-        check(fifoTransport.requests.filter { $0.httpMethod == "POST" }.isEmpty,
-              "unproven server FIFO cannot receive an early POST")
+        // The capability response includes the canonical route but does not
+        // separately declare a FIFO feature. Canonical session authority owns
+        // that serialization contract, so the keyed follower is admitted.
+        check(queued == "run-fixture",
+              "canonical session authority admits a keyed FIFO follower")
+        check(fifoTransport.requests.filter { $0.httpMethod == "POST" }.count == 1,
+              "one keyed follower POST is admitted")
         check(store.runID(for: "s") == "older-active", "queue receipt cannot overwrite active Run")
-        print("GATEWAY_FIFO_FAIL_CLOSED_PASS receipt and resolution capability do not imply server FIFO")
+        print("GATEWAY_FIFO_AUTHORITY_PASS canonical session lease admits keyed followers")
         do {
             let transport = FixtureTransport()
             transport.echoesStartRunSessionID = false
