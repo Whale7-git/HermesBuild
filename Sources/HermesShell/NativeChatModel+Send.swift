@@ -222,6 +222,7 @@ extension NativeChatModel {
               let candidate = queuedTurns.first(where: { $0.delivery != .accepted }),
               candidate.isUnsubmittedAdmission else { return }
         let id = candidate.id
+        let generation = revision
         serverQueueDeliveryID = id
         Task { [weak self] in
             guard let self else { return }
@@ -241,12 +242,14 @@ extension NativeChatModel {
             if !self.queuedTurns[initialIndex].stagedAttachments.isEmpty {
                 guard await self.prepareOutboxAttachments(id: id) else { return }
             }
-            guard !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
+            guard await self.api.verifiesServerFIFOAdmission(),
+                  self.revision == generation, !Task.isCancelled,
+                  self.serverQueueDeliveryID == id,
+                  !self.stopping, !self.queueAutomaticDispatchPaused,
                   self.canSendWhileRunning, self.streamID == current,
                   let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
                   self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted }),
-                  self.queuedTurns[index].stagedAttachments.isEmpty,
-                  await self.api.verifiesServerFIFOAdmission() else { return }
+                  self.queuedTurns[index].stagedAttachments.isEmpty else { return }
             // The earlier Run can still be writing history, so a FIFO
             // admission records exact identity but no history boundary.
             guard let submission = self.messageOutbox.preparingSubmission(id: id, historyEnd: nil,
@@ -260,8 +263,9 @@ extension NativeChatModel {
                     reasoningEffort: exact.admittedReasoningEffort, submissionKey: key,
                     isCurrent: { [weak self] in
                         guard let self else { return false }
-                        return !self.runtimeRetired && !self.suspended &&
-                            self.serverQueueDeliveryID == id &&
+                        return !self.runtimeRetired && !self.suspended && !self.stopping &&
+                            self.revision == generation && self.streamID == current &&
+                            !self.queueAutomaticDispatchPaused && self.serverQueueDeliveryID == id &&
                             self.queuedTurns.contains(where: { $0.id == id &&
                                 $0.delivery == .submitting && $0.submissionKey == key })
                     })
@@ -278,7 +282,7 @@ extension NativeChatModel {
                     updated[i].delivery = .accepted
                     accepted = self.commitQueueMutation(updated)
                 } else {
-                    // nil is a capability refusal before any POST.
+                    // nil means no request left the device.
                     updated[i].delivery = .waiting
                     updated[i].submittedAt = nil
                     _ = self.commitQueueMutation(updated)

@@ -878,7 +878,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                   before.idempotencySupported,
                   before.durableStatusRetentionSeconds != nil else { return nil }
         }
-        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        guard isCurrent(), !Task.isCancelled else {
+            if requireFIFO { return nil }
+            throw CancellationError()
+        }
         let request = try requests.startRun(sessionID: sessionID,
             text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)

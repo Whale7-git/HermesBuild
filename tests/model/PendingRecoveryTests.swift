@@ -53,6 +53,9 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     }
     var receivedKeys: [String?] = []
     var beforeStart: (() -> Void)?
+    var echoesAdmissionSession = true
+    var holdNextProbe = false
+    var pendingProbe: CheckedContinuation<ActiveRunProbe, Never>?
     var historyWait: CheckedContinuation<ChatSnapshot, Error>?
     var holdHistory = false
     var startCalls = 0
@@ -105,6 +108,10 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
     }
     func probeActiveRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
         probeCalls += 1
+        if holdNextProbe {
+            holdNextProbe = false
+            return await withCheckedContinuation { pendingProbe = $0 }
+        }
         if failHistoryAfterProbe { failHistory = true }
         if let rowsAfterProbe { rows = rowsAfterProbe }
         return probeResults.count > 1 ? probeResults.removeFirst() : (probeResults.first ?? .unknown)
@@ -123,6 +130,17 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
         beforeStart?()
         return try await startNativeTurn(sessionID: sessionID, text: text, attachments: attachments)
     }
+    func startAdmittedNativeTurn(sessionID: String, text: String,
+        attachments: [ChatAttachmentPayload], reasoningEffort: String?,
+        submissionKey: String?, replayingSince: Double?,
+        isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt {
+        guard replayingSince == nil else { throw NativeChatServiceError.replayUnavailable }
+        guard isCurrent(), !Task.isCancelled else { throw CancellationError() }
+        let run = try await startNativeTurn(sessionID: sessionID, text: text,
+            attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
+        return AdmittedRunReceipt(runID: run, sessionVerified: echoesAdmissionSession)
+    }
+
     func streamNativeTurn(streamID: String, lastEventID: String?, onFrame: (SSEFrame) async throws -> Bool) async throws {
         streamCursors.append(lastEventID)
         if completeEachSubmission {
@@ -141,6 +159,103 @@ private final class AtomicReadBackCounter: @unchecked Sendable {
 }
 
 extension ModelTests {
+    @MainActor static func recoveredQueueHandoffTests() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        do {
+            let scope = "legacy-fifo"
+            let files = LocalDataFileStore(instanceID: scope, accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: scope, accountScope: "account",
+                sessionID: "test", fileStore: files)
+            var previous = ChatQueuedTurn(id: "old", text: "older request", attachments: [],
+                composerText: "older request", origin: .userInput, automaticAfterStreamID: nil,
+                delivery: .submitting, knownIDs: ["existing"], submittedAt: 100,
+                submissionKey: "older-request-key", admittedAt: 99)
+            previous.keyedReplayAttempts = 1
+            let next = ChatQueuedTurn(id: "next", text: "next request", attachments: [],
+                composerText: "next request", origin: .userInput, automaticAfterStreamID: nil,
+                submissionKey: "next-request-key", admittedAt: 102)
+            let encoded = ChatSendQueueCodec.encode([previous, next])!
+            precondition(store.saveQueued(encoded).succeeded)
+
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.rows = [
+                ["id": "existing", "role": "assistant", "content": "previous reply", "timestamp": 90],
+                ["id": "request", "role": "user", "content": previous.text, "timestamp": 101],
+                ["id": "answer", "role": "assistant", "content": "answer", "timestamp": 102]
+            ]
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            precondition(model.queuedTurns.first?.delivery == .uncertain &&
+                         model.queuedTurns.first?.keyedReplayAttempts == 1 &&
+                         model.pendingSend?.historyEnd == nil && !model.pendingDeliveryIsVerified &&
+                         model.queueRecoveryPaused && service.startCalls == 0,
+                         "a recovered replay must preserve its attempt budget and original uncertainty")
+            let offer = model.pendingEndConfirmation!
+            precondition(offer.candidate?.user.id == "request" && offer.candidate?.reply.id == "answer")
+
+            service.rows[2]["content"] = "changed answer"
+            let rejected = await model.confirmDeliveredPendingEndedLocally(expected: offer)
+            precondition(!rejected && model.pendingSend?.submissionKey == previous.submissionKey &&
+                         service.startCalls == 0, "a changed confirmation must retain the old request")
+
+            await model.load()
+            let updated = model.pendingEndConfirmation!
+            let recovered = await model.confirmDeliveredPendingEndedLocally(expected: updated)
+            precondition(recovered && !model.queueRecoveryPaused && model.queueUserPaused &&
+                         model.pendingSend == nil && model.queuedTurns == [next] && service.startCalls == 0,
+                         "confirmation retires the old request and preserves the explicit user pause")
+            precondition(model.buffer.messages.contains { $0.id == "request" } &&
+                         model.buffer.messages.contains { $0.id == "answer" })
+            service.failStart = false
+            service.completeEachSubmission = true
+            model.setQueueAutomaticDispatchPaused(false)
+            try await eventually { service.startCalls == 1 }
+            precondition(service.sent.map { $0.0 } == [next.text] &&
+                         service.receivedKeys == [next.submissionKey],
+                         "the same session submits only the next request after explicit resume")
+            model.disconnect()
+        }
+
+        do {
+            let scope = "receipt-session"
+            let files = LocalDataFileStore(instanceID: scope, accountScope: "account",
+                sessionID: "test", rootDirectory: root)
+            let store = ChatDraftStore(instanceID: scope, accountScope: "account",
+                sessionID: "test", fileStore: files)
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            service.separatesRunAndHistory = true
+            service.failStart = false
+            service.completeEachSubmission = true
+            service.echoesAdmissionSession = false
+            service.holdNextProbe = true
+            service.probeResults = [.alive]
+            let model = NativeChatModel(sessionID: "test", api: service, draftStore: store)
+            await model.load()
+            model.draft = "first request"
+            precondition(model.admitMessage())
+            try await eventually { service.pendingProbe != nil }
+            precondition(model.streamID == nil && model.activeTurnRecovery?.runID == "run-1")
+
+            model.draft = "second request"
+            precondition(model.admitMessage() && model.queuedTurns.first?.automaticAfterStreamID == nil &&
+                         service.startCalls == 1, "the second request is durable while the first receipt is verified")
+            service.pendingProbe?.resume(returning: .alive)
+            service.pendingProbe = nil
+            try await eventually { service.startCalls == 2 && model.completedReplies == 2 }
+            precondition(service.sent.map { $0.0 } == ["first request", "second request"] &&
+                         model.queuedTurns.isEmpty,
+                         "a completed exact Run advances a queued follower that has no cached stream ID")
+            model.disconnect()
+        }
+        print("RECOVERED_QUEUE_HANDOFF_PASS legacy confirmation and exact receipt continuation")
+    }
+
     @MainActor static func pendingRecoveryTests() async throws {
         // A failed POST must not lose the durable snapshot during a second
         // atomic write. Linux Foundation's replaceItemAt used to unlink it.

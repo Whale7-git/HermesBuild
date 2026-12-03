@@ -1254,10 +1254,20 @@ final class NativeChatModel: ObservableObject {
         } == true
     }
 
-    var canConfirmPendingEndedLocally: Bool {
-        canBeginExplicitRecovery && streamID == nil && pendingDeliveryIsVerified &&
-            !buffer.messages.contains { $0.id.hasPrefix("streaming:") }
+    var pendingEndConfirmation: PendingSend.EndConfirmation? {
+        guard canBeginExplicitRecovery, streamID == nil, activeTurnRecovery == nil,
+              unavailableRunStatusID == nil, let pending = pendingSend,
+              let head = latestRecoverySnapshot, head.sessionID == sessionID,
+              !buffer.messages.contains(where: { $0.id.hasPrefix("streaming:") }) else { return nil }
+        if pendingDeliveryIsVerified {
+            return PendingSend.EndConfirmation(pending: pending, candidate: nil)
+        }
+        guard api.separatesRunAndHistory,
+              let candidate = pending.replyCandidateForConfirmation(in: head) else { return nil }
+        return PendingSend.EndConfirmation(pending: pending, candidate: candidate)
     }
+
+    var canConfirmPendingEndedLocally: Bool { pendingEndConfirmation != nil }
 
     private func beginExplicitRecovery() -> UInt? {
         guard canBeginExplicitRecovery else { return nil }
@@ -1283,22 +1293,31 @@ final class NativeChatModel: ObservableObject {
         return revision
     }
 
-    /// The original keyed POST is never replayed. A fresh stable canonical
-    /// history proves delivery; the person separately confirms execution
-    /// ended in the service because the Run ID response was lost.
-    func confirmDeliveredPendingEndedLocally() async -> Bool {
-        guard canConfirmPendingEndedLocally, let pending = pendingSend,
+    private func finishExplicitRecovery(generation: UInt) {
+        if revision == generation {
+            reconciling = false
+            clearRecoveryPauseAfterQueueProof()
+        }
+        if uncertain { scheduleAutomaticReconciliation() }
+    }
+
+    /// The original keyed POST is never replayed. The person confirms that
+    /// the matching server-side request ended. A legacy history candidate is
+    /// only a reference for that decision, not a derived Run receipt.
+    func confirmDeliveredPendingEndedLocally(
+        expected: PendingSend.EndConfirmation? = nil
+    ) async -> Bool {
+        guard let confirmation = pendingEndConfirmation,
+              expected == nil || expected == confirmation,
               let head = latestRecoverySnapshot,
               let generation = beginExplicitRecovery() else { return false }
-        defer {
-            if revision == generation { reconciling = false }
-            if uncertain { scheduleAutomaticReconciliation() }
-        }
+        let pending = confirmation.pending
+        defer { finishExplicitRecovery(generation: generation) }
         do {
             let fresh = try await readDeliveryEvidenceHead()
             guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
-                  pendingSend?.id == pending.id, pendingSend?.submissionKey == pending.submissionKey,
-                  activeTurnRecovery == nil, fresh.sessionID == sessionID, !fresh.readOnly,
+                  pendingSend == pending, activeTurnRecovery == nil,
+                  fresh.sessionID == sessionID, !fresh.readOnly,
                   fresh.activeRunEvidence == .absent, fresh.olderOffset == head.olderOffset,
                   fresh.rawMessageEndIndex == head.rawMessageEndIndex,
                   fresh.messages == head.messages, fresh.tools == head.tools else {
@@ -1311,8 +1330,8 @@ final class NativeChatModel: ObservableObject {
             if pending.queuedTurnID == nil { clearOriginalDraft(pending.composerText) }
             buffer.terminal = false
             try applySnapshot(fresh, preserveLoadedOlder: true)
-            // 这笔 POST 已被权威历史确认并成功退休；剩下只有记录不可读，属历史新鲜度。
-            // 同一份快照的 activeRunEvidence == .absent 也权威地证明了没有在跑的 Run。
+            // The user has confirmed execution ended after reviewing stable
+            // server history. Retire this pending record without inventing a Run.
             observedRun = .none
             submissionDisposition = OutboxDeliveryDisposition.none
             historyFresh = !recoveryRecordsUnreadable
@@ -1338,10 +1357,7 @@ final class NativeChatModel: ObservableObject {
               let runID = activeTurnRecovery?.runID ?? unavailableRunStatusID else { return false }
         let receipt = activeTurnRecovery
         guard let generation = beginExplicitRecovery() else { return false }
-        defer {
-            if revision == generation { reconciling = false }
-            if uncertain { scheduleAutomaticReconciliation() }
-        }
+        defer { finishExplicitRecovery(generation: generation) }
         do {
             if api.separatesRunAndHistory, let receipt, draftStore != nil {
                 // Explicit confirmation is about execution, not whether the

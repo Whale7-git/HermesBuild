@@ -210,6 +210,7 @@ var transcriptPublications = 0
         let group = ProcessInfo.processInfo.environment["HERMES_MODEL_GROUP"] ?? "all"
         func selected(_ name: String) -> Bool { group == "all" || group == name }
         if selected("recovery") {
+            try await recoveredQueueHandoffTests()
             try finalHistoryGateTests()
             try await unresolvedProbeSafetyTests()
             try await placeholderOriginTests()
