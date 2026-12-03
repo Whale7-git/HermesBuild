@@ -711,7 +711,7 @@ extension NativeChatModel {
         // after this point restores an uncertain turn instead of resending it.
         guard let submission = messageOutbox.preparingSubmission(id: queued.id,
                   historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                  carriesSubmissionKey: api.carriesRunSubmissionIdentity, reserveOnly: true),
+                  carriesSubmissionKey: api.carriesRunSubmissionIdentity),
               commitQueueMutation(submission.entries) else {
             error = "无法安全保存待发送状态，未向服务器提交。请修复本地存储后重试。"
             return false
@@ -1362,7 +1362,7 @@ extension NativeChatModel {
            let index = queuedTurns.firstIndex(where: {
                $0.id == queuedTurnID && $0.submittedAt == pending.createdAt &&
                    $0.submissionKey == pending.submissionKey && $0.steerRunID == nil
-           }) {
+           }), queuedTurns[index].delivery != .submitting {
             var next = queuedTurns
             next[index].delivery = .submitting
             guard commitQueueMutation(next) else {
@@ -1793,6 +1793,8 @@ extension NativeChatModel {
         var next = queuedTurns
         guard let index = next.firstIndex(where: { $0.id == row.id }) else { return false }
         next[index].keyedReplayAttempts = nextAttempt
+        next[index].delivery = .submitting
+        next[index].automaticAfterStreamID = nil
         guard commitQueueMutation(next) else { return false }
 
         let slashCommand = row.attachments.isEmpty ? ChatSlashCommand.parse(row.text) : nil

@@ -350,6 +350,62 @@ private func gatewayEventMappingTests() throws {
     // 非终态事件的 raw 名不在白名单内，收尾不能由它们触发。
     expect(GatewayEventMap.rawEventName(of: frame("message.delta", #"{"delta":"x"}"#))
            == "message.delta", "non-terminal raw names stay outside the terminal whitelist")
+
+    // The scalar path must preserve escaped JSON exactly, including surrogate
+    // pairs, and retain explicit Run/Session identity without a second parse.
+    let escaped = SSEFrame(event: "message",
+        data: #"{"event":"message.delta","run_id":"run_1","session_id":"session_1","delta":"你\n\ud83d\ude42"}"#,
+        id: "14")
+    let decodedEscaped = GatewayEventMap.transportFrame(escaped)
+    expect(decodedEscaped.rawName == "message.delta" &&
+           decodedEscaped.runID == "run_1" &&
+           decodedEscaped.sessionID == "session_1" &&
+           decodedEscaped.mapped.first?.mappedText == "你\n🙂",
+           "flat stream frames retain exact text and identity through the fast path")
+
+    // Compare the previous two-parse mapping path with the transport fast path
+    // end-to-end through ChatTranscript. This is a deterministic microbenchmark,
+    // not a device frame-rate claim.
+    let benchmarkData = #"{"event":"message.delta","run_id":"run_1","delta":"streamed token"}"#
+    let iterations = 500
+    func legacyTokenBytes() -> Int {
+        var total = 0
+        for _ in 0..<iterations {
+            guard let root = (try? JSONSerialization.jsonObject(
+                    with: Data(benchmarkData.utf8))) as? [String: Any],
+                  let delta = root["delta"] as? String,
+                  let encoded = try? JSONSerialization.data(
+                    withJSONObject: ["text": delta]),
+                  let json = String(data: encoded, encoding: .utf8) else { return total }
+            var transcript = ChatTranscript()
+            try? transcript.apply(SSEFrame(event: "token", data: json, id: "1"))
+            total += transcript.messages.last?.content.utf8.count ?? 0
+        }
+        return total
+    }
+    func fastTokenBytes() -> Int {
+        var total = 0
+        for _ in 0..<iterations {
+            let decoded = GatewayEventMap.transportFrame(
+                SSEFrame(event: "message", data: benchmarkData, id: "1"))
+            guard let token = decoded.mapped.first else { return total }
+            var transcript = ChatTranscript()
+            try? transcript.apply(token)
+            total += transcript.messages.last?.content.utf8.count ?? 0
+        }
+        return total
+    }
+    let legacyStart = ProcessInfo.processInfo.systemUptime
+    let legacyBytes = legacyTokenBytes()
+    let legacySeconds = ProcessInfo.processInfo.systemUptime - legacyStart
+    let fastStart = ProcessInfo.processInfo.systemUptime
+    let fastBytes = fastTokenBytes()
+    let fastSeconds = ProcessInfo.processInfo.systemUptime - fastStart
+    let speedup = fastSeconds > 0 ? legacySeconds / fastSeconds : .infinity
+    print(String(format: "STREAM_TOKEN_FAST_PATH legacy_ms=%.3f fast_ms=%.3f speedup=%.1fx",
+                 legacySeconds * 1_000, fastSeconds * 1_000, speedup))
+    expect(legacyBytes == fastBytes && fastBytes > 0,
+           "fast token path preserves transcript output")
 }
 
 // MARK: - 分页换算

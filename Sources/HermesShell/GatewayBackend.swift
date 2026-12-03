@@ -899,8 +899,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                   age >= 0, age + 300 < Double(retention) else {
                 throw NativeChatServiceError.replayUnavailable
             }
-        } else {
+        } else if requireFIFO {
             before = try? await admissionRunRecoveryCapabilities()
+        } else {
+            // A first keyed POST does not need a capability round trip. The
+            // idempotency header is harmless when ignored, and retry authority
+            // is still checked from scratch only after a transport failure.
+            before = nil
         }
         if requireFIFO {
             // Canonical session authority is advertised through unknown-run
@@ -926,8 +931,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             let originalFailure = error
             guard replayingSince == nil, isCurrent(), !Task.isCancelled,
                   Self.isReplayableTransportFailure(error),
-                  let before, before.idempotencySupported,
-                  let oldRetention = before.durableStatusRetentionSeconds else { throw error }
+                  before?.idempotencySupported != false,
+                  before?.durableStatusRetentionSeconds != nil || before == nil else {
+                throw error
+            }
             let after = try? await runRecoveryCapabilities()
             guard isCurrent(), !Task.isCancelled,
                   let after, after.idempotencySupported,
@@ -936,7 +943,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             // a margin. Monotonic time prevents a wall-clock jump from
             // making an expired reservation appear retryable.
             let elapsed = ProcessInfo.processInfo.systemUptime - started
-            guard elapsed >= 0, elapsed + 60 < Double(min(oldRetention, newRetention)) else {
+            guard elapsed >= 0, elapsed + 60 < Double(newRetention) else {
                 throw originalFailure
             }
             // Exactly one recovery attempt, no recursion and no unkeyed fallback.
@@ -1124,18 +1131,16 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         ]
         let ownerSessionID = runStore.sessionID(owning: streamID)
         try await transport.events(for: request) { frame in
-            let rawBody = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any]
+            let decoded = GatewayEventMap.transportFrame(frame)
             // The authenticated stream URL binds legacy frames that omit IDs.
             // Any explicit identity must agree before the frame reaches the
             // transcript or terminal evidence store.
-            if let rawBody {
-                if rawBody["run_id"] != nil, rawBody["run_id"] as? String != streamID { return false }
-                if rawBody["session_id"] != nil {
-                    guard let ownerSessionID, rawBody["session_id"] as? String == ownerSessionID else { return false }
-                }
+            if let runID = decoded.runID, runID != streamID { return false }
+            if let sessionID = decoded.sessionID {
+                guard let ownerSessionID, sessionID == ownerSessionID else { return false }
             }
-            let rawName = GatewayEventMap.rawEventName(of: frame)
-            let mapped = GatewayEventMap.map(frame)
+            let rawName = decoded.rawName
+            let mapped = decoded.mapped
             // Commit exact status and output before handing the terminal to
             // the model. Its protected archive can then retire that body.
             for item in mapped {
@@ -1144,7 +1149,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                    let sessionID = self.runStore.sessionID(owning: streamID),
                    sessionID == ownerSessionID,
                    self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome,
-                                               output: rawBody.flatMap { Self.terminalOutput(from: $0) }) {
+                                               output: decoded.terminalOutput) {
                     self.clearFailedRunProbes(runID: streamID)
                 }
                 if try await onFrame(item) { return true }

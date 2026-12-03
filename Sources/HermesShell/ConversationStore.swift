@@ -17,8 +17,32 @@ struct ConversationStore {
     var executionAuthorityVerified = false
     var readActivity: ConversationReadActivity = .idle
 
-    var presentation: ChatTranscript {
-        RunReplyArchive.project(accumulator, archives: archives)
+    private var archiveRevision: UInt64 = 0
+    private var cachedPresentation: ChatTranscript?
+    private var cachedSourceStructureID: UUID?
+    private var cachedSourceStructureRevision: UInt64 = 0
+    private var cachedArchiveRevision: UInt64 = 0
+
+    mutating func projectedPresentation() -> ChatTranscript {
+        guard !archives.isEmpty else {
+            cachedPresentation = nil
+            cachedSourceStructureID = nil
+            return accumulator
+        }
+        if var cached = cachedPresentation,
+           cachedSourceStructureID == accumulator.transcriptStructureID,
+           cachedSourceStructureRevision == accumulator.transcriptStructureRevision,
+           cachedArchiveRevision == archiveRevision,
+           cached.adoptTailOnly(from: accumulator) {
+            cachedPresentation = cached
+            return cached
+        }
+        let projected = RunReplyArchive.project(accumulator, archives: archives)
+        cachedPresentation = projected
+        cachedSourceStructureID = accumulator.transcriptStructureID
+        cachedSourceStructureRevision = accumulator.transcriptStructureRevision
+        cachedArchiveRevision = archiveRevision
+        return projected
     }
 
     mutating func restoreArchives(from store: ChatDraftStore,
@@ -33,6 +57,7 @@ struct ConversationStore {
             }
             return record
         }.sorted { ($0.createdAt, $0.runID) < ($1.createdAt, $1.runID) }
+        archiveRevision &+= 1
         return invalid ? .failed(loaded.result.failure ?? .corruptFile) : .ok
     }
 
@@ -128,6 +153,7 @@ struct ConversationStore {
         guard result.succeeded else { return result }
         archives.append(record)
         archives.sort { ($0.createdAt, $0.runID) < ($1.createdAt, $1.runID) }
+        archiveRevision &+= 1
         return result
     }
 
@@ -140,7 +166,10 @@ struct ConversationStore {
             guard record.runID != excludingRunID,
                   record.isRepresented(in: snapshot, competing: candidates) else { continue }
             let result = store.removeRunArchive(runID: record.runID)
-            if result.succeeded { archives.removeAll { $0.runID == record.runID } }
+            if result.succeeded {
+                archives.removeAll { $0.runID == record.runID }
+                archiveRevision &+= 1
+            }
             else { failure = result }
         }
         return failure
