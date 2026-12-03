@@ -8,6 +8,7 @@ trap 'rm -rf "$BUILD"' EXIT
 cd "$ROOT"
 swiftc -swift-version 6 -warnings-as-errors \
   Sources/HermesShell/ChatCore.swift \
+  Sources/HermesShell/FastJSONObject.swift \
   Sources/HermesShell/AttachmentModels.swift \
   Sources/HermesShell/AttachmentHistory.swift \
   Sources/HermesShell/LocalDataStorage.swift \

@@ -388,9 +388,12 @@ extension ModelTests {
         precondition(admitted)
         let original = model.queuedTurns[0]
         model.readOnly = false
+        // The exact request is already durable in the queue row. PendingSend
+        // is now a derived in-memory projection, so a rejected legacy pending
+        // file cannot abort a POST whose authoritative reservation succeeded.
         try Data().write(to: rejectPending)
         let firstDispatch = await model.flushQueuedIfNeeded(expectedTurnID: original.id)
-        precondition(!firstDispatch)
+        precondition(firstDispatch)
         guard let reserved = model.queuedTurns.first else {
             preconditionFailure("missing reserved queue row")
         }
@@ -399,7 +402,7 @@ extension ModelTests {
         }
         let expected = ChatAttachmentPayload(name: "boundary.txt", path: "/files/boundary.txt",
             mime: "text/plain", size: body.count, isImage: false)
-        precondition(service.posts.isEmpty &&
+        precondition(service.posts.count == 1 &&
             service.uploaded == [body] &&
             retainedPending.queuedTurnID == original.id &&
             retainedPending.submissionKey == reserved.submissionKey &&
@@ -414,7 +417,7 @@ extension ModelTests {
             reserved.attachments == [expected] &&
             reserved.stagedAttachments.isEmpty &&
             store.loadOutboxAttachment(turnID: original.id).value == nil,
-            "a failed PendingSend write retains the exact queue attachment receipt and pending identity without POST")
+            "the queue owns the exact attachment receipt and request while the legacy pending projection stays memory-only")
         let persistedQueue = MessageOutbox.restore(from: store).entries
         precondition(persistedQueue?.first?.submittedAt != nil &&
             persistedQueue?.first?.submissionKey != nil)
@@ -458,7 +461,7 @@ extension ModelTests {
         precondition(reopened.queuedTurns.first?.delivery == .uncertain &&
             reopened.queuedTurns.first?.attachments == reserved.attachments &&
             store.loadOutboxAttachment(turnID: original.id).value == nil &&
-            !replay && service.posts.isEmpty,
+            !replay && service.posts.count == 1,
             "reconstruction preserves the exact uploaded request and never auto-replays the original POST")
         reopened.disconnect()
         print("OUTBOX_SUBMISSION_BOUNDARY_PASS reservation retains durable bytes and exact key across cold recovery")

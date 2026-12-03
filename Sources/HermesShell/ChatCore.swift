@@ -13,6 +13,10 @@ struct SSEFrame: Sendable {
     var event: String
     var data: String
     var id: String?
+    /// Decoded by the Gateway event mapper when it already parsed this frame.
+    /// Keeping the text beside the wire payload avoids a second JSON decode on
+    /// every streamed token. Raw transport frames leave this nil.
+    var mappedText: String? = nil
 }
 
 /// A server-authoritative snapshot of controls currently blocking a Run.
@@ -1278,8 +1282,16 @@ struct ChatTranscript: Codable, Sendable {
                 contextStatus = prefill["status"] as? String
             }
         case "token", "reasoning":
-            guard let payload = try JSONSerialization.jsonObject(with: Data(frame.data.utf8)) as? [String: Any],
-                  let text = payload["text"] as? String else {
+            let text: String
+            if let mapped = frame.mappedText {
+                text = mapped
+            } else if let fast = FastJSONObject.string(frame.data, key: "text") {
+                text = fast
+            } else if let payload = try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))
+                        as? [String: Any],
+                      let decoded = payload["text"] as? String {
+                text = decoded
+            } else {
                 throw ChatCoreError.malformed("\(frame.event) requires text")
             }
             if frame.event == "reasoning" {
@@ -1438,6 +1450,31 @@ struct ChatTranscript: Codable, Sendable {
             lastEventID = id
             if !id.isEmpty { seenEventIDs.insert(id) }
         }
+    }
+
+    /// Adopt a content-only update after another owner has proven the entire
+    /// structure unchanged. Archive insertion can make this transcript's row
+    /// count differ from the live source, so the caller guarantees structural
+    /// identity and this method verifies the visible tail.
+    mutating func adoptTailOnly(from source: ChatTranscript) -> Bool {
+        guard let current = messages.last,
+              let incoming = source.messages.last,
+              current.id == incoming.id,
+              current.role == incoming.role,
+              current.sourceIndex == incoming.sourceIndex,
+              current.timestamp == incoming.timestamp,
+              current.attachmentPaths == incoming.attachmentPaths,
+              current.displayKind == incoming.displayKind else { return false }
+        transcriptRevision &+= 1
+        storage.messages[storage.messages.count - 1] = incoming
+        storage.usage = source.storage.usage
+        storage.contextStatus = source.storage.contextStatus
+        storage.reasoning = source.storage.reasoning
+        storage.terminal = source.storage.terminal
+        storage.failure = source.storage.failure
+        storage.notice = source.storage.notice
+        storage.lastEventID = source.storage.lastEventID
+        return true
     }
 
     /// 终态帧只会进来一次（`terminal` 置位后 apply 直接短路），所以这里 append 天然去重；

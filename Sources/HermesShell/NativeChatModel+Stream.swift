@@ -1596,7 +1596,7 @@ extension NativeChatModel {
     func flush() {
         publishTask?.cancel()
         publishTask = nil
-        transcript = conversationStore.presentation
+        transcript = conversationStore.projectedPresentation()
         reasoning = buffer.reasoning
         scheduleArchiveBackfill()
     }
@@ -2143,10 +2143,17 @@ extension NativeChatModel {
     }
 
     func disconnect() {
-        outboxAttachmentDelivery.cancel()
-        cancelArchiveBackfill()
         persistRecoveryCheckpoint(force: true)
+        // One cancellation boundary for all work owned by this chat runtime.
+        outboxAttachmentDelivery.cancel()
+        cancelCheckpointEncoding()
+        archiveBackfillTicket = nil
+        archiveBackfillTask?.cancel()
         automaticReconciliationTask?.cancel()
+        activeRunProbeTask?.cancel()
+        publishTask?.cancel()
+        streamTask?.cancel()
+        stopStatusPollTask?.cancel()
         automaticReconciliationTask = nil
         automaticReconciliationTicket = nil
         automaticReconciliationWaiting = false
@@ -2155,16 +2162,12 @@ extension NativeChatModel {
         flush()
         if let historyStore { Task { await historyStore.flush() } }
         resumeRequested = false
-        publishTask?.cancel()
         publishTask = nil
-        activeRunProbeTask?.cancel()
         activeRunProbeTask = nil
         activeRunProbeRunID = nil
         activeRunProbeTicket = nil
         revision &+= 1
-        streamTask?.cancel()
         streamTask = nil
-        stopStatusPollTask?.cancel()
         stopStatusPollTask = nil
         stopStatusPollTicket = nil
         // 离开会话页：连接暂停。`suspended` 是与相位正交的独立事实，表达

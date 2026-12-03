@@ -6,6 +6,13 @@ import Foundation
 /// 网关发 `message.delta` / `run.completed` 这一类点号事件，App 只认 `token` / `done` 这一类
 /// 短事件；这里做纯函数转换，不持有状态、不抛错。
 enum GatewayEventMap {
+    struct TransportFrame {
+        let rawName: String
+        let mapped: [SSEFrame]
+        let runID: String?
+        let sessionID: String?
+        let terminalOutput: String?
+    }
 
     /// 把一帧网关 SSE 翻译成 0..n 个 App 帧。
     ///
@@ -14,43 +21,61 @@ enum GatewayEventMap {
     /// - 输出帧一律继承输入帧的 `id`：`ChatTranscript` 用 `seenEventIDs` 按 id 去重，
     ///   断线重连续传时必须靠同一个 id 判断「这帧已经渲染过」，漏了就会重复渲染。
     static func map(_ frame: SSEFrame) -> [SSEFrame] {
+        if let fast = fastTextFrames(frame) { return fast }
+        guard let body = object(from: frame.data) else { return [] }
+        return mapped(frame, body: body)
+    }
+
+    /// Parse one transport frame once for the live stream consumer. Token
+    /// frames stay on the scalar fast path, while nested/control frames fall
+    /// back to Foundation.
+    static func transportFrame(_ frame: SSEFrame) -> TransportFrame {
+        if let fields = FastJSONObject.scalarObject(frame.data) {
+            let name = rawEventName(of: frame, jsonName: fields.string("event"))
+            if let mapped = fastTextFrames(frame, fields: fields, wirePayload: false) {
+                return TransportFrame(rawName: name, mapped: mapped,
+                    runID: fields.identity("run_id"),
+                    sessionID: fields.identity("session_id"),
+                    terminalOutput: nil)
+            }
+        }
+
+        guard let body = object(from: frame.data) else {
+            return TransportFrame(rawName: rawEventName(of: frame),
+                mapped: [], runID: nil, sessionID: nil, terminalOutput: nil)
+        }
+        let name = rawEventName(of: frame, jsonName: body["event"] as? String)
+        return TransportFrame(rawName: name, mapped: mapped(frame, body: body),
+            runID: body["run_id"].map { $0 as? String ?? "" },
+            sessionID: body["session_id"].map { $0 as? String ?? "" },
+            terminalOutput: (body["output"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    private static func mapped(_ frame: SSEFrame, body: [String: Any]) -> [SSEFrame] {
         // 网关 `/v1/runs/{id}/events` 不发 SSE 的 `event:` 行，事件名放在 data JSON 的
         // `"event"` 字段里（`SSEParser` 得到的 frame.event 恒为 "message"）。
         // 历史兼容输入可能使用 SSE event 行。两种格式都解析，优先 data JSON 的 event 字段。
-        guard let body = object(from: frame.data) else { return [] }
         // 严格取字符串，不做任意类型强转；data JSON 的 event 与 SSE `event:` 行
         // 冲突时丢弃该帧（可能是代理改写或伪造），避免 confused deputy。
-        let jsonEvent = body["event"] as? String
-        let sseEvent = frame.event.lowercased() == "message" ? nil : frame.event
-        let rawName: String?
-        if let jsonEvent, !jsonEvent.trimmingCharacters(in: .whitespaces).isEmpty {
-            if let sseEvent, sseEvent.trimmingCharacters(in: .whitespaces).lowercased()
-                != jsonEvent.trimmingCharacters(in: .whitespaces).lowercased() {
-                return []
-            }
-            rawName = jsonEvent
-        } else {
-            rawName = sseEvent
-        }
-        guard let name = rawName?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !name.isEmpty, name != "message" else { return [] }
+        let name = eventName(json: body["event"] as? String,
+            sse: frame.event.lowercased() == "message" ? nil : frame.event)
+        guard !name.isEmpty, name != "message" else { return [] }
 
         switch name {
         case "message.delta":
             // 增量正文，最常见的一帧。
             guard let delta = text(body["delta"]) else { return [] }
-            return emit("token", ["text": delta], id: frame.id)
+            return emitText("token", delta, id: frame.id)
 
         case "message.interim":
             // The deployed gateway marks commentary already delivered through deltas.
             guard boolean(body["already_streamed"]) != true else { return [] }
             guard let interim = text(body["text"]) ?? text(body["interim"]) else { return [] }
-            return emit("token", ["text": interim], id: frame.id)
+            return emitText("token", interim, id: frame.id)
 
         case "reasoning.available":
             guard let reasoning = text(body["text"]) else { return [] }
-            return emit("reasoning", ["text": reasoning], id: frame.id)
+            return emitText("reasoning", reasoning, id: frame.id)
 
         case "tool.started":
             guard let tool = toolName(body) else { return [] }
@@ -187,20 +212,29 @@ enum GatewayEventMap {
     /// 与 `map` 保持同一套判定：JSON 与 SSE 行冲突时返回空串（不可信帧），
     /// 避免收尾逻辑被伪造帧单独驱动。
     static func rawEventName(of frame: SSEFrame) -> String {
-        let jsonName = (object(from: frame.data)?["event"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let sseName = frame.event.lowercased() == "message"
-            ? nil : frame.event.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch (jsonName, sseName) {
-        case let (json?, sse?):
-            return json == sse ? json : ""
-        case let (json?, nil):
-            return json
-        case let (nil, sse?):
-            return sse
-        case (nil, nil):
-            return ""
-        }
+        let jsonName = FastJSONObject.scalarObject(frame.data).flatMap { $0.string("event") }
+            ?? object(from: frame.data)?["event"] as? String
+        return rawEventName(of: frame, jsonName: jsonName)
+    }
+
+    private static func rawEventName(of frame: SSEFrame, jsonName: String?) -> String {
+        return eventName(json: jsonName,
+            sse: frame.event.lowercased() == "message" ? nil : frame.event)
+    }
+}
+
+private extension Dictionary where Key == String, Value == FastJSONObject.Value {
+    func string(_ key: String) -> String? {
+        guard case .string(let value)? = self[key] else { return nil }
+        return value
+    }
+
+    /// A present but non-string identity must fail closed, so use a sentinel
+    /// that can never equal a real Session or Run identifier.
+    func identity(_ key: String) -> String? {
+        guard let value = self[key] else { return nil }
+        if case .string(let string) = value, !string.isEmpty { return string }
+        return "\0"
     }
 }
 
@@ -333,6 +367,53 @@ extension GatewayEventMap {
 // MARK: - 解析与编码
 
 private extension GatewayEventMap {
+
+    /// The overwhelmingly common stream frames contain only flat scalar
+    /// fields. Parse them once, retain the decoded text on the mapped frame,
+    /// and avoid a Foundation dictionary plus a second token JSON decode.
+    static func fastTextFrames(_ frame: SSEFrame) -> [SSEFrame]? {
+        guard let fields = FastJSONObject.scalarObject(frame.data) else { return nil }
+        return fastTextFrames(frame, fields: fields)
+    }
+
+    static func fastTextFrames(_ frame: SSEFrame,
+                               fields: [String: FastJSONObject.Value],
+                               wirePayload: Bool = true) -> [SSEFrame]? {
+        let name = eventName(json: fields.string("event"),
+            sse: frame.event.lowercased() == "message" ? nil : frame.event)
+        guard !name.isEmpty, name != "message" else { return nil }
+        switch name {
+        case "message.delta":
+            guard let delta = fields.string("delta") else { return [] }
+            return emitText("token", delta, id: frame.id, wirePayload: wirePayload)
+        case "message.interim":
+            if case .boolean(true)? = fields["already_streamed"] { return [] }
+            guard let interim = fields.string("text") ?? fields.string("interim") else { return [] }
+            return emitText("token", interim, id: frame.id, wirePayload: wirePayload)
+        case "reasoning.available":
+            guard let reasoning = fields.string("text") else { return [] }
+            return emitText("reasoning", reasoning, id: frame.id, wirePayload: wirePayload)
+        default:
+            return nil
+        }
+    }
+
+    static func eventName(json: String?, sse: String?) -> String {
+        let json = json?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let sse = sse?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch (json.flatMap { $0.isEmpty ? nil : $0 }, sse.flatMap { $0.isEmpty ? nil : $0 }) {
+        case let (json?, sse?): return json == sse ? json : ""
+        case let (json?, nil): return json
+        case let (nil, sse?): return sse
+        case (nil, nil): return ""
+        }
+    }
+
+    static func emitText(_ event: String, _ text: String, id: String?,
+                         wirePayload: Bool = true) -> [SSEFrame] {
+        [SSEFrame(event: event, data: wirePayload ? FastJSONObject.textEnvelope(text) : "",
+                  id: id, mappedText: text)]
+    }
 
     /// 组装一帧 App 事件；id 必须原样继承，否则重连去重会失效。
     static func emit(_ event: String, _ payload: [String: Any], id: String?) -> [SSEFrame] {

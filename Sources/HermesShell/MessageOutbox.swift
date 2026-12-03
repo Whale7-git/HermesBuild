@@ -444,13 +444,17 @@ struct MessageOutbox: Equatable {
     /// Persistence results are reported by the owning model, never duplicated
     /// into a second ledger object.
     var pendingSend: OutboxPendingSend?
+    private(set) var pendingSendIsPersisted = false
     var acceptedReceipt: ActiveTurnRecovery?
 
     mutating func commitPending(_ pending: OutboxPendingSend,
                                 in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard let data = try? JSONEncoder().encode(pending) else { return .failed(.encoding) }
         let result = store?.savePending(data) ?? .ok
-        if result.succeeded { pendingSend = pending }
+        if result.succeeded {
+            pendingSend = pending
+            pendingSendIsPersisted = true
+        }
         return result
     }
 
@@ -461,6 +465,15 @@ struct MessageOutbox: Equatable {
 
     mutating func restorePending(_ pending: OutboxPendingSend?) {
         pendingSend = pending
+        pendingSendIsPersisted = pending != nil
+    }
+
+    /// A queued request already has its exact key, payload and boundary in the
+    /// queue record. Hold the projection only in memory instead of duplicating
+    /// the same transaction in a second file.
+    mutating func installPendingInMemory(_ pending: OutboxPendingSend) {
+        pendingSend = pending
+        pendingSendIsPersisted = false
     }
 
     mutating func restoreAccepted(_ receipt: ActiveTurnRecovery?) {
@@ -469,9 +482,22 @@ struct MessageOutbox: Equatable {
 
     mutating func clearPending(expectedID: String, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard pendingSend?.id == expectedID else { return .failed(.corruptFile) }
-        let result = store?.savePending(nil) ?? .ok
-        if result.succeeded { pendingSend = nil }
+        let result = pendingSendIsPersisted ? (store?.savePending(nil) ?? .ok) : .ok
+        if result.succeeded {
+            pendingSend = nil
+            pendingSendIsPersisted = false
+        }
         return result
+    }
+
+    func queueOwns(_ pending: OutboxPendingSend) -> Bool {
+        guard let id = pending.queuedTurnID,
+              let row = entries.first(where: { $0.id == id }) else { return false }
+        return (row.delivery == .submitting || row.delivery == .uncertain) &&
+            row.submittedAt == pending.createdAt &&
+            row.submissionKey == pending.submissionKey &&
+            row.text == pending.text &&
+            row.attachments == pending.attachments
     }
 
     mutating func replaceAccepted(_ receipt: ActiveTurnRecovery,
@@ -565,7 +591,7 @@ struct MessageOutbox: Equatable {
     /// reservation distinct from `.submitting`: PendingSend must be durable
     /// before the row says that a network request may have left the device.
     func preparingSubmission(id: String, historyEnd: Int?, knownIDs: Set<String>,
-                             carriesSubmissionKey: Bool, reserveOnly: Bool = false,
+                             carriesSubmissionKey: Bool,
                              at date: Date = Date()) -> Submission? {
         guard let index = entries.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
               entries[index].stagedAttachments.isEmpty, entries[index].steerRunID == nil else { return nil }
@@ -575,7 +601,7 @@ struct MessageOutbox: Equatable {
         next[index].submittedAt = date.timeIntervalSince1970
         next[index].submissionKey = carriesSubmissionKey
             ? (next[index].submissionKey ?? RunSubmissionIdentity.make()) : nil
-        next[index].delivery = reserveOnly ? .waiting : .submitting
+        next[index].delivery = .submitting
         return Submission(entries: next, turn: next[index])
     }
 

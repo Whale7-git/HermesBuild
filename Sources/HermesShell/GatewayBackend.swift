@@ -340,7 +340,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             switch status {
             case _ where Self.liveRunStatuses.contains(status):
                 clearFailedRunProbes(runID: runID)
-                return .alive
+                // This probe is only entered for an existing tombstone. A
+                // late alive response can prove that the endpoint still knows
+                // the Run, but it cannot recreate local execution ownership.
+                return .unresolved
             case "unknown" where Self.canonicalUnknown(root):
                 return .unknown
             default:
@@ -502,7 +505,20 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
               returnedSessionID == sessionID else {
             return recordProbeFailure(runID: runID)
         }
-        guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID) else { return .unknown }
+        // A tombstone or explicit user release is terminal for this exact
+        // local authority. Recheck both after the GET: a response that was
+        // alive when issued must not recreate a Run retired while it was in
+        // flight.
+        guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
+              !runStore.wasHistorySettled(sessionID: sessionID, runID: runID) else {
+            return .unknown
+        }
+        if runStore.unresolvedRunID(for: sessionID) == runID {
+            // An exact status endpoint may still describe a Run after the
+            // client's local index was retired. That proves the Run identity,
+            // not permission to recreate local execution ownership.
+            return .unresolved
+        }
         // A terminal may have arrived on SSE while this GET was in flight.
         if let settled = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
             return .terminal(settled)
@@ -515,12 +531,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             return .unknown
         case _ where Self.liveRunStatuses.contains(status):
             clearFailedRunProbes(runID: runID)
-            // The receipt can outlive a local run-store cleanup after a crash or
-            // account-scope repair. A status response that proves both the
-            // exact run ID and session ownership is sufficient to re-arm it.
-            if runStore.runID(for: sessionID) == nil {
-                runStore.remember(runID: runID, sessionID: sessionID)
-            } else if runStore.runID(for: sessionID) != runID {
+            // Only an existing exact local owner may remain alive. A receipt
+            // without a local index is not proof that this GET was allowed to
+            // recreate one; status callbacks can arrive after retirement.
+            if runStore.runID(for: sessionID) != runID {
                 return .unknown
             }
             return .alive
@@ -899,8 +913,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                   age >= 0, age + 300 < Double(retention) else {
                 throw NativeChatServiceError.replayUnavailable
             }
-        } else {
+        } else if requireFIFO {
             before = try? await admissionRunRecoveryCapabilities()
+        } else {
+            // A first keyed POST does not need a capability round trip. The
+            // idempotency header is harmless when ignored, and retry authority
+            // is still checked from scratch only after a transport failure.
+            before = nil
         }
         if requireFIFO {
             // Canonical session authority is advertised through unknown-run
@@ -926,8 +945,11 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             let originalFailure = error
             guard replayingSince == nil, isCurrent(), !Task.isCancelled,
                   Self.isReplayableTransportFailure(error),
-                  let before, before.idempotencySupported,
-                  let oldRetention = before.durableStatusRetentionSeconds else { throw error }
+                  before == nil || (
+                    before?.idempotencySupported == true &&
+                    before?.durableStatusRetentionSeconds != nil) else {
+                throw error
+            }
             let after = try? await runRecoveryCapabilities()
             guard isCurrent(), !Task.isCancelled,
                   let after, after.idempotencySupported,
@@ -936,7 +958,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             // a margin. Monotonic time prevents a wall-clock jump from
             // making an expired reservation appear retryable.
             let elapsed = ProcessInfo.processInfo.systemUptime - started
-            guard elapsed >= 0, elapsed + 60 < Double(min(oldRetention, newRetention)) else {
+            let provenRetention = min(
+                newRetention,
+                before?.durableStatusRetentionSeconds ?? newRetention)
+            guard elapsed >= 0, elapsed + 60 < Double(provenRetention) else {
                 throw originalFailure
             }
             // Exactly one recovery attempt, no recursion and no unkeyed fallback.
@@ -1124,18 +1149,16 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         ]
         let ownerSessionID = runStore.sessionID(owning: streamID)
         try await transport.events(for: request) { frame in
-            let rawBody = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any]
+            let decoded = GatewayEventMap.transportFrame(frame)
             // The authenticated stream URL binds legacy frames that omit IDs.
             // Any explicit identity must agree before the frame reaches the
             // transcript or terminal evidence store.
-            if let rawBody {
-                if rawBody["run_id"] != nil, rawBody["run_id"] as? String != streamID { return false }
-                if rawBody["session_id"] != nil {
-                    guard let ownerSessionID, rawBody["session_id"] as? String == ownerSessionID else { return false }
-                }
+            if let runID = decoded.runID, runID != streamID { return false }
+            if let sessionID = decoded.sessionID {
+                guard let ownerSessionID, sessionID == ownerSessionID else { return false }
             }
-            let rawName = GatewayEventMap.rawEventName(of: frame)
-            let mapped = GatewayEventMap.map(frame)
+            let rawName = decoded.rawName
+            let mapped = decoded.mapped
             // Commit exact status and output before handing the terminal to
             // the model. Its protected archive can then retire that body.
             for item in mapped {
@@ -1144,7 +1167,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                    let sessionID = self.runStore.sessionID(owning: streamID),
                    sessionID == ownerSessionID,
                    self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome,
-                                               output: rawBody.flatMap { Self.terminalOutput(from: $0) }) {
+                                               output: decoded.terminalOutput) {
                     self.clearFailedRunProbes(runID: streamID)
                 }
                 if try await onFrame(item) { return true }

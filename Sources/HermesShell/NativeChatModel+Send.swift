@@ -415,14 +415,19 @@ extension NativeChatModel {
     }
 
     /// Both ordinary and server-queued acknowledgements enter here after
-    /// receipt persistence. The POST's exact Run ID and the locally indexed
-    /// session owner are sufficient to subscribe. Some canonical Gateways omit
-    /// `session_id` from the 202 envelope, so waiting for its echo needlessly
-    /// converted every accepted message into an unresolved status receipt.
+    /// receipt persistence. A Session-verified receipt can subscribe directly.
+    /// A canonical Gateway may omit `session_id` from the 202 envelope; that
+    /// receipt must first prove the exact Run against the authenticated status
+    /// endpoint. Attaching optimistically hid the accepted Run from recovery
+    /// and left a queued follower waiting for a terminal that never arrived.
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
         streamID = received.runID
         observedRun.observe(.active(runID: received.runID))
-        attach(streamID: received.runID)
+        if received.sessionVerified {
+            attach(streamID: received.runID)
+        } else if let receipt = activeTurnRecovery, receipt.runID == received.runID {
+            probeAcceptedRun(receipt)
+        }
         flush()
     }
 
@@ -537,6 +542,10 @@ extension NativeChatModel {
         else { settledAttachmentPaths = attachments.map(\.path) }
         recordRuntimeLog(.info, "send",
             "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
+        // A local admission is a completed user-visible transaction. Publish
+        // the Outbox row now; waiting for an unrelated history/network callback
+        // made a successful tap look as if the message had disappeared.
+        flush()
         return true
     }
 
@@ -711,7 +720,7 @@ extension NativeChatModel {
         // after this point restores an uncertain turn instead of resending it.
         guard let submission = messageOutbox.preparingSubmission(id: queued.id,
                   historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                  carriesSubmissionKey: api.carriesRunSubmissionIdentity, reserveOnly: true),
+                  carriesSubmissionKey: api.carriesRunSubmissionIdentity),
               commitQueueMutation(submission.entries) else {
             error = "无法安全保存待发送状态，未向服务器提交。请修复本地存储后重试。"
             return false
@@ -784,10 +793,14 @@ extension NativeChatModel {
             switch await reconcilePending() {
             case .delivered:
                 // The common history settlement owns durable removal.
+                clearRecoveryPauseAfterQueueProof()
+                requestOutboxDispatch()
                 return false
             case .absent:
                 discardPending(restoreDraft: false)
                 guard pendingSend == nil else { return false }
+                clearRecoveryPauseAfterQueueProof()
+                requestOutboxDispatch()
             case .failed:
                 error = pendingDeliveryIsVerified ? "消息已送达，仍需确认任务是否结束。请在恢复中心处理。"
                     : "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
@@ -1362,7 +1375,7 @@ extension NativeChatModel {
            let index = queuedTurns.firstIndex(where: {
                $0.id == queuedTurnID && $0.submittedAt == pending.createdAt &&
                    $0.submissionKey == pending.submissionKey && $0.steerRunID == nil
-           }) {
+           }), queuedTurns[index].delivery != .submitting {
             var next = queuedTurns
             next[index].delivery = .submitting
             guard commitQueueMutation(next) else {
@@ -1793,6 +1806,8 @@ extension NativeChatModel {
         var next = queuedTurns
         guard let index = next.firstIndex(where: { $0.id == row.id }) else { return false }
         next[index].keyedReplayAttempts = nextAttempt
+        next[index].delivery = .submitting
+        next[index].automaticAfterStreamID = nil
         guard commitQueueMutation(next) else { return false }
 
         let slashCommand = row.attachments.isEmpty ? ChatSlashCommand.parse(row.text) : nil
