@@ -537,6 +537,10 @@ extension NativeChatModel {
         else { settledAttachmentPaths = attachments.map(\.path) }
         recordRuntimeLog(.info, "send",
             "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
+        // A local admission is a completed user-visible transaction. Publish
+        // the Outbox row now; waiting for an unrelated history/network callback
+        // made a successful tap look as if the message had disappeared.
+        flush()
         return true
     }
 

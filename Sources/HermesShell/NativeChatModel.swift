@@ -1512,7 +1512,10 @@ final class NativeChatModel: ObservableObject {
     /// delivery constraint, not a restriction on the next user's input.
     private var networkMutationSafe: Bool {
         let mayDeferOlderRun = canDeferOlderRunToServerFIFO
+        let keyedGatewayAdmission = api.carriesRunSubmissionIdentity &&
+            api.separatesRunAndHistory
         return !readOnly && !runtimeRetired && !suspended && !authenticationRequired &&
+            (conversationStore.executionAuthorityVerified || keyedGatewayAdmission) &&
             !messageOutbox.blocksLocalNetworkMutation &&
             !recoveryRecordsUnreadable &&
             (mayDeferOlderRun || !messageOutbox.hasUnresolvedDelivery) &&

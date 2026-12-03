@@ -340,7 +340,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             switch status {
             case _ where Self.liveRunStatuses.contains(status):
                 clearFailedRunProbes(runID: runID)
-                return .alive
+                // This probe is only entered for an existing tombstone. A
+                // late alive response can prove that the endpoint still knows
+                // the Run, but it cannot recreate local execution ownership.
+                return .unresolved
             case "unknown" where Self.canonicalUnknown(root):
                 return .unknown
             default:
@@ -502,7 +505,20 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
               returnedSessionID == sessionID else {
             return recordProbeFailure(runID: runID)
         }
-        guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID) else { return .unknown }
+        // A tombstone or explicit user release is terminal for this exact
+        // local authority. Recheck both after the GET: a response that was
+        // alive when issued must not recreate a Run retired while it was in
+        // flight.
+        guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
+              !runStore.wasHistorySettled(sessionID: sessionID, runID: runID) else {
+            return .unknown
+        }
+        if runStore.unresolvedRunID(for: sessionID) == runID {
+            // An exact status endpoint may still describe a Run after the
+            // client's local index was retired. That proves the Run identity,
+            // not permission to recreate local execution ownership.
+            return .unresolved
+        }
         // A terminal may have arrived on SSE while this GET was in flight.
         if let settled = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
             return .terminal(settled)
@@ -515,12 +531,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             return .unknown
         case _ where Self.liveRunStatuses.contains(status):
             clearFailedRunProbes(runID: runID)
-            // The receipt can outlive a local run-store cleanup after a crash or
-            // account-scope repair. A status response that proves both the
-            // exact run ID and session ownership is sufficient to re-arm it.
-            if runStore.runID(for: sessionID) == nil {
-                runStore.remember(runID: runID, sessionID: sessionID)
-            } else if runStore.runID(for: sessionID) != runID {
+            // Only an existing exact local owner may remain alive. A receipt
+            // without a local index is not proof that this GET was allowed to
+            // recreate one; status callbacks can arrive after retirement.
+            if runStore.runID(for: sessionID) != runID {
                 return .unknown
             }
             return .alive

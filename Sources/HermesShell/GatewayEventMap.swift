@@ -31,9 +31,7 @@ enum GatewayEventMap {
     /// back to Foundation.
     static func transportFrame(_ frame: SSEFrame) -> TransportFrame {
         if let fields = FastJSONObject.scalarObject(frame.data) {
-            let name = eventName(
-                json: fields.string("event"),
-                sse: frame.event.lowercased() == "message" ? nil : frame.event)
+            let name = rawEventName(of: frame, jsonName: fields.string("event"))
             if let mapped = fastTextFrames(frame, fields: fields, wirePayload: false) {
                 return TransportFrame(rawName: name, mapped: mapped,
                     runID: fields.identity("run_id"),
@@ -43,13 +41,10 @@ enum GatewayEventMap {
         }
 
         guard let body = object(from: frame.data) else {
-            return TransportFrame(rawName: eventName(
-                json: nil,
-                sse: frame.event.lowercased() == "message" ? nil : frame.event),
+            return TransportFrame(rawName: rawEventName(of: frame),
                 mapped: [], runID: nil, sessionID: nil, terminalOutput: nil)
         }
-        let name = eventName(json: body["event"] as? String,
-            sse: frame.event.lowercased() == "message" ? nil : frame.event)
+        let name = rawEventName(of: frame, jsonName: body["event"] as? String)
         return TransportFrame(rawName: name, mapped: mapped(frame, body: body),
             runID: body["run_id"].map { $0 as? String ?? "" },
             sessionID: body["session_id"].map { $0 as? String ?? "" },
@@ -219,6 +214,10 @@ enum GatewayEventMap {
     static func rawEventName(of frame: SSEFrame) -> String {
         let jsonName = FastJSONObject.scalarObject(frame.data).flatMap { $0.string("event") }
             ?? object(from: frame.data)?["event"] as? String
+        return rawEventName(of: frame, jsonName: jsonName)
+    }
+
+    private static func rawEventName(of frame: SSEFrame, jsonName: String?) -> String {
         return eventName(json: jsonName,
             sse: frame.event.lowercased() == "message" ? nil : frame.event)
     }
