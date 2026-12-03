@@ -87,11 +87,15 @@ run() {
 
 compile_one() {
   local name=$1 started
+  local sources=${suite_sources[$name]}
+  if [[ $sources == *"$S/ChatCore.swift"* ]]; then
+    sources="$sources $S/FastJSONObject.swift"
+  fi
   started=$(date +%s)
   echo "[compile] START $SHARD/$name"
   # shellcheck disable=SC2086
   if ! with_deadline "$COMPILE_LIMIT" swiftc -warnings-as-errors ${suite_flags[$name]} \
-       ${suite_sources[$name]} -o "$BUILD/$name" > "$BUILD/$name.compile.log" 2>&1; then
+       $sources -o "$BUILD/$name" > "$BUILD/$name.compile.log" 2>&1; then
     echo "[compile] FAIL $SHARD/$name after $(($(date +%s) - started))s" >&2
     cat "$BUILD/$name.compile.log" >&2
     return 1
