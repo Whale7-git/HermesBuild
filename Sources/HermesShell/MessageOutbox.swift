@@ -216,8 +216,9 @@ struct MessageOutbox: Equatable {
         stageInspectionFailed || !unresolvedStageFiles.isEmpty
     }
 
-    func automaticDispatchPaused(pausePersistenceFailed: Bool) -> Bool {
-        userPaused || recoveryPaused || pausePersistenceFailed
+    func automaticDispatchPaused(pausePersistenceFailed: Bool,
+                                 deferringRunRecovery: Bool = false) -> Bool {
+        userPaused || pausePersistenceFailed || (recoveryPaused && !deferringRunRecovery)
     }
     var hasUnresolvedDelivery: Bool {
         disposition.unresolved

@@ -201,7 +201,7 @@ extension NativeChatModel {
             next[index].automaticAfterStreamID = nil
             guard commitQueueMutation(next) else { return }
         }
-        if queueRecoveryPaused {
+        if queueRecoveryPaused && !canDeferOlderRunToServerFIFO {
             guard completedRun != nil, pendingSend == nil,
                   activeTurnRecovery == nil || needsFIFO,
                   localRecordIssues[.queuedTurns] == nil,

@@ -553,11 +553,24 @@ enum ChatQueueDispatchPlan: Equatable {
 /// reports insertion offsets against the pre-move array; normalizing that here
 /// keeps the persisted queue deterministic and testable without UIKit.
 enum ChatQueueOrdering {
-    /// Delivery state is mutable metadata. Reordering persisted user turns by
-    /// that state made accepted/unresolved rows jump over newer messages and
-    /// changed the conversation order. The Outbox array is the user's order.
+    /// Reconciliation work must never sit behind ordinary queued text. The
+    /// sort is stable within each state, preserving the user's chosen order.
     static func prioritize(_ turns: [ChatQueuedTurn]) -> [ChatQueuedTurn] {
-        turns
+        turns.enumerated().sorted { left, right in
+            let leftPriority = priority(left.element.delivery)
+            let rightPriority = priority(right.element.delivery)
+            if leftPriority != rightPriority { return leftPriority < rightPriority }
+            return left.offset < right.offset
+        }.map(\.element)
+    }
+
+    private static func priority(_ delivery: ChatQueuedDelivery) -> Int {
+        switch delivery {
+        case .accepted: return 0
+        case .uncertain: return 1
+        case .submitting: return 2
+        case .waiting: return 3
+        }
     }
 
     static func move(_ turns: [ChatQueuedTurn], fromOffsets: IndexSet,

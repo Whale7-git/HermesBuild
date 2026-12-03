@@ -788,7 +788,9 @@ final class NativeChatModel: ObservableObject {
     /// verified persistence failure remain independent facts.
     var queueAutomaticDispatchPaused: Bool {
         pendingControlsAreIncomplete ||
-            messageOutbox.automaticDispatchPaused(pausePersistenceFailed: localRecordIssues[.queuePause] != nil)
+            messageOutbox.automaticDispatchPaused(
+                pausePersistenceFailed: localRecordIssues[.queuePause] != nil,
+                deferringRunRecovery: canDeferOlderRunToServerFIFO)
     }
     var queueUserPaused: Bool {
         get { messageOutbox.userPaused }
@@ -954,8 +956,7 @@ final class NativeChatModel: ObservableObject {
     private func restoreQueueSnapshot(_ turns: [ChatQueuedTurn]) {
         messageOutbox.restore(turns)
         // Do not treat a durable, never-submitted admission as a failed POST.
-        if messageOutbox.requiresRecoveryPauseAfterRestore &&
-            !(api.carriesRunSubmissionIdentity && api.separatesRunAndHistory) {
+        if messageOutbox.requiresRecoveryPauseAfterRestore {
             pauseQueueForRecovery()
         }
     }
@@ -966,10 +967,7 @@ final class NativeChatModel: ObservableObject {
     /// PendingSend evidence after a failed retirement or cold restart.
     private func restoreDurableOutboxRecoveryPause() {
         guard pendingSend != nil || recoveryRecordsUnreadable else { return }
-        if recoveryRecordsUnreadable ||
-            !(api.carriesRunSubmissionIdentity && api.separatesRunAndHistory) {
-            pauseQueueForRecovery()
-        }
+        pauseQueueForRecovery()
     }
 
     /// A crash can leave the keyed queue record committed just before its
@@ -1512,8 +1510,9 @@ final class NativeChatModel: ObservableObject {
     /// delivery constraint, not a restriction on the next user's input.
     private var networkMutationSafe: Bool {
         let mayDeferOlderRun = canDeferOlderRunToServerFIFO
+        let keyedGatewayAdmission = api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
         return !readOnly && !runtimeRetired && !suspended &&
-            conversationStore.executionAuthorityVerified &&
+            (conversationStore.executionAuthorityVerified || keyedGatewayAdmission) &&
             !messageOutbox.blocksLocalNetworkMutation &&
             !recoveryRecordsUnreadable &&
             (mayDeferOlderRun || !messageOutbox.hasUnresolvedDelivery) &&

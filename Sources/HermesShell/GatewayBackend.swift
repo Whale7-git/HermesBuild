@@ -301,7 +301,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     /// same conversation. The POST additionally uses an idempotency key.
     func verifiesServerFIFOAdmission() async -> Bool {
         do {
-            guard let capabilities = try await runRecoveryCapabilities() else { return false }
+            guard let capabilities = try await admissionRunRecoveryCapabilities() else { return false }
             return capabilities.unknownResolutionSupported &&
                 capabilities.idempotencySupported &&
                 capabilities.durableStatusRetentionSeconds != nil
@@ -541,8 +541,16 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     /// Decode independent capabilities conservatively. A malformed optional
     /// feature cannot disable another correctly advertised contract.
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        try await loadRunRecoveryCapabilities(useCache: false)
+    }
+
+    private func admissionRunRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        try await loadRunRecoveryCapabilities(useCache: true)
+    }
+
+    private func loadRunRecoveryCapabilities(useCache: Bool) async throws -> RunRecoveryCapabilities? {
         let now = ProcessInfo.processInfo.systemUptime
-        if let cachedRunRecoveryCapabilitiesAt,
+        if useCache, let cachedRunRecoveryCapabilitiesAt,
            now - cachedRunRecoveryCapabilitiesAt < Self.runRecoveryCapabilityCacheLifetime {
             return cachedRunRecoveryCapabilities
         }
@@ -892,7 +900,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 throw NativeChatServiceError.replayUnavailable
             }
         } else {
-            before = try? await runRecoveryCapabilities()
+            before = try? await admissionRunRecoveryCapabilities()
         }
         if requireFIFO {
             // Canonical session authority is advertised through unknown-run
