@@ -208,9 +208,9 @@ extension NativeChatView {
         case .navigation:
             ChatNavigationView(
                 nodes: ChatTimeline.navigationNodes(
+                    items: items,
                     messages: model.transcript.messages,
-                    tools: model.transcript.tools,
-                    notices: model.transcript.notices),
+                    limit: 300),
                 canLoadOlder: model.olderOffset > 0 && !model.loading && !model.running
                     && !model.reconciling && model.cachedHistoryDate == nil && !model.olderLimitReached,
                 onLoadOlder: { await model.loadOlder() },

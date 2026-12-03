@@ -437,10 +437,18 @@ final class GatewayRunStore {
     /// Never overwrite a different Run, terminal, tombstone or user release.
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {
         guard isValid, !persistenceFailed, !runID.isEmpty,
-              current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
-              currentTerminals()[sessionID] == nil,
+              current()[sessionID] == nil,
+              unresolvedRunID(for: sessionID) == nil,
               !wasUserReleased(sessionID: sessionID, runID: runID),
               !wasHistorySettled(sessionID: sessionID, runID: runID) else { return }
+        if let terminal = currentTerminals()[sessionID] {
+            // A terminal for the same Run is newer than its accepted receipt.
+            // A different Run's terminal belongs to an earlier turn and cannot
+            // hide this newly accepted identity.
+            guard terminal.runID != runID else { return }
+            discardTerminal(sessionID: sessionID)
+            guard !persistenceFailed else { return }
+        }
         remember(runID: runID, sessionID: sessionID)
     }
 

@@ -531,10 +531,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             return .unknown
         case _ where Self.liveRunStatuses.contains(status):
             clearFailedRunProbes(runID: runID)
-            // Only an existing exact local owner may remain alive. A receipt
-            // without a local index is not proof that this GET was allowed to
-            // recreate one; status callbacks can arrive after retirement.
-            if runStore.runID(for: sessionID) != runID {
+            // This authenticated response proved both exact identities. A
+            // missing local index is recoverable after a stale presentation
+            // discarded the POST receipt; user release and terminal evidence
+            // were already checked above and remain stronger than this GET.
+            if runStore.runID(for: sessionID) == nil {
+                runStore.remember(runID: runID, sessionID: sessionID)
+            } else if runStore.runID(for: sessionID) != runID {
                 return .unknown
             }
             return .alive
@@ -937,38 +940,16 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         let request = try requests.startRun(sessionID: sessionID,
             text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
-        let started = ProcessInfo.processInfo.systemUptime
-        let response: (data: Data, statusCode: Int)
-        do {
-            response = try await successfulResponse(request)
-        } catch {
-            let originalFailure = error
-            guard replayingSince == nil, isCurrent(), !Task.isCancelled,
-                  Self.isReplayableTransportFailure(error),
-                  before == nil || (
-                    before?.idempotencySupported == true &&
-                    before?.durableStatusRetentionSeconds != nil) else {
-                throw error
-            }
-            let after = try? await runRecoveryCapabilities()
-            guard isCurrent(), !Task.isCancelled,
-                  let after, after.idempotencySupported,
-                  let newRetention = after.durableStatusRetentionSeconds else { throw originalFailure }
-            // Conservatively reserve an entire network resource timeout plus
-            // a margin. Monotonic time prevents a wall-clock jump from
-            // making an expired reservation appear retryable.
-            let elapsed = ProcessInfo.processInfo.systemUptime - started
-            let provenRetention = min(
-                newRetention,
-                before?.durableStatusRetentionSeconds ?? newRetention)
-            guard elapsed >= 0, elapsed + 60 < Double(provenRetention) else {
-                throw originalFailure
-            }
-            // Exactly one recovery attempt, no recursion and no unkeyed fallback.
-            response = try await successfulResponse(request)
-        }
+        // The Outbox is the only retry owner. A failed first POST becomes an
+        // exact durable PendingSend; recovery must re-check identity, payload
+        // and retention before issuing a later keyed attempt.
+        let response = try await successfulResponse(request)
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
-        if !requireFIFO, isCurrent() {
+        if !requireFIFO {
+            // The accepted POST is execution evidence even when the visible
+            // presentation advanced while the request was in flight. Losing
+            // the exact index here strands a live Run in no-local-index
+            // polling and prevents the durable receipt from opening SSE.
             indexAcceptedRun(receipt.runID, sessionID: sessionID)
         }
         return receipt
@@ -982,18 +963,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
         runStore.remember(runID: runID, sessionID: sessionID)
         return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
-    }
-
-    private static func isReplayableTransportFailure(_ error: Error) -> Bool {
-        if let url = error as? URLError {
-            switch url.code {
-            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
-                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return true
-            default: return false
-            }
-        }
-        if case APIError.http(let code, _) = error { return [500, 502, 503, 504].contains(code) }
-        return false
     }
 
     private func decodeAcceptedRun(_ response: (data: Data, statusCode: Int),
@@ -1025,7 +994,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     private func indexAcceptedRun(_ runID: String, sessionID: String) {
-        runStore.remember(runID: runID, sessionID: sessionID)
+        // A late accepted response may arrive after a newer Run became the
+        // visible owner. Never let the older response overwrite that exact
+        // Session index. An empty slot or the same Run can be repaired.
+        runStore.restoreAcceptedRunIdentity(sessionID: sessionID, runID: runID)
         clearFailedRunProbes(runID: runID)
     }
 

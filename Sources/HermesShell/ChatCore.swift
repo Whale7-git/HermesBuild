@@ -1265,6 +1265,32 @@ struct ChatTranscript: Codable, Sendable {
             (streamingMessageID == nil || messages.contains { $0.id == streamingMessageID })
     }
 
+    /// Validate cursor identity and the exact payload budget in one pass.
+    /// Checkpoint writes happen on the streaming path, so avoid rescanning the
+    /// same large projection with `canResume` and a second byte-budget walk.
+    func canPersistCheckpoint(at cursor: String, maxBytes: Int) -> Bool {
+        guard !terminal, !cursor.isEmpty, lastEventID == cursor,
+              seenEventIDs.contains(cursor), maxBytes >= 0 else { return false }
+        var remaining = maxBytes
+        func consume(_ value: String) -> Bool {
+            let count = value.utf8.count
+            guard count <= remaining else { return false }
+            remaining -= count
+            return true
+        }
+        guard consume(reasoning) else { return false }
+        var streamingMessageFound = streamingMessageID == nil
+        for message in messages {
+            if message.id == streamingMessageID { streamingMessageFound = true }
+            guard consume(message.content) else { return false }
+        }
+        guard streamingMessageFound else { return false }
+        for tool in tools {
+            guard consume(tool.args), consume(tool.result) else { return false }
+        }
+        return true
+    }
+
     mutating func apply(_ frame: SSEFrame) throws {
         defer { transcriptRevision &+= 1 }
         if let id = frame.id, !id.isEmpty, seenEventIDs.contains(id) { return }
