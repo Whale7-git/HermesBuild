@@ -2146,6 +2146,7 @@ extension NativeChatModel {
         persistRecoveryCheckpoint(force: true)
         // One cancellation boundary for all work owned by this chat runtime.
         outboxAttachmentDelivery.cancel()
+        cancelCheckpointEncoding()
         archiveBackfillTicket = nil
         archiveBackfillTask?.cancel()
         automaticReconciliationTask?.cancel()
