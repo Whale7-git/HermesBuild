@@ -937,36 +937,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         let request = try requests.startRun(sessionID: sessionID,
             text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort, submissionKey: key)
-        let started = ProcessInfo.processInfo.systemUptime
-        let response: (data: Data, statusCode: Int)
-        do {
-            response = try await successfulResponse(request)
-        } catch {
-            let originalFailure = error
-            guard replayingSince == nil, isCurrent(), !Task.isCancelled,
-                  Self.isReplayableTransportFailure(error),
-                  before == nil || (
-                    before?.idempotencySupported == true &&
-                    before?.durableStatusRetentionSeconds != nil) else {
-                throw error
-            }
-            let after = try? await runRecoveryCapabilities()
-            guard isCurrent(), !Task.isCancelled,
-                  let after, after.idempotencySupported,
-                  let newRetention = after.durableStatusRetentionSeconds else { throw originalFailure }
-            // Conservatively reserve an entire network resource timeout plus
-            // a margin. Monotonic time prevents a wall-clock jump from
-            // making an expired reservation appear retryable.
-            let elapsed = ProcessInfo.processInfo.systemUptime - started
-            let provenRetention = min(
-                newRetention,
-                before?.durableStatusRetentionSeconds ?? newRetention)
-            guard elapsed >= 0, elapsed + 60 < Double(provenRetention) else {
-                throw originalFailure
-            }
-            // Exactly one recovery attempt, no recursion and no unkeyed fallback.
-            response = try await successfulResponse(request)
-        }
+        // The Outbox is the only retry owner. A failed first POST becomes an
+        // exact durable PendingSend; recovery must re-check identity, payload
+        // and retention before issuing a later keyed attempt.
+        let response = try await successfulResponse(request)
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
         if !requireFIFO, isCurrent() {
             indexAcceptedRun(receipt.runID, sessionID: sessionID)
@@ -982,18 +956,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
         runStore.remember(runID: runID, sessionID: sessionID)
         return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
-    }
-
-    private static func isReplayableTransportFailure(_ error: Error) -> Bool {
-        if let url = error as? URLError {
-            switch url.code {
-            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
-                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return true
-            default: return false
-            }
-        }
-        if case APIError.http(let code, _) = error { return [500, 502, 503, 504].contains(code) }
-        return false
     }
 
     private func decodeAcceptedRun(_ response: (data: Data, statusCode: Int),

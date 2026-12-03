@@ -29,6 +29,30 @@ extension ModelTests {
         precondition(outbox.commit([], to: nil).succeeded)
         precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
                      "removing an Outbox entry invalidates its display row")
+        let receipt = ActiveTurnRecovery(
+            runID: "accepted-run", historyEnd: 1,
+            knownIDs: ["old-user", "old-answer"], text: "accepted text",
+            attachmentPaths: [], pendingSendID: "accepted-local",
+            queuedTurnID: nil, submissionKey: "key", submittedAt: 2)
+        outbox.acceptedReceipt = receipt
+        transcript.messages = [
+            ChatMessage(id: "old-user", role: "user", content: "old", sourceIndex: 0),
+            ChatMessage(id: "old-answer", role: "assistant", content: "old answer", sourceIndex: 1)
+        ]
+        let acceptedOnly = overlay.rows(outbox: outbox, transcript: transcript)
+        precondition(acceptedOnly.map(\.id) == ["accepted-local"]
+                     && acceptedOnly.first?.delivery == .accepted,
+                     "accepted receipt keeps its user bubble without canonical history")
+        transcript.messages.append(ChatMessage(
+            id: "canonical-accepted", role: "user", content: "accepted text",
+            sourceIndex: 2, delivery: .confirmed))
+        precondition(overlay.rows(outbox: outbox, transcript: transcript).isEmpty,
+                     "one exact canonical row retires the accepted display fallback")
+        transcript.messages.append(ChatMessage(
+            id: "ambiguous-accepted", role: "user", content: "accepted text",
+            sourceIndex: 3, delivery: .confirmed))
+        precondition(overlay.rows(outbox: outbox, transcript: transcript).map(\.id) == ["accepted-local"],
+                     "ambiguous canonical rows preserve the local accepted bubble")
         print("OUTBOX_TIMELINE_OVERLAY_PASS")
     }
 

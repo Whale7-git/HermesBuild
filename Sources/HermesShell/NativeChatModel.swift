@@ -368,13 +368,15 @@ final class NativeChatModel: ObservableObject {
         guard !runtimeRetired, checkpointEncodingTask == nil,
               let store = draftStore, let receipt = activeTurnRecovery,
               receipt.terminalStatus == nil, pendingSend == nil,
-              streamID == receipt.runID, let cursor = lastEventID,
-              buffer.canResume(at: cursor) else { return }
+              streamID == receipt.runID, let cursor = lastEventID else { return }
         // A preceding archive may still be awaiting its canonical boundary.
         // Save the exact cursor and local projection even in that case.
         let historyEnd = confirmedHistoryEnd
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastCheckpointWrite >= 2 else { return }
+        // Resume validity and payload cost scan the complete projection. Run
+        // them only after the cheap time/capability fence, not for every frame.
+        guard buffer.canResume(at: cursor) else { return }
         lastCheckpointWrite = now
         guard !buffer.exceedsCheckpointPayloadBudget(LocalDataFileStore.maxCheckpointBytes) else { return }
         let checkpoint = RunRecoveryCheckpoint(version: 1, scope: displayScope,
@@ -1687,6 +1689,12 @@ final class NativeChatModel: ObservableObject {
         self.draftStore = draftStore
         self.historyStore = historyStore
         self.displayScope = displayScope
+        // Display ownership survives a cold launch even before the first
+        // canonical history page arrives. This is presentation-only; the
+        // receipt's execution authority is still verified below.
+        let initialActiveRun = draftStore?.loadActiveRun()
+        messageOutbox.acceptedReceipt = initialActiveRun?.value
+            .flatMap { try? JSONDecoder().decode(ActiveTurnRecovery.self, from: $0) }
         if api.supportsReasoningEffort {
             requestedReasoningEffort = ReasoningEffortPolicy.validated(
                 UserDefaults.standard.string(forKey:
@@ -1724,8 +1732,7 @@ final class NativeChatModel: ObservableObject {
             submissionDisposition = .awaitingDecision
             localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: failure, observedAt: Date())
         }
-        let restoredActive = draftStore?.loadActiveRun()
-        if let data = restoredActive?.value {
+        if let data = initialActiveRun?.value {
             if let receipt = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
                 activeTurnRecovery = receipt
                 if let outcome = receipt.terminalStatus {
@@ -1743,7 +1750,7 @@ final class NativeChatModel: ObservableObject {
                 localRecordIssues[.activeRun] = LocalDataIssue(
                     kind: .runRecovery, failure: .corruptFile, observedAt: Date())
             }
-        } else if let failure = restoredActive?.result.failure {
+        } else if let failure = initialActiveRun?.result.failure {
             activeRecoveryUnreadable = true
             // 读失败同样可能藏着一个仍在跑的 Run：A/D 混合，按 A 处理。
             observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))

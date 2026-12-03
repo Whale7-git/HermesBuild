@@ -161,15 +161,30 @@ enum OutboxStorageHealth: Equatable, Sendable {
 struct OutboxTimelineOverlay {
     private var cachedStructure: UUID?
     private var cachedEntries: [ChatQueuedTurn] = []
+    private var cachedAcceptedReceipt: ActiveTurnRecovery?
+    private var cachedAcceptedKey: String?
     private var cachedRows: [ChatMessage] = []
 
     mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] {
         let structure = transcript.transcriptStructureID
-        if let structure, structure == cachedStructure, outbox.entries == cachedEntries {
+        let accepted = outbox.acceptedReceipt
+        let acceptedKey = accepted.map { receipt in
+            [
+                receipt.runID,
+                receipt.pendingSendID ?? "",
+                receipt.queuedTurnID ?? "",
+                receipt.submissionKey ?? "",
+                receipt.terminalStatus?.rawValue ?? ""
+            ].joined(separator: "|")
+        }
+        if let structure, structure == cachedStructure, outbox.entries == cachedEntries,
+           accepted == cachedAcceptedReceipt, acceptedKey == cachedAcceptedKey {
             return cachedRows
         }
         cachedStructure = structure
         cachedEntries = outbox.entries
+        cachedAcceptedReceipt = accepted
+        cachedAcceptedKey = acceptedKey
         cachedRows = outbox.displayMessages(excluding: transcript.messages)
         return cachedRows
     }
@@ -609,11 +624,10 @@ struct MessageOutbox: Equatable {
     /// or in Run reconciliation. A canonical in-flight row owns the same ID.
     func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
         let admitted = entries.filter { $0.admittedAt != nil }
-        guard !admitted.isEmpty else { return [] }
         let inFlight = Set(admitted.filter { !$0.isWaiting }.map(\.localMessageID))
         let existing = inFlight.isEmpty ? Set<String>() :
             Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
-        return admitted.compactMap { entry in
+        var result = admitted.compactMap { entry -> ChatMessage? in
             guard !existing.contains(entry.localMessageID) else { return nil }
             let delivery: ChatDeliveryState
             switch entry.delivery {
@@ -628,6 +642,38 @@ struct MessageOutbox: Equatable {
                 displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
                 delivery: delivery)
         }
+        if let receipt = acceptedReceipt,
+           let row = acceptedDisplayMessage(receipt, excluding: canonical),
+           !result.contains(where: { $0.id == row.id }) {
+            result.append(row)
+        }
+        return result
+    }
+
+    /// An accepted receipt remains the display owner until exactly one
+    /// canonical user row proves the same turn. Matching only text is unsafe:
+    /// the pre-POST boundary, known IDs, attachments and Run identity must all
+    /// still agree.
+    func acceptedDisplayMessage(_ receipt: ActiveTurnRecovery,
+                                excluding canonical: [ChatMessage]) -> ChatMessage? {
+        let matches = canonical.filter { row in
+            guard row.role == "user", let index = row.sourceIndex,
+                  row.displayKind != "internal_notification",
+                  !receipt.knownIDs.contains(row.id),
+                  receipt.historyEnd.map({ index > $0 }) ?? true,
+                  row.content == receipt.text,
+                  Set(row.attachmentPaths) == receipt.attachmentPaths else { return false }
+            return true
+        }
+        guard matches.isEmpty else { return nil }
+        let localID = receipt.pendingSendID ?? receipt.queuedTurnID.map { "local-outbox-" + $0 }
+            ?? "accepted-" + receipt.runID
+        return ChatMessage(id: localID, role: "user", content: receipt.text,
+            timestamp: receipt.submittedAt, sourceIndex: nil,
+            attachmentPaths: receipt.attachmentPaths.sorted(),
+            displayKind: receipt.commandAllowsEmptyReply == true
+                ? "outbox_placeholder" : "outbox_message",
+            delivery: .accepted)
     }
 
     static func persist(_ snapshot: [ChatQueuedTurn],

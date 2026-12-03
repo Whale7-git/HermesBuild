@@ -665,6 +665,11 @@ check(!ChatTimelineItemsEquality.equal(comparisonRows, stamp: nil,
 check(ChatTimelineItemsEquality.equal(comparisonRows, stamp: firstIdentity,
                                      comparisonRows, stamp: unrelatedIdentity),
       "different owners with unchanged content remain equal by value")
+let changedStamp = ChatTimelineItemsStamp(
+    owner: identityOwner, version: 101, structureVersion: 0,
+    changedItemID: "m1999", changedItemIndex: 1_999)
+check(changedStamp.changedItemID == "m1999" && changedStamp.changedItemIndex == 1_999,
+      "a projection can certify one in-place row update")
 
 // build184: 150 completed turns / 180 anchored tools exercise the one-pass
 // per-turn process index. Assert identities and grouping, not a brittle clock

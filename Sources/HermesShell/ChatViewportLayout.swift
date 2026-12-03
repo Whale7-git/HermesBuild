@@ -1,5 +1,16 @@
 import Foundation
 
+/// Stable identity of a computed UIKit viewport window.
+struct ChatScrollWindowSignature: Equatable {
+    let offset: Double
+    let viewport: Double
+    let visibleRange: Range<Int>
+    let range: Range<Int>
+    let contentVersion: UInt64
+    let memoryConstrained: Bool
+    let interactionDirty: Bool
+}
+
 /// Upright content coordinates, shared by UIKit and the Linux regression tests.
 /// Heights come from the mounted SwiftUI views, never from text-length estimates.
 enum ChatViewportLayout {

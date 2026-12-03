@@ -145,7 +145,7 @@ actor ConcurrencyProbe {
             let transport = FixtureTransport()
             transport.advertisedIdempotency = ["supported": true, "durable": true,
                                                "retention_seconds": 86400]
-            transport.postFailures = [0]
+            transport.postFailures = []
             if scenario == "memory" {
                 transport.advertisedIdempotency?["durable"] = false
             }
@@ -166,20 +166,15 @@ actor ConcurrencyProbe {
                         scenario != "retired" || transport.requests.filter { $0.httpMethod == "POST" }.isEmpty
                     })
                 check(scenario == "durable" && run == AdmittedRunReceipt(runID: "run-fixture"),
-                      "only a proven replay succeeds")
+                      "an ordinary keyed admission succeeds")
             } catch {
-                check(scenario != "durable", "durable replay must recover a lost receipt")
+                check(scenario != "durable", "the Outbox, not GatewayBackend, owns replay")
             }
             let posts = transport.requests.filter { $0.httpMethod == "POST" }
-            check(posts.count == (["durable", "twice"].contains(scenario) ? 2 : 1),
-                  "bounded replay count: " + scenario)
-            if posts.count == 2 {
-                check(posts[0].url == posts[1].url && posts[0].httpBody == posts[1].httpBody &&
-                      posts[0].allHTTPHeaderFields == posts[1].allHTTPHeaderFields,
-                      "replay must reuse the exact original HTTP request")
-            }
+            check(posts.count == 1,
+                  "one network POST per Outbox attempt: " + scenario)
         }
-        print("GATEWAY_EXACT_REPLAY_PASS durable capability, conflict, expiry, revocation, scope and bounded attempts")
+        print("GATEWAY_SINGLE_POST_OWNER_PASS conflict, expiry, revocation, scope and no transparent replay")
         for (submissionKey, responseCode, responseStatus) in [
             ("official-202", 202, "queued"),
             ("codex-shim-200", 200, "started")

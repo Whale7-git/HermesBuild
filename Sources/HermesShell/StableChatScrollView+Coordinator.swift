@@ -287,6 +287,20 @@ extension ChatScrollController {
             lower: offset, upper: offset + viewport)
         let range = ChatViewportLayout.intersecting(in: frames,
             lower: offset - viewport * 1.5, upper: offset + viewport * 2.5)
+        // Repeated flushes at the same offset do not need to rebuild and sort
+        // the same frame window. Structural geometry or content changes bump
+        // the version; interaction changes still invalidate explicitly.
+        let windowSignature = ChatScrollWindowSignature(
+            offset: offset, viewport: viewport,
+            visibleRange: visibleRange, range: range,
+            contentVersion: windowContentVersion,
+            memoryConstrained: memoryConstrained,
+            interactionDirty: interactionDirty)
+        if windowSignature == lastWindowSignature {
+            publishGauges()
+            return
+        }
+        lastWindowSignature = windowSignature
         let visible = Set(frames[visibleRange].map(\.id))
         // Selection and menus own their view until the interaction ends.
         let interacting = activeInteractionHosts()
@@ -389,7 +403,7 @@ extension ChatScrollController {
         return "加载更早的消息"
     }
 
-    private func recreate(_ id: String, restoring: Bool) {
+    func recreate(_ id: String, restoring: Bool) {
         guard let input = current else { return }
         if let item = itemByID[id] {
             mount(id: id, content: input.row(item), restoring: restoring)

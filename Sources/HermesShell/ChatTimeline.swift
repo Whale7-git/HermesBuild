@@ -40,6 +40,12 @@ struct ChatRow: Identifiable, Equatable {
 struct ChatTimelineItemsStamp: Equatable {
     let owner: UUID
     let version: UInt64
+    /// Changes only when row identities, order or wrappers change.
+    var structureVersion: UInt64 = 0
+    /// A projection may certify one in-place content update. UIKit can then
+    /// reconcile that exact row without rebuilding the complete id index.
+    var changedItemID: String? = nil
+    var changedItemIndex: Int? = nil
 }
 
 enum ChatTimelineItemsEquality {
@@ -122,8 +128,6 @@ enum ChatProcessPlan {
     struct Result: Equatable {
         let groupsByAnchor: [String: ChatProcessGroup]
         let foldedMessageIDs: Set<String>
-        let finalMessageIDs: Set<String>
-        let completeTurnIDs: Set<String>
     }
 
     /// A step is foldable only when a later visible assistant segment exists in
@@ -131,12 +135,14 @@ enum ChatProcessPlan {
     /// when tools follow it, preserving its selection and full-height layout.
     static func make(messages: [ChatMessage], tools: [ChatTool], running: Bool = false,
                      completeTurnIDs: Set<String> = [],
-                     toolsByAnchor: [String: [ChatTool]]? = nil) -> Result {
-        let visible = messages.filter { message in
+                     toolsByAnchor: [String: [ChatTool]]? = nil,
+                     turnIDs suppliedTurnIDs: [String: String]? = nil,
+                     visibleMessages suppliedVisible: [ChatMessage]? = nil) -> Result {
+        let visible = suppliedVisible ?? messages.filter { message in
             message.role != "assistant" || !message.attachmentPaths.isEmpty
                 || ChatRenderableText.hasVisibleContent(message.content)
         }
-        let turnIDs = ChatTimeline.turnIDs(for: messages)
+        let turnIDs = suppliedTurnIDs ?? ChatTimeline.turnIDs(for: messages)
         let resolvedTools = toolsByAnchor ?? Dictionary(
             grouping: tools.compactMap { tool -> (String, ChatTool)? in
                 guard let anchor = tool.afterMessageID else { return nil }
@@ -246,9 +252,7 @@ enum ChatProcessPlan {
             }
         }
         return Result(groupsByAnchor: groupsByAnchor,
-                      foldedMessageIDs: foldedMessageIDs,
-                      finalMessageIDs: Set(lastAssistantByTurn.values),
-                      completeTurnIDs: completedTurns)
+                      foldedMessageIDs: foldedMessageIDs)
     }
 }
 
@@ -460,8 +464,22 @@ enum ChatTimeline {
                                 tools: [ChatTool] = [],
                                 notices: [ChatNotice] = [],
                                 limit: Int = 300) -> [ChatNavigationNode] {
-        guard limit > 0 else { return [] }
         let rows = build(messages: messages, tools: tools, notices: notices)
+        return navigationNodes(rows: rows, messages: messages, limit: limit)
+    }
+
+    /// Reuse the already published timeline instead of rebuilding it when the
+    /// navigation sheet opens.
+    static func navigationNodes(items: [ChatRowItem],
+                                messages: [ChatMessage],
+                                limit: Int = 300) -> [ChatNavigationNode] {
+        navigationNodes(rows: items.map(\.row), messages: messages, limit: limit)
+    }
+
+    private static func navigationNodes(rows: [ChatRow],
+                                        messages: [ChatMessage],
+                                        limit: Int) -> [ChatNavigationNode] {
+        guard limit > 0 else { return [] }
         let users = messages.enumerated().compactMap { index, message -> ChatNavigationNode? in
             guard message.role == "user",
                   ChatRenderableText.hasVisibleContent(message.content)
@@ -578,7 +596,8 @@ enum ChatTimeline {
         }
         let processPlan = ChatProcessPlan.make(
             messages: messages, tools: tools, running: running,
-            completeTurnIDs: completeTurnIDs, toolsByAnchor: byAnchor)
+            completeTurnIDs: completeTurnIDs, toolsByAnchor: byAnchor,
+            turnIDs: anchorTurnIDs, visibleMessages: displayMessages)
         let processToolIDs = Set(processPlan.groupsByAnchor.values.flatMap {
             $0.tools.map(\.id)
         })

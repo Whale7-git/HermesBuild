@@ -76,8 +76,18 @@ extension NativeChatView {
                 userIDBeforeSend = model.latestSubmissionFocus?.localID
                 pendingUserTurnFocus = !model.running
                 let accepted = model.admitMessage(localAttachments: localBatch)
-                if !accepted {
+                if accepted {
+                    // Admission clears the model draft synchronously. Do not
+                    // rely on its publisher arriving before another tap.
+                    syncedDraft = ""
+                    draftSync = ChatComposerDraftSync(
+                        token: draftSync.token &+ 1, text: "",
+                        onlyIfCurrent: text)
+                } else {
                     pendingUserTurnFocus = false
+                    draftSync = ChatComposerDraftSync(
+                        token: draftSync.token &+ 1, text: text,
+                        onlyIfCurrent: text)
                     showToast(model.error ?? "消息未保存，请检查本地存储。")
                 }
             },

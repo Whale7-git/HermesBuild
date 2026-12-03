@@ -1769,7 +1769,7 @@ extension NativeChatModel {
             }
         }
         let priorAttempts = row.keyedReplayAttempts ?? 0
-        guard priorAttempts < (automatic ? 1 : 2) else {
+        guard priorAttempts < 2 else {
             if !automatic {
                 notice = "这条消息已按原提交标识重试过；服务端仍未返回结果，请延后同步状态。"
             }

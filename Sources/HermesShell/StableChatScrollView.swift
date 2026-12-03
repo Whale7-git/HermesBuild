@@ -214,6 +214,8 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
     var applying = false
     var scheduled = false
     var pendingHeights: [String: CGFloat] = [:]
+    var windowContentVersion: UInt64 = 0
+    var lastWindowSignature: ChatScrollWindowSignature?
     private var lastSize = CGSize.zero
     var needsMeasurement = false
     private var viewportDirty = false
@@ -540,6 +542,9 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
         let sample = ChatPerformanceRecorder.shared.begin()
         defer { ChatPerformanceRecorder.shared.finish(.reconcile, sample) }
         let snapshot = input.snapshot
+        if reconcileSingleChangedItem(snapshot, previous: previous) {
+            return
+        }
         let environmentChanged = previous?.dynamicTypeSize != snapshot.dynamicTypeSize
             || previous?.colorScheme != snapshot.colorScheme
         // 单次遍历得到去重后的新 id 序列；不再为每个节拍重建全表字典。
@@ -584,7 +589,10 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
         for item in snapshot.items {
             if duplicated, !visited.insert(item.id).inserted { continue }
             let contentChanged = itemByID[item.id] != item
-            if contentChanged { itemByID[item.id] = item }
+            if contentChanged {
+                itemByID[item.id] = item
+                windowContentVersion &+= 1
+            }
             if recording, case .message = item.row.kind { messages += 1 }
             if costs[item.id] == nil || contentChanged { costs[item.id] = renderCost(item) }
             let geometryChanged = heights[item.id] == nil || contentChanged
@@ -607,6 +615,10 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
                 preparation.enqueue(item.id)
             }
         }
+        // The full path always establishes a fresh viewport. It also prevents a
+        // future single-row update from reusing stale host sets after reconcile
+        // changed a wrapper or environment value without changing the offset.
+        lastWindowSignature = nil
         if snapshot.status.isVisible,
            heights[Self.footerID] == nil || previous?.status != snapshot.status || environmentChanged {
             costs[Self.footerID] = 65_536 + snapshot.status.reasoning.utf8.count * 8
@@ -622,6 +634,55 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
         loadedMessageCount = recording ? messages : 0
         trimGeometryCache()
         scheduleWork()
+    }
+
+    /// A projection-certified tail/tool content update changes one existing
+    /// row. Keep all row indices, ordering, wrappers and non-item presentation
+    /// intact, and remeasure only that row.
+    private func reconcileSingleChangedItem(_ snapshot: ChatListSnapshot,
+                                            previous: ChatListSnapshot?) -> Bool {
+        guard let previous,
+              let before = previous.itemsStamp,
+              let after = snapshot.itemsStamp,
+              before.owner == after.owner,
+              before.structureVersion == after.structureVersion,
+              after.version > before.version,
+              let id = after.changedItemID,
+              let index = after.changedItemIndex,
+              snapshot.items.indices.contains(index),
+              snapshot.items[index].id == id,
+              previous.items.count == snapshot.items.count,
+              itemIDs.indices.contains(index),
+              itemIDs[index] == id,
+              (snapshot.olderOffset > 0) == !orderLeading.isEmpty,
+              snapshot.status.isVisible == !orderTrailing.isEmpty,
+              previous.states == snapshot.states,
+              previous.actionsEnabled == snapshot.actionsEnabled,
+              previous.capabilities == snapshot.capabilities,
+              previous.status == snapshot.status,
+              previous.olderOffset == snapshot.olderOffset,
+              previous.loadingOlder == snapshot.loadingOlder,
+              previous.canLoadOlder == snapshot.canLoadOlder,
+              previous.olderLimitReached == snapshot.olderLimitReached,
+              previous.dynamicTypeSize == snapshot.dynamicTypeSize,
+              previous.colorScheme == snapshot.colorScheme,
+              previous.focusedRowID == snapshot.focusedRowID,
+              previous.findQuery == snapshot.findQuery,
+              previous.findOrdinal == snapshot.findOrdinal,
+              previous.canResendPending == snapshot.canResendPending,
+              previous.pendingMessageID == snapshot.pendingMessageID,
+              previous.pendingBusy == snapshot.pendingBusy else {
+            return false
+        }
+        let item = snapshot.items[index]
+        guard itemByID[id] != item else { return true }
+        itemByID[id] = item
+        costs[id] = renderCost(item)
+        windowContentVersion &+= 1
+        enqueueMeasurement(id)
+        trimGeometryCache()
+        scheduleWork()
+        return true
     }
 
     /// 增量维护 order / itemIDs / indexByID。返回被移除的 id 与结构是否变化。
