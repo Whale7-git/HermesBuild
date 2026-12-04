@@ -177,25 +177,14 @@ final class GatewayRunStore {
             persistenceFailed = true
             return false
         }
-        mirrorLegacyRecords(records)
+        mirrorLegacyTerminals(records)
         return true
     }
 
-    private func mirrorLegacyRecords(_ records: [String: [RunRecord]]) {
+    private func mirrorLegacyTerminals(_ records: [String: [RunRecord]]) {
         guard let defaults else { return }
-        var current: [String: String] = [:]
-        var unresolved: [String: String] = [:]
         var terminals: [String: LegacyTerminal] = [:]
-        var released: [String: [String]] = [:]
-        var settled: [String: [String]] = [:]
-        var settlements: [String: HistoryContentSettlement] = [:]
         for (sessionID, rows) in records {
-            if let runID = currentRecord(in: rows)?.runID {
-                current[sessionID] = runID
-            }
-            if let runID = unresolvedRecord(in: rows)?.runID {
-                unresolved[sessionID] = runID
-            }
             if let record = rows.last(where: { $0.terminal != nil }) {
                 terminals[sessionID] = LegacyTerminal(
                     runID: record.runID,
@@ -203,25 +192,9 @@ final class GatewayRunStore {
                     output: protectedOutputScope == nil ? record.output : nil
                 )
             }
-            let releasedIDs = rows.filter { $0.released }.map(\.runID)
-            if !releasedIDs.isEmpty { released[sessionID] = releasedIDs }
-            let settledIDs = rows.filter { $0.historySettled }.map(\.runID)
-            if !settledIDs.isEmpty { settled[sessionID] = settledIDs }
-            for record in rows {
-                if let proof = record.settlement {
-                    settlements[settlementKey(sessionID: sessionID, runID: record.runID)] = proof
-                }
-            }
         }
-        defaults.set(current, forKey: key)
-        defaults.set(unresolved, forKey: unresolvedKey)
-        defaults.set(released, forKey: userReleasedKey)
-        defaults.set(settled, forKey: historySettledKey)
         if let data = try? JSONEncoder().encode(terminals) {
             defaults.set(data, forKey: terminalKey)
-        }
-        if let data = try? JSONEncoder().encode(settlements) {
-            defaults.set(data, forKey: settlementKeyName)
         }
     }
 
@@ -333,84 +306,31 @@ final class GatewayRunStore {
         )
     }
 
+    private enum Registration {
+        case foreground
+        case queued
+        case receipt
+    }
+
     func remember(runID: String, sessionID: String, submissionKey: String? = nil) {
-        guard !runID.isEmpty,
-              !owns(runID: runID, outside: sessionID) else { return }
-        _ = mutate(sessionID: sessionID) { rows, order in
-            guard !submissionKeyConflicts(
-                submissionKey,
-                runID: runID,
-                in: rows
-            ) else { return false }
-            if let index = rows.firstIndex(where: { $0.runID == runID }) {
-                if let live = rows.last(where: { $0.isLive }),
-                   live.runID != runID {
-                    return false
-                }
-                guard !rows[index].released, !rows[index].historySettled else {
-                    return false
-                }
-                rows[index].queued = false
-                rows[index].unresolved = false
-                rows[index].superseded = false
-                supersedeOlderUnresolved(rows: &rows, keeping: runID)
-                if let submissionKey { rows[index].submissionKey = submissionKey }
-                rows[index].order = order
-                return true
-            }
-            if let live = rows.last(where: { $0.isLive }), live.runID != runID {
-                return false
-            }
-            rows.append(RunRecord(
-                runID: runID,
-                sessionID: sessionID,
-                submissionKey: submissionKey,
-                queued: false,
-                order: order
-            ))
-            supersedeOlderUnresolved(rows: &rows, keeping: runID)
-            return true
-        }
+        register(.foreground, runID: runID, sessionID: sessionID,
+                 submissionKey: submissionKey)
     }
 
     func rememberQueued(runID: String, sessionID: String,
                         submissionKey: String? = nil) {
-        guard !runID.isEmpty,
-              !owns(runID: runID, outside: sessionID) else { return }
-        _ = mutate(sessionID: sessionID) { rows, order in
-            guard !submissionKeyConflicts(
-                submissionKey,
-                runID: runID,
-                in: rows
-            ) else { return false }
-            if let index = rows.firstIndex(where: { $0.runID == runID }) {
-                if let live = rows.last(where: { $0.isLive }),
-                   live.runID != runID {
-                    return false
-                }
-                guard !rows[index].unresolved,
-                      !rows[index].superseded,
-                      !rows[index].released,
-                      !rows[index].historySettled else {
-                    return false
-                }
-                rows[index].queued = !rows[index].isLive
-                if let submissionKey { rows[index].submissionKey = submissionKey }
-                return true
-            }
-            rows.append(RunRecord(
-                runID: runID,
-                sessionID: sessionID,
-                submissionKey: submissionKey,
-                queued: true,
-                order: order
-            ))
-            return true
-        }
+        register(.queued, runID: runID, sessionID: sessionID,
+                 submissionKey: submissionKey)
     }
 
     func restoreAcceptedRunIdentity(sessionID: String, runID: String,
                                     submissionKey: String? = nil) {
+        register(.receipt, runID: runID, sessionID: sessionID,
+                 submissionKey: submissionKey)
+    }
+
+    private func register(_ mode: Registration, runID: String,
+                          sessionID: String, submissionKey: String?) {
         guard !runID.isEmpty,
               !owns(runID: runID, outside: sessionID) else { return }
         _ = mutate(sessionID: sessionID) { rows, order in
@@ -419,28 +339,41 @@ final class GatewayRunStore {
                 runID: runID,
                 in: rows
             ) else { return false }
+            if let live = rows.last(where: { $0.isLive }),
+               live.runID != runID {
+                return false
+            }
             if let index = rows.firstIndex(where: { $0.runID == runID }) {
-                guard !rows[index].unresolved,
-                      !rows[index].superseded,
-                      !rows[index].released,
-                      !rows[index].historySettled else {
+                let record = rows[index]
+                guard !record.released, !record.historySettled else {
                     return false
                 }
-                rows[index].queued = false
-                if let submissionKey { rows[index].submissionKey = submissionKey }
-                rows[index].order = order
+                if mode != .foreground,
+                   record.unresolved || record.superseded {
+                    return false
+                }
+                rows[index].queued = mode == .queued && !record.isLive
+                if mode == .foreground {
+                    rows[index].unresolved = false
+                    rows[index].superseded = false
+                    supersedeOlderUnresolved(rows: &rows, keeping: runID)
+                }
+                if let submissionKey {
+                    rows[index].submissionKey = submissionKey
+                }
+                if mode != .queued { rows[index].order = order }
                 return true
-            }
-            if let live = rows.last(where: { $0.isLive }), live.runID != runID {
-                return false
             }
             rows.append(RunRecord(
                 runID: runID,
                 sessionID: sessionID,
                 submissionKey: submissionKey,
+                queued: mode == .queued,
                 order: order
             ))
-            supersedeOlderUnresolved(rows: &rows, keeping: runID)
+            if mode == .foreground {
+                supersedeOlderUnresolved(rows: &rows, keeping: runID)
+            }
             return true
         }
     }
