@@ -531,13 +531,6 @@ enum PendingReconcileResult: Equatable {
         get { outboxPresentation.editingTurnID }
         set { messageOutbox.editingTurnID = newValue }
     }
-    private var hasFreshKeyedAdmission: Bool {
-        api.carriesRunSubmissionIdentity
-            && queuedTurns.contains {
-                $0.isUnsubmittedAdmission
-                    && $0.submissionKey.map(RunSubmissionIdentity.valid) == true
-            }
-    }
     var queueAutomaticDispatchPaused: Bool {
         pendingControlsAreIncomplete || queueUserPaused
             || localRecordIssues[.queuePause] != nil || queueRecoveryPaused
@@ -550,7 +543,10 @@ enum PendingReconcileResult: Equatable {
         get {
             if pendingControlsAreIncomplete { return true }
             guard outboxPresentation.recoveryPaused else { return false }
-            guard hasFreshKeyedAdmission else { return true }
+            guard pendingSend != nil || activeTurnRecovery != nil
+                    || queuedTurns.contains(where: { $0.needsReconcile || $0.state == .unknown })
+            else { return false }
+            guard api.carriesRunSubmissionIdentity else { return true }
             return recoveryRecordsUnreadable
                 || outboxStorageHealth != .ok
                 || messageOutbox.stageCleanupBlocksNetworkMutation
@@ -1081,6 +1077,7 @@ enum PendingReconcileResult: Equatable {
                 transcript = buffer
             }
             notice = "上次消息尚未确认送达，不会自动重发。"
+            pauseQueueForRecovery()
         }
         if restored.pendingUnreadable {
             pendingRecoveryUnreadable = true

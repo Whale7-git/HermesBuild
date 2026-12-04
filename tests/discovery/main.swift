@@ -1,9 +1,10 @@
 import Foundation
+import Synchronization
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
 
-var checks = 0
+let checks = Mutex(0)
 
 private func browserScrollPolicyTests() {
     let bookmarks = ["a", "b", "c", "d"]
@@ -119,7 +120,7 @@ expect(UnifiedBrowserScrollPolicy.reconcile(
 }
 
 func expect(_ value: @autoclosure () -> Bool, _ message: String) {
-    checks += 1
+    checks.withLock { $0 += 1 }
     if !value() { print("FAIL: \(message)"); exit(1) }
 }
 
@@ -140,9 +141,10 @@ func expect(_ value: @autoclosure () -> Bool, _ message: String) {
         pending.removeValue(forKey: query)!.resume(returning: try SessionSearchResponse(data: Data("{\"sessions\":[{\"session_id\":\"\(id)\",\"match_type\":\"content\"}],\"count\":1}".utf8)))
     }
 }
-@MainActor func spin(_ predicate: () -> Bool) async {
+@MainActor func spin(_ predicate: () -> Bool,
+                     file: String = #fileID, line: Int = #line) async {
     for _ in 0..<10000 { if predicate() { return }; await Task.yield() }
-    expect(false, "async operation did not reach expected state")
+    expect(false, "async operation did not reach expected state at \(file):\(line)")
 }
 
 @MainActor func refreshTests() async throws {
@@ -358,6 +360,6 @@ func expect(_ value: @autoclosure () -> Bool, _ message: String) {
         try await unifiedRefreshTests()
         try await unifiedCacheTests()
         try unifiedTaskWorkspaceTests()
-        print("PASS: \(checks) discovery checks")
+        print("PASS: \(checks.withLock { $0 }) discovery checks")
     }
 }

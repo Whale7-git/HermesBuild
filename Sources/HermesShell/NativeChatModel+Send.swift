@@ -232,7 +232,7 @@ extension NativeChatModel {
     }
 
     private func drainOutbox(manual: Bool) async -> Bool {
-        let editingLease = (editing: queueEditingTurnID != nil)
+        let hasEditingLease = queueEditingTurnID != nil
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
         defer { messageOutbox.dispatchInFlight = false }
@@ -246,7 +246,7 @@ extension NativeChatModel {
                   !suspended,
                   !stopping,
                   attachmentPreparationID == nil,
-                  !editingLease.editing,
+                  !hasEditingLease,
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
@@ -373,6 +373,7 @@ extension NativeChatModel {
         publishTask = nil
         revision &+= 1
         let generation = revision
+        let wasRunningBeforeSubmission = running
         submitting = true
         if case .settled = observedRun { observedRun = .none }
         lastFinalizedRecord = nil
@@ -414,7 +415,7 @@ extension NativeChatModel {
         let key = api.carriesRunSubmissionIdentity ? pending.submissionKey : nil
         do {
             let received: AdmittedRunReceipt
-            if running {
+            if wasRunningBeforeSubmission {
                 guard api.carriesRunSubmissionIdentity,
                       api.separatesRunAndHistory,
                       let key,
@@ -518,7 +519,7 @@ extension NativeChatModel {
                 submissionDisposition = .none
                 pendingAbsent = false
                 setDelivery(.unconfirmed, for: pending.id)
-                error = HermesErrorPresentation.userMessage(for: error)
+                self.error = HermesErrorPresentation.userMessage(for: error)
                 notice = "服务端未接收这条消息，原文已保留在发送队列。"
                 recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(error))")
                 _ = handleAuthenticationFailure(error)
@@ -528,7 +529,7 @@ extension NativeChatModel {
 
             markUnknown(id: queued.id)
             submissionDisposition = .none
-            error = HermesErrorPresentation.userMessage(for: error)
+            self.error = HermesErrorPresentation.userMessage(for: error)
             setDelivery(.unconfirmed, for: pending.id)
             notice = "暂时无法确认消息是否送达，原文已保留；后续消息会继续使用自己的提交标识。"
             recordRuntimeLog(.error, "send", "post unknown category=\(Self.runtimeErrorCategory(error))")

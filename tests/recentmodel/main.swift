@@ -1,9 +1,12 @@
 import Foundation
 
-var checks = 0
-func check(_ value: @autoclosure () -> Bool, _ message: String) {
-    precondition(value(), message); checks += 1
-}
+@main
+struct RecentModelTests {
+    @MainActor static func main() {
+        var checks = 0
+        func check(_ value: @autoclosure () -> Bool, _ message: String) {
+            precondition(value(), message); checks += 1
+        }
 
 // MARK: - 最近模型
 
@@ -139,3 +142,5 @@ check(ExternalLinkPolicy.openableURL(signed)?.absoluteString == signed,
       "the url is passed through unchanged, query included")
 
 print("RECENT_MODEL_PASS \(checks) assertions (real store + link policy; isolated suite)")
+    }
+}

@@ -78,7 +78,7 @@ final class GatewayRunStore {
         settlementKeyName = key + ".historySettlements"
         generation = defaults.string(forKey: generationKey) ?? UUID().uuidString
         if scope != nil { defaults.set(generation, forKey: generationKey) }
-        if defaults == nil {
+        if self.defaults == nil {
             ephemeralRecords = [:]
         } else if !defaults.bool(forKey: migrationKey),
                   loadRecords().isEmpty {
@@ -121,7 +121,7 @@ final class GatewayRunStore {
             noteRetired()
             return [:]
         }
-        guard let defaults else { return ephemeralRecords }
+        guard defaults != nil else { return ephemeralRecords }
         guard let records = decode([String: [RunRecord]].self, key: recordsKey) else {
             return [:]
         }
