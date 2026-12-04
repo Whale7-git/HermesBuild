@@ -702,6 +702,11 @@ struct SecureAttachmentPreview: View {
     @State private var originalData: Data?
     @State private var originalTooLarge = false
     @State private var attempt = 0
+    private var saveNotice: String? {
+        guard let savedOriginal = saver.savedOriginal else { return nil }
+        let saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
+        return saveNotice
+    }
     private var identity: String { "\(loader.policy.baseURL.absoluteString)|\(sessionID)|\(attachment.path)|\(attempt)|\(isActive)" }
     var body: some View {
         Group {
@@ -768,8 +773,8 @@ struct SecureAttachmentPreview: View {
                         return try await loader.imageData(sessionID:sessionID, attachment:attachment)
                     }
                 })
-            if let notice = saver.notice {
-                Text(notice)
+            if let saveNotice {
+                Text(saveNotice)
                     .font(.caption2)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.ultraThinMaterial, in: Capsule())

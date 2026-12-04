@@ -107,6 +107,7 @@ struct ImagePreviewActions: View {
 @MainActor
 final class ImageOriginalSaver: ObservableObject {
     @Published private(set) var saved = false
+    @Published private(set) var savedOriginal: Bool?
     @Published private(set) var saving = false
     @Published private(set) var notice: String?
     @Published var error: String?
@@ -122,6 +123,7 @@ final class ImageOriginalSaver: ObservableObject {
         saving = true
         error = nil
         notice = nil
+        savedOriginal = nil
         task = Task { [weak self] in
             do {
                 var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
@@ -151,6 +153,7 @@ final class ImageOriginalSaver: ObservableObject {
                 try Task.checkCancellation()
                 guard let self, token == self.generation else { return }
                 self.saved = true
+                self.savedOriginal = savedOriginal
                 self.notice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
                 UIAccessibility.post(notification: .announcement, argument: self.notice)
             } catch is CancellationError {
@@ -170,6 +173,7 @@ final class ImageOriginalSaver: ObservableObject {
         task?.cancel()
         task = nil
         saving = false
+        savedOriginal = nil
     }
 
     nonisolated private static func uniformTypeIdentifier(for data: Data) -> String? {
