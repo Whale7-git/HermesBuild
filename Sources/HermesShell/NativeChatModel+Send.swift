@@ -232,9 +232,6 @@ extension NativeChatModel {
     }
 
     private func drainOutbox(manual: Bool) async -> Bool {
-        // Capture the FIFO dispatch lease before the first await.
-        // editing: queueEditingTurnID != nil
-        let editingLease = queueEditingTurnID != nil
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
         defer { messageOutbox.dispatchInFlight = false }
@@ -248,32 +245,20 @@ extension NativeChatModel {
                   !suspended,
                   !stopping,
                   attachmentPreparationID == nil,
-                  !editingLease,
+                  queueEditingTurnID == nil,
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
-            let freshKeyedCandidate = canSubmitFreshKeyedMessage(candidate)
-            if !manual,
-               queueUserPaused
-                   || localRecordIssues[.queuePause] != nil
-                   || (queueRecoveryPaused && !freshKeyedCandidate)
-            {
-                return submittedAny
-            }
+            if !manual, queueAutomaticDispatchPaused { return submittedAny }
             if running {
-                if freshKeyedCandidate {
-                    // The Gateway accepts a new keyed admission while an older
-                    // Run remains active. Its FIFO owns execution ordering.
-                } else if canSendWhileRunning {
-                    // Compatibility path for a backend without keyed FIFO.
-                } else {
+                guard api.carriesRunSubmissionIdentity && api.separatesRunAndHistory else {
                     return submittedAny
                 }
+                guard canSendWhileRunning else { return submittedAny }
             } else {
                 if let receipt = activeTurnRecovery,
                    receipt.terminalStatus == nil,
-                   let queuedTurnID = receipt.queuedTurnID
-                       ?? queuedTurns.first(where: { $0.acceptedRunID == receipt.runID })?.id,
+                   let queuedTurnID = receipt.queuedTurnID,
                    messageOutbox.parkUnresolvedAcceptedRun(
                        id: queuedTurnID,
                        runID: receipt.runID,
@@ -286,22 +271,7 @@ extension NativeChatModel {
                     notice = "上一条任务状态未确认，消息记录已保留；当前消息继续发送。"
                 }
                 parkStaleUnknownObservationForNewerMessage()
-                if let receipt = activeTurnRecovery, freshKeyedCandidate {
-                    let archived = messageOutbox.archiveAcceptedReceiptAsMessage(
-                        receipt,
-                        in: draftStore)
-                    guard archived.succeeded else {
-                        recordLocalWrite(archived, record: .activeRun)
-                        return submittedAny
-                    }
-                    recordSuccessfulLocalWrite(record: .activeRun)
-                    observedRun = .none
-                    unavailableRunStatusID = nil
-                    reapedTransportRunID = nil
-                    submissionDisposition = .none
-                    pendingAbsent = false
-                }
-                guard freshKeyedCandidate || canSend else { return submittedAny }
+                guard canSend else { return submittedAny }
             }
 
             var current = candidate
@@ -366,7 +336,7 @@ extension NativeChatModel {
             }
             return false
         }
-        return await drainOutbox(manual: true)
+        return await drainOutbox(manual: false)
     }
 
     private func submitQueuedMessage(_ queued: ChatQueuedTurn) async -> Bool {
@@ -532,7 +502,6 @@ extension NativeChatModel {
             }
             return true
         } catch {
-            let failure = error
             submitting = false
             if runtimeRetired {
                 markUnknown(id: queued.id)
@@ -542,26 +511,26 @@ extension NativeChatModel {
                 markUnknown(id: queued.id)
                 return false
             }
-            if api.definitivelyRefusedSubmission(after: failure) {
+            if api.definitivelyRefusedSubmission(after: error) {
                 markFailed(id: queued.id)
                 submissionDisposition = .none
                 pendingAbsent = false
                 setDelivery(.unconfirmed, for: pending.id)
-                self.error = HermesErrorPresentation.userMessage(for: failure)
+                error = HermesErrorPresentation.userMessage(for: error)
                 notice = "服务端未接收这条消息，原文已保留在发送队列。"
-                recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(failure))")
-                _ = handleAuthenticationFailure(failure)
+                recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(error))")
+                _ = handleAuthenticationFailure(error)
                 flush()
                 return false
             }
 
             markUnknown(id: queued.id)
             submissionDisposition = .none
-            self.error = HermesErrorPresentation.userMessage(for: failure)
+            error = HermesErrorPresentation.userMessage(for: error)
             setDelivery(.unconfirmed, for: pending.id)
             notice = "暂时无法确认消息是否送达，原文已保留；后续消息会继续使用自己的提交标识。"
-            recordRuntimeLog(.error, "send", "post unknown category=\(Self.runtimeErrorCategory(failure))")
-            _ = handleAuthenticationFailure(failure)
+            recordRuntimeLog(.error, "send", "post unknown category=\(Self.runtimeErrorCategory(error))")
+            _ = handleAuthenticationFailure(error)
             flush()
             return false
         }
@@ -759,10 +728,6 @@ extension NativeChatModel {
         next[index].knownIDs = []
         next[index].keyedReplayAttempts = nil
         next[index].acceptedRunID = nil
-        next[index].steerRunID = nil
-        next[index].terminalStatus = nil
-        next[index].terminalAllowsEmptyReply = nil
-        next[index].commandAllowsEmptyReply = nil
         next[index].admittedAt = Date().timeIntervalSince1970
         next[index].admittedReasoningEffort = api.supportsReasoningEffort ? requestedReasoningEffort : nil
         next[index].submissionKey = RunSubmissionIdentity.make()
@@ -921,9 +886,8 @@ extension NativeChatModel {
     }
 
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
-        let editing: Bool = queueEditingTurnID != nil
         guard attachmentPreparationID == nil,
-              !editing,
+              queueEditingTurnID == nil,
               let turn = queuedTurns.first(where: { $0.id == id && $0.state == .queued })
         else { return nil }
         queueEditingTurnID = id
