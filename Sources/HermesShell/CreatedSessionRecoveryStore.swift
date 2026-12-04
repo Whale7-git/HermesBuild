@@ -4,14 +4,13 @@ enum CreatedSessionRecoveryStore {
     private static let limit = 32
 
     static func key(instanceID: String, accountScope: String) -> String {
-        ScopedKey.createdSessionRecovery(scope: StorageScope(
-            instanceID: instanceID, accountScope: accountScope))
+        ScopedKey.createdSessionRecovery(scope: StorageScope(instanceID: instanceID, accountScope: accountScope))
     }
 
     static func known(instanceID: String, accountScope: String,
                       defaults: UserDefaults = .standard) -> [String] {
-        let key = key(instanceID: instanceID, accountScope: accountScope)
-        return Array(Set(defaults.stringArray(forKey: key) ?? []).filter { !$0.isEmpty }).sorted()
+        Array(Set(defaults.stringArray(forKey: key(instanceID: instanceID,
+            accountScope: accountScope)) ?? []).filter { !$0.isEmpty }).sorted()
     }
 
     @discardableResult
@@ -31,8 +30,7 @@ enum CreatedSessionRecoveryStore {
         let key = key(instanceID: instanceID, accountScope: accountScope)
         let missing = known(instanceID: instanceID, accountScope: accountScope,
                             defaults: defaults).filter { !authoritative.contains($0) }
-        if missing.isEmpty { defaults.removeObject(forKey: key) }
-        else { defaults.set(missing, forKey: key) }
+        if missing.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(missing, forKey: key) }
         return missing
     }
 

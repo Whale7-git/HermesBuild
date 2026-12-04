@@ -42,9 +42,7 @@ final class ChatHistoryStore: Sendable {
         let failure: WriteFailure?
         var succeeded: Bool { failure == nil }
         static let ok = WriteReport(failure: nil)
-        static func failed(_ failure: WriteFailure) -> WriteReport {
-            WriteReport(failure: failure)
-        }
+        static func failed(_ failure: WriteFailure) -> WriteReport { WriteReport(failure: failure) }
     }
 
     private let report: (@Sendable (WriteReport) -> Void)?
@@ -89,9 +87,7 @@ final class ChatHistoryStore: Sendable {
         let instanceID: String
         let sessionID: String
         let accountScope: String
-        var storageScope: StorageScope {
-            StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID)
-        }
+        var storageScope: StorageScope { StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID) }
         var namespace: String { storageScope.namespaceHash }
         var filename: String { storageScope.sessionHash + ".json" }
     }
@@ -292,8 +288,7 @@ final class ChatHistoryStore: Sendable {
         var isDirectory: ObjCBool = false
         guard manager.fileExists(atPath: root.path, isDirectory: &isDirectory) else { return [] }
         guard isDirectory.boolValue,
-              let urls = try? manager.contentsOfDirectory(
-                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+              let urls = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
         else { return nil }
         return urls.filter { extensions.contains($0.pathExtension) }
     }
@@ -307,9 +302,7 @@ final class ChatHistoryStore: Sendable {
                 try manager.removeItem(at: url)
                 if manager.fileExists(atPath: url.path) { failed += 1 }
                 else { removed += 1 }
-            } catch {
-                failed += 1
-            }
+            } catch { failed += 1 }
         }
         return CleanupReport(attempted: urls.count, removed: removed, failed: failed)
     }
@@ -326,12 +319,9 @@ final class ChatHistoryStore: Sendable {
                        rootDirectory: URL? = nil) async -> CleanupReport {
         await withCheckedContinuation { continuation in
             queue.async {
-                let namespace = StorageScope(
-                    instanceID: instanceID, accountScope: accountScope).namespaceHash
+                let namespace = StorageScope(instanceID: instanceID, accountScope: accountScope).namespaceHash
                 retired.insert(namespace)
-                for key in pending.keys.filter({ pending[$0]?.namespace == namespace }) {
-                    pending.removeValue(forKey: key)?.task.cancel()
-                }
+                for key in pending.keys.filter({ pending[$0]?.namespace == namespace }) { pending.removeValue(forKey: key)?.task.cancel() }
                 let directory = rootDirectory ?? defaultDirectory
                 guard let urls = cacheFiles(in: directory, extensions: ["json"]) else {
                     continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
@@ -387,8 +377,7 @@ final class ChatHistoryStore: Sendable {
                 Self.generationLock.unlock()
                 let url = self.root.appendingPathComponent(self.scope.filename)
                 Self.pending.removeValue(forKey: url.path)?.task.cancel()
-                let targets = ([url] + Self.resultFiles(for: url, in: self.root))
-                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+                let targets = ([url] + Self.resultFiles(for: url, in: self.root)).filter { FileManager.default.fileExists(atPath: $0.path) }
                 continuation.resume(returning: Self.removeFiles(targets))
             }
         }
@@ -407,9 +396,7 @@ final class ChatHistoryStore: Sendable {
     }
 
     private var valid: Bool {
-        guard generation == Self.generation && !Self.retired.contains(scope.namespace) else {
-            return false
-        }
+        guard generation == Self.generation && !Self.retired.contains(scope.namespace) else { return false }
         Self.generationLock.lock()
         defer { Self.generationLock.unlock() }
         return sessionGeneration == (Self.sessionGenerations[scope.filename] ?? 0)
@@ -438,13 +425,9 @@ final class ChatHistoryStore: Sendable {
               sessionIsCurrent else {
             return .ok
         }
-        guard item.record.sessionID == item.scope.sessionID else {
-            return .ok
-        }
+        guard item.record.sessionID == item.scope.sessionID else { return .ok }
         let manager = FileManager.default
-        guard (try? manager.createDirectory(at: item.root, withIntermediateDirectories: true)) != nil else {
-            return .failed(.diskWrite)
-        }
+        guard (try? manager.createDirectory(at: item.root, withIntermediateDirectories: true)) != nil else { return .failed(.diskWrite) }
         let url = item.root.appendingPathComponent(item.scope.filename)
         var messages = Array(item.record.messages.compactMap(Message.init).suffix(max(1, item.policy.maxMessages)))
         let budget = max(0, item.policy.maxEntryBytes - 1024)
@@ -465,9 +448,7 @@ final class ChatHistoryStore: Sendable {
             return .failed(.sizeBudget)
         }
         let visible = Set(messages.map(\.id))
-        let eligible = item.record.tools.filter {
-            !$0.id.hasPrefix("stream-tool:") && ($0.afterMessageID == nil || visible.contains($0.afterMessageID!))
-        }
+        let eligible = item.record.tools.filter { !$0.id.hasPrefix("stream-tool:") && ($0.afterMessageID == nil || visible.contains($0.afterMessageID!)) }
         let candidates = Array(eligible.suffix(max(0, item.policy.maxTools)))
         var tools: [Tool] = []
         var remaining = budget - messageBytes
@@ -487,9 +468,7 @@ final class ChatHistoryStore: Sendable {
                 tools.append(Tool(tool, omitResult: !keepResult, omitArgs: !keepArgs))
                 remaining -= identity + (keepResult ? resultBytes : 0)
                     + (keepArgs ? argsBytes : 0)
-            } else {
-                omittedToolCount += 1
-            }
+            } else { omittedToolCount += 1 }
         }
         tools.reverse()
         var envelope = Envelope(version: 1, scope: item.scope, savedAt: item.record.savedAt,
@@ -511,8 +490,7 @@ final class ChatHistoryStore: Sendable {
             }!
             let candidate = envelope.tools[idx]
             if !candidate.result.isEmpty {
-                envelope.tools[idx] = Tool(candidate.value, omitResult: true,
-                                            resultFileID: candidate.resultFileID)
+                envelope.tools[idx] = Tool(candidate.value, omitResult: true, resultFileID: candidate.resultFileID)
             } else if !candidate.args.isEmpty {
                 envelope.tools[idx] = Tool(candidate.value, omitArgs: true)
             } else {
@@ -554,8 +532,7 @@ final class ChatHistoryStore: Sendable {
                   let fileID = writeResult(source.result, toolID: source.id,
                       scope: item.scope, root: item.root, policy: item.policy) else { continue }
             var proposal = envelope
-            proposal.tools[index] = Tool(source, omitResult: true,
-                omitArgs: cached.omittedArgsBytes != nil, resultFileID: fileID)
+            proposal.tools[index] = Tool(source, omitResult: true, omitArgs: cached.omittedArgsBytes != nil, resultFileID: fileID)
             if let candidateData = encode(proposal, using: encoder),
                candidateData.count <= item.policy.maxEntryBytes {
                 envelope = proposal
@@ -592,8 +569,7 @@ final class ChatHistoryStore: Sendable {
         #endif
         let referenced = Set(envelope.tools.compactMap(\.resultFileID))
         for sidecar in resultFiles(for: url, in: item.root) {
-            let identifier = sidecar.deletingPathExtension().lastPathComponent
-                .split(separator: ".").last.map(String.init) ?? ""
+            let identifier = sidecar.deletingPathExtension().lastPathComponent .split(separator: ".").last.map(String.init) ?? ""
             if !referenced.contains(identifier) { try? manager.removeItem(at: sidecar) }
         }
         clean(root: item.root, policy: item.policy)
@@ -619,8 +595,7 @@ final class ChatHistoryStore: Sendable {
             guard metadata.result.isEmpty, let omitted = metadata.omittedResultBytes,
                   omitted >= 1024 * 1024, omitted <= policy.maxResultFileBytes,
                   let identifier = metadata.resultFileID,
-                  let restored = readResult(identifier: identifier, toolID: metadata.id,
-                                            scope: envelope.scope, root: root, policy: policy),
+                  let restored = readResult(identifier: identifier, toolID: metadata.id, scope: envelope.scope, root: root, policy: policy),
                   restored.utf8.count == omitted else { continue }
             record.tools[index] = ChatTool(
                 id: metadata.id, name: metadata.name, args: metadata.args,
@@ -648,9 +623,7 @@ final class ChatHistoryStore: Sendable {
               let file = try? JSONDecoder().decode(ResultFile.self, from: data),
               file.scope == scope, file.toolID == toolID, file.fingerprint == identifier,
               file.result.utf8.count <= policy.maxResultFileBytes,
-              ScopedKey.legacyDigest(
-                [scope.instanceID, scope.accountScope, scope.sessionID, toolID, file.result]
-              ) == identifier
+              ScopedKey.legacyDigest([scope.instanceID, scope.accountScope, scope.sessionID, toolID, file.result]) == identifier
         else { return nil }
         return file.result
     }
@@ -659,13 +632,11 @@ final class ChatHistoryStore: Sendable {
                                     root: URL, policy: Policy) -> String? {
         let bytes = result.utf8.count
         guard bytes >= 1024 * 1024 && bytes <= policy.maxResultFileBytes else { return nil }
-        let identifier = ScopedKey.legacyDigest(
-            [scope.instanceID, scope.accountScope, scope.sessionID, toolID, result])
+        let identifier = ScopedKey.legacyDigest([scope.instanceID, scope.accountScope, scope.sessionID, toolID, result])
         let url = resultURL(root: root, scope: scope, identifier: identifier)
         if readResult(identifier: identifier, toolID: toolID, scope: scope,
                       root: root, policy: policy) == result { return identifier }
-        guard let data = try? JSONEncoder().encode(ResultFile(scope: scope, toolID: toolID,
-                                                              fingerprint: identifier, result: result)),
+        guard let data = try? JSONEncoder().encode(ResultFile(scope: scope, toolID: toolID, fingerprint: identifier, result: result)),
               data.count <= policy.maxResultFileBytes + 16 * 1024 else { return nil }
         do {
             #if os(iOS)
@@ -690,8 +661,7 @@ final class ChatHistoryStore: Sendable {
     }
 
     private static func resultFiles(in root: URL) -> [URL] {
-        (try? FileManager.default.contentsOfDirectory(
-            at: root, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]))?
+        (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]))?
             .filter { $0.pathExtension == "tool" } ?? []
     }
 

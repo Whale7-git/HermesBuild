@@ -2,10 +2,8 @@ import Foundation
 
 enum NotificationPreference {
     enum Key: String, CaseIterable {
-        case approval = "hermesNotifyApproval"
-        case finished = "hermesNotifyFinished"
-        case recovery = "hermesNotifyRecovery"
-        case sound = "hermesNotifySound"
+        case approval = "hermesNotifyApproval", finished = "hermesNotifyFinished"
+        case recovery = "hermesNotifyRecovery", sound = "hermesNotifySound"
     }
 
     private static func flag(_ key: Key, fallback: Bool) -> Bool {
@@ -18,14 +16,7 @@ enum NotificationPreference {
     static var finished: Bool { flag(.finished, fallback: true) }
     static var recovery: Bool { flag(.recovery, fallback: true) }
     static var sound: Bool { flag(.sound, fallback: false) }
-
-    static var clarify: Bool { approval }
-
     static var settings: TaskNotificationPlanner.Settings {
-        TaskNotificationPlanner.Settings(
-            approvalEnabled: approval,
-            clarifyEnabled: clarify,
-            finishedEnabled: finished,
-            recoveryEnabled: recovery)
+        TaskNotificationPlanner.Settings(approvalEnabled: approval, clarifyEnabled: approval, finishedEnabled: finished, recoveryEnabled: recovery)
     }
 }

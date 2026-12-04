@@ -27,8 +27,7 @@ enum RuntimeLogStorage {
         do {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             #if os(iOS)
-            try data.write(to: directory.appendingPathComponent(filename),
-                           options: [.atomic, .completeFileProtection])
+            try data.write(to: directory.appendingPathComponent(filename), options: [.atomic, .completeFileProtection])
             #else
             try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
             #endif
@@ -59,22 +58,12 @@ enum RuntimeLogStorage {
 }
 
 struct RuntimeLogScope: Hashable, Codable, Sendable {
-    let instanceID: String
-    let accountScope: String
-    let sessionID: String
-
+    let instanceID, accountScope, sessionID: String
     var key: String { ScopedKey.legacyTuple([instanceID, accountScope, sessionID]) }
-
-    var accountFileKey: String {
-        ScopedKey.legacyDigest(ScopedKey.legacyTupleData([instanceID, accountScope]))
-    }
-
+    var accountFileKey: String { ScopedKey.legacyDigest(ScopedKey.legacyTupleData([instanceID, accountScope])) }
     var scopeFileKey: String { ScopedKey.legacyDigest(Data(key.utf8)) }
 }
 
 enum RuntimeLogUploadPolicy {
-    static let defaultEnabled = false
-    static func shouldSubmit(enabled: Bool, scopeMatches: Bool) -> Bool {
-        enabled && scopeMatches
-    }
+    static func shouldSubmit(enabled: Bool, scopeMatches: Bool) -> Bool { enabled && scopeMatches }
 }

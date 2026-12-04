@@ -18,9 +18,7 @@ struct LocalStoreWriteResult: Equatable, Sendable {
     static let ok = LocalStoreWriteResult(failure: nil)
     var succeeded: Bool { failure == nil }
 
-    static func failed(_ failure: LocalStoreWriteFailure) -> LocalStoreWriteResult {
-        LocalStoreWriteResult(failure: failure)
-    }
+    static func failed(_ failure: LocalStoreWriteFailure) -> LocalStoreWriteResult { LocalStoreWriteResult(failure: failure) }
 }
 
 enum LocalDataKind: String, CaseIterable, Hashable, Sendable {
@@ -94,8 +92,7 @@ struct LocalDataFileStore: Sendable {
     private static let maxDraftBytes = 2 * 1024 * 1024
     private static let maxQueueBytes = 16 * 1024 * 1024
     private static let maxActiveRunBytes = 128 * 1024
-    static let maxCheckpointBytes = 4 * 1024 * 1024
-    static let maxRunArchiveBytes = 16 * 1024 * 1024
+    static let maxCheckpointBytes = 4 * 1024 * 1024, maxRunArchiveBytes = 16 * 1024 * 1024
     private static let maxAttachmentDraftBytes = 48 * 1024 * 1024
 
     let root: URL
@@ -113,8 +110,7 @@ struct LocalDataFileStore: Sendable {
          destinationRemoveVerifier: @escaping DestinationRemoveVerifier = { _ in true }) {
         root = rootDirectory
         self.sessionID = sessionID
-        let scope = StorageScope(instanceID: instanceID, accountScope: accountScope,
-                                 sessionID: sessionID)
+        let scope = StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID)
         scopeHash = scope.sessionHash
         namespaceHash = scope.namespaceHash
         self.destinationReadBackVerifier = destinationReadBackVerifier
@@ -122,30 +118,16 @@ struct LocalDataFileStore: Sendable {
     }
 
     static var defaultRoot: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory,
-                                            in: .userDomainMask).first
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         return base.appendingPathComponent("HermesNativeLocal-v1", isDirectory: true)
     }
 
-    var draftURL: URL {
-        root.appendingPathComponent("draft-\(namespaceHash)-\(scopeHash).json")
-    }
-    var queueURL: URL {
-        root.appendingPathComponent("queue-\(namespaceHash)-\(scopeHash).json")
-    }
-
-    var pendingURL: URL {
-        root.appendingPathComponent("pending-\(namespaceHash)-\(scopeHash).json")
-    }
-
-    var activeRunURL: URL {
-        root.appendingPathComponent("active-run-\(namespaceHash)-\(scopeHash).json")
-    }
-
-    var recoveryIndexURL: URL {
-        root.appendingPathComponent("recovery-index-\(namespaceHash)-\(scopeHash).json")
-    }
+    var draftURL: URL { root.appendingPathComponent("draft-\(namespaceHash)-\(scopeHash).json") }
+    var queueURL: URL { root.appendingPathComponent("queue-\(namespaceHash)-\(scopeHash).json") }
+    var pendingURL: URL { root.appendingPathComponent("pending-\(namespaceHash)-\(scopeHash).json") }
+    var activeRunURL: URL { root.appendingPathComponent("active-run-\(namespaceHash)-\(scopeHash).json") }
+    var recoveryIndexURL: URL { root.appendingPathComponent("recovery-index-\(namespaceHash)-\(scopeHash).json") }
 
     private func ensureRecoveryIndex() -> LocalStoreWriteResult {
         let value = Data(sessionID.utf8)
@@ -171,14 +153,12 @@ struct LocalDataFileStore: Sendable {
 
     static func recoverySessions(instanceID: String, accountScope: String,
                                  rootDirectory: URL = defaultRoot) -> Set<String> {
-        inspectRecoverySessions(instanceID: instanceID, accountScope: accountScope,
-                                rootDirectory: rootDirectory).sessions
+        inspectRecoverySessions(instanceID: instanceID, accountScope: accountScope, rootDirectory: rootDirectory).sessions
     }
 
     static func inspectRecoverySessions(instanceID: String, accountScope: String,
                                         rootDirectory: URL = defaultRoot) -> RecoveryIndexInspection {
-        let namespace = StorageScope(instanceID: instanceID,
-                                     accountScope: accountScope).namespaceHash
+        let namespace = StorageScope(instanceID: instanceID, accountScope: accountScope).namespaceHash
         let prefix = "recovery-index-\(namespace)-"
         var result = RecoveryIndexInspection()
         let names: [String]
@@ -202,8 +182,7 @@ struct LocalDataFileStore: Sendable {
                 result.corruptMarkers += 1
                 continue
             }
-            let store = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
-                sessionID: session, rootDirectory: rootDirectory)
+            let store = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope, sessionID: session, rootDirectory: rootDirectory)
             guard name == store.recoveryIndexURL.lastPathComponent,
                   envelope.scopeHash == store.scopeHash else {
                 result.corruptMarkers += 1
@@ -217,35 +196,22 @@ struct LocalDataFileStore: Sendable {
         return result
     }
 
-    var outcomeURL: URL {
-        root.appendingPathComponent("run-outcome-\(namespaceHash)-\(scopeHash).json")
-    }
+    var outcomeURL: URL { root.appendingPathComponent("run-outcome-\(namespaceHash)-\(scopeHash).json") }
 
-    func loadRunOutcome() -> (value: Data?, result: LocalStoreWriteResult) {
-        resolved(loadData(outcomeURL, maxBytes: 128 * 1024))
-    }
+    func loadRunOutcome() -> (value: Data?, result: LocalStoreWriteResult) { resolved(loadData(outcomeURL, maxBytes: 128 * 1024)) }
 
-    func saveRunOutcome(_ value: Data?) -> LocalStoreWriteResult {
-        update(value, at: outcomeURL, maxBytes: 128 * 1024)
-    }
+    func saveRunOutcome(_ value: Data?) -> LocalStoreWriteResult { update(value, at: outcomeURL, maxBytes: 128 * 1024) }
 
-    var checkpointURL: URL {
-        root.appendingPathComponent("checkpoint-\(namespaceHash)-\(scopeHash).json")
-    }
+    var checkpointURL: URL { root.appendingPathComponent("checkpoint-\(namespaceHash)-\(scopeHash).json") }
 
-    func loadCheckpoint() -> (value: Data?, result: LocalStoreWriteResult) {
-        resolved(loadData(checkpointURL, maxBytes: Self.maxCheckpointBytes))
-    }
+    func loadCheckpoint() -> (value: Data?, result: LocalStoreWriteResult) { resolved(loadData(checkpointURL, maxBytes: Self.maxCheckpointBytes)) }
 
-    func saveCheckpoint(_ value: Data?) -> LocalStoreWriteResult {
-        update(value, at: checkpointURL, maxBytes: Self.maxCheckpointBytes)
-    }
+    func saveCheckpoint(_ value: Data?) -> LocalStoreWriteResult { update(value, at: checkpointURL, maxBytes: Self.maxCheckpointBytes) }
 
     private var runArchivePrefix: String { "run-archive-\(namespaceHash)-" }
 
     func runArchiveURL(runID: String) -> URL {
-        root.appendingPathComponent(
-            runArchivePrefix + ScopedKey.legacyDigest([runID]) + "-" + scopeHash + ".json")
+        root.appendingPathComponent(runArchivePrefix + ScopedKey.legacyDigest([runID]) + "-" + scopeHash + ".json")
     }
 
     private func runArchiveFiles() throws -> [URL] {
@@ -309,47 +275,37 @@ struct LocalDataFileStore: Sendable {
 
     private var gatewayOutputPrefix: String { "gateway-output-\(namespaceHash)-" }
     func gatewayOutputURL(runID: String) -> URL {
-        root.appendingPathComponent(
-            gatewayOutputPrefix + ScopedKey.legacyDigest([runID]) + "-" + scopeHash + ".json")
+        root.appendingPathComponent(gatewayOutputPrefix + ScopedKey.legacyDigest([runID]) + "-" + scopeHash + ".json")
     }
 
     func loadGatewayOutput(runID: String) -> (value: String?, result: LocalStoreWriteResult) {
-        resolved(loadString(gatewayOutputURL(runID: runID),
-                            maxBytes: Self.maxRunArchiveBytes))
+        resolved(loadString(gatewayOutputURL(runID: runID), maxBytes: Self.maxRunArchiveBytes))
     }
 
     func saveGatewayOutput(runID: String, text: String) -> LocalStoreWriteResult {
         guard !runID.isEmpty, !text.isEmpty else { return .failed(.encoding) }
         let old = loadGatewayOutput(runID: runID)
         guard old.result.succeeded else { return old.result }
-        if let previous = old.value {
-            return previous == text ? .ok : .failed(.corruptFile)
-        }
-        return save(Data(text.utf8), to: gatewayOutputURL(runID: runID),
-                    maxBytes: Self.maxRunArchiveBytes)
+        if let previous = old.value { return previous == text ? .ok : .failed(.corruptFile) }
+        return save(Data(text.utf8), to: gatewayOutputURL(runID: runID), maxBytes: Self.maxRunArchiveBytes)
     }
 
-    func removeGatewayOutput(runID: String) -> LocalStoreWriteResult {
-        remove(gatewayOutputURL(runID: runID))
-    }
+    func removeGatewayOutput(runID: String) -> LocalStoreWriteResult { remove(gatewayOutputURL(runID: runID)) }
 
     private var outboxAttachmentPrefix: String { "outbox-attachment-\(namespaceHash)-" }
 
     func outboxAttachmentURL(turnID: String) -> URL {
-        root.appendingPathComponent(
-            outboxAttachmentPrefix + ScopedKey.legacyDigest([turnID]) + "-" + scopeHash + ".json")
+        root.appendingPathComponent(outboxAttachmentPrefix + ScopedKey.legacyDigest([turnID]) + "-" + scopeHash + ".json")
     }
 
     func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
         guard !turnID.isEmpty else { return (nil, .failed(.encoding)) }
-        return resolved(loadData(outboxAttachmentURL(turnID: turnID),
-                                 maxBytes: Self.maxAttachmentDraftBytes))
+        return resolved(loadData(outboxAttachmentURL(turnID: turnID), maxBytes: Self.maxAttachmentDraftBytes))
     }
 
     func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
         guard !turnID.isEmpty else { return .failed(.encoding) }
-        return update(value, at: outboxAttachmentURL(turnID: turnID),
-                      maxBytes: Self.maxAttachmentDraftBytes)
+        return update(value, at: outboxAttachmentURL(turnID: turnID), maxBytes: Self.maxAttachmentDraftBytes)
     }
 
     func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
@@ -360,9 +316,7 @@ struct LocalDataFileStore: Sendable {
         let names: [String]
         do {
             names = try FileManager.default.contentsOfDirectory(atPath: root.path)
-        } catch {
-            return Self.isMissingFile(error) ? ([:], .ok) : ([:], .failed(.diskWrite))
-        }
+        } catch { return Self.isMissingFile(error) ? ([:], .ok) : ([:], .failed(.diskWrite)) }
         var values: [String: Data] = [:]
         for name in names where name.hasPrefix(outboxAttachmentPrefix) &&
             name.hasSuffix("-" + scopeHash + ".json") {
@@ -379,13 +333,9 @@ struct LocalDataFileStore: Sendable {
         return (values, .ok)
     }
 
-    var attachmentDraftURL: URL {
-        root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json")
-    }
+    var attachmentDraftURL: URL { root.appendingPathComponent("attachments-\(namespaceHash)-\(scopeHash).json") }
 
-    func loadActiveRun() -> (value: Data?, result: LocalStoreWriteResult) {
-        resolved(loadData(activeRunURL, maxBytes: Self.maxActiveRunBytes))
-    }
+    func loadActiveRun() -> (value: Data?, result: LocalStoreWriteResult) { resolved(loadData(activeRunURL, maxBytes: Self.maxActiveRunBytes)) }
 
     func saveActiveRun(_ value: Data?) -> LocalStoreWriteResult {
         guard let value else {
@@ -402,13 +352,9 @@ struct LocalDataFileStore: Sendable {
         resolved(loadData(attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes))
     }
 
-    func saveAttachmentDraft(_ value: Data?) -> LocalStoreWriteResult {
-        update(value, at: attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes)
-    }
+    func saveAttachmentDraft(_ value: Data?) -> LocalStoreWriteResult { update(value, at: attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes) }
 
-    func loadPending() -> (value: Data?, result: LocalStoreWriteResult) {
-        resolved(loadData(pendingURL, maxBytes: Self.maxQueueBytes))
-    }
+    func loadPending() -> (value: Data?, result: LocalStoreWriteResult) { resolved(loadData(pendingURL, maxBytes: Self.maxQueueBytes)) }
 
     func savePending(_ value: Data?) -> LocalStoreWriteResult {
         guard let value else {
@@ -421,13 +367,9 @@ struct LocalDataFileStore: Sendable {
         return save(value, to: pendingURL, maxBytes: Self.maxQueueBytes)
     }
 
-    func loadDraft() -> (value: String?, result: LocalStoreWriteResult) {
-        resolved(loadString(draftURL, maxBytes: Self.maxDraftBytes))
-    }
+    func loadDraft() -> (value: String?, result: LocalStoreWriteResult) { resolved(loadString(draftURL, maxBytes: Self.maxDraftBytes)) }
 
-    func loadQueue() -> (value: Data?, result: LocalStoreWriteResult) {
-        resolved(loadData(queueURL, maxBytes: Self.maxQueueBytes))
-    }
+    func loadQueue() -> (value: Data?, result: LocalStoreWriteResult) { resolved(loadData(queueURL, maxBytes: Self.maxQueueBytes)) }
 
     func validate() -> LocalStoreWriteResult {
         let draft = loadDraft().result
@@ -441,32 +383,23 @@ struct LocalDataFileStore: Sendable {
     }
 
     func saveDraft(_ value: String) -> LocalStoreWriteResult {
-        guard let data = value.data(using: .utf8) else {
-            return .failed(.encoding)
-        }
+        guard let data = value.data(using: .utf8) else { return .failed(.encoding) }
         return save(data, to: draftURL, maxBytes: Self.maxDraftBytes)
     }
 
-    func saveQueue(_ value: Data?) -> LocalStoreWriteResult {
-        update(value, at: queueURL, maxBytes: Self.maxQueueBytes)
-    }
+    func saveQueue(_ value: Data?) -> LocalStoreWriteResult { update(value, at: queueURL, maxBytes: Self.maxQueueBytes) }
 
     func removeDraft() -> LocalStoreWriteResult { remove(draftURL) }
 
     func remove() -> LocalStoreWriteResult {
-        let fixed = removeSequentially([
-            draftURL, queueURL, pendingURL, activeRunURL, attachmentDraftURL,
-            checkpointURL, recoveryIndexURL, outcomeURL
-        ])
+        let fixed = removeSequentially([draftURL, queueURL, pendingURL, activeRunURL, attachmentDraftURL, checkpointURL, recoveryIndexURL, outcomeURL])
         guard fixed.succeeded else { return fixed }
         guard let archives = try? runArchiveFiles() else { return .failed(.diskWrite) }
         let archiveResult = removeSequentially(archives)
         guard archiveResult.succeeded else { return archiveResult }
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: root.path) }
-        catch {
-            return Self.isMissingFile(error) ? .ok : .failed(.diskWrite)
-        }
+        catch { return Self.isMissingFile(error) ? .ok : .failed(.diskWrite) }
         let scoped = names.filter {
             ($0.hasPrefix(gatewayOutputPrefix) || $0.hasPrefix(outboxAttachmentPrefix))
                 && $0.hasSuffix("-" + scopeHash + ".json")
@@ -476,15 +409,12 @@ struct LocalDataFileStore: Sendable {
 
     static func removeAll(instanceID: String, accountScope: String,
                           rootDirectory: URL) -> LocalStoreWriteResult {
-        let target = StorageScope(instanceID: instanceID,
-                                  accountScope: accountScope).namespaceHash
+        let target = StorageScope(instanceID: instanceID, accountScope: accountScope).namespaceHash
         let manager = FileManager.default
         guard manager.fileExists(atPath: rootDirectory.path) else { return .ok }
         do {
             _ = try manager.contentsOfDirectory(atPath: rootDirectory.path)
-        } catch {
-            return .failed(.diskWrite)
-        }
+        } catch { return .failed(.diskWrite) }
         guard let urls = try? manager.contentsOfDirectory(
             at: rootDirectory, includingPropertiesForKeys: [.fileSizeKey],
             options: [.skipsHiddenFiles]) else { return .failed(.diskWrite) }
@@ -492,25 +422,19 @@ struct LocalDataFileStore: Sendable {
         for url in urls where Self.belongs(url, to: target) {
             do {
                 try manager.removeItem(at: url)
-            } catch {
-                failure = .diskWrite
-            }
+            } catch { failure = .diskWrite }
         }
         return failure.map(LocalStoreWriteResult.failed) ?? .ok
     }
 
     static func statistics(instanceID: String, accountScope: String,
                            rootDirectory: URL) -> Statistics {
-        let target = StorageScope(instanceID: instanceID,
-                                  accountScope: accountScope).namespaceHash
+        let target = StorageScope(instanceID: instanceID, accountScope: accountScope).namespaceHash
         let manager = FileManager.default
         let names: [String]
         do {
             names = try manager.contentsOfDirectory(atPath: rootDirectory.path)
-        } catch {
-            return Statistics(files: 0, payloadBytes: 0, corruptFiles: 0,
-                              directoryUnreadable: !isMissingFile(error))
-        }
+        } catch { return Statistics(files: 0, payloadBytes: 0, corruptFiles: 0, directoryUnreadable: !isMissingFile(error)) }
         var files = 0
         var bytes: Int64 = 0
         var corrupt = 0
@@ -537,7 +461,7 @@ struct LocalDataFileStore: Sendable {
             ("checkpoint", maxCheckpointBytes), ("recovery-index", 16 * 1024),
             ("run-outcome", 128 * 1024), ("run-archive", maxRunArchiveBytes),
             ("gateway-output", maxRunArchiveBytes), ("outbox-attachment", maxAttachmentDraftBytes)
-        ]
+       ]
         return types.first { name.hasPrefix($0.0 + "-" + namespace + "-") }?.1
     }
 
@@ -553,34 +477,25 @@ struct LocalDataFileStore: Sendable {
         let directory = url.deletingLastPathComponent()
         do {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            return .failed(.diskWrite)
-        }
+        } catch { return .failed(.diskWrite) }
         var directoryURL = directory
         var excluded = URLResourceValues()
         excluded.isExcludedFromBackup = true
         #if os(iOS)
         do {
             try directoryURL.setResourceValues(excluded)
-        } catch {
-            return .failed(.backupProtection)
-        }
+        } catch { return .failed(.backupProtection) }
         #else
         try? directoryURL.setResourceValues(excluded)
         #endif
 
-        let envelope = Envelope(version: Self.version, scopeHash: scopeHash,
-                                namespaceHash: namespaceHash, payload: payload)
+        let envelope = Envelope(version: Self.version, scopeHash: scopeHash, namespaceHash: namespaceHash, payload: payload)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let encoded = try? encoder.encode(envelope) else {
-            return .failed(.encoding)
-        }
-        let temporary = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard let encoded = try? encoder.encode(envelope) else { return .failed(.encoding) }
+        let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         defer { try? manager.removeItem(at: temporary) }
-        let backup = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).backup")
+        let backup = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).backup")
         var keepBackup = false
         var previousEncoded: Data?
         defer {
@@ -609,20 +524,14 @@ struct LocalDataFileStore: Sendable {
                           Self.readEnvelope(backup, maxBytes: maxBytes)?.scopeHash == scopeHash else {
                         return .failed(.diskWrite)
                     }
-                } else {
-                    previousEncoded = nil
-                }
+                } else { previousEncoded = nil }
             }
             #if os(Linux)
-            guard Glibc.rename(temporary.path, url.path) == 0 else {
-                return .failed(.diskWrite)
-            }
+            guard Glibc.rename(temporary.path, url.path) == 0 else { return .failed(.diskWrite) }
             #else
             if manager.fileExists(atPath: url.path) {
                 _ = try manager.replaceItemAt(url, withItemAt: temporary)
-            } else {
-                try manager.moveItem(at: temporary, to: url)
-            }
+            } else { try manager.moveItem(at: temporary, to: url) }
             #endif
             let committedData = try? Data(contentsOf: url)
             let committedEnvelope = Self.readEnvelope(url, maxBytes: maxBytes)
@@ -636,9 +545,7 @@ struct LocalDataFileStore: Sendable {
                         let preserved = Self.preserveBackup(backup, for: url, in: directory)
                         keepBackup = preserved || manager.fileExists(atPath: backup.path)
                     }
-                } else {
-                    try? manager.removeItem(at: url)
-                }
+                } else { try? manager.removeItem(at: url) }
                 return .failed(.diskWrite)
             }
             return .ok
@@ -657,22 +564,18 @@ struct LocalDataFileStore: Sendable {
     static func preserveBackup(_ backup: URL, for url: URL, in directory: URL) -> Bool {
         let manager = FileManager.default
         guard manager.fileExists(atPath: backup.path) else { return false }
-        let recovery = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).recovery")
+        let recovery = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).recovery")
         do {
             try manager.moveItem(at: backup, to: recovery)
             return true
-        } catch {
-            return false
-        }
+        } catch { return false }
     }
 
     private static func restoreCommittedValue(
         _ value: Data, to url: URL, directory: URL
-    ) -> Bool {
+   ) -> Bool {
         let manager = FileManager.default
-        let restore = directory.appendingPathComponent(
-            ".\(url.lastPathComponent).\(UUID().uuidString).restore")
+        let restore = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).restore")
         defer { try? manager.removeItem(at: restore) }
         do {
             try value.write(to: restore, options: [])
@@ -682,14 +585,10 @@ struct LocalDataFileStore: Sendable {
             #else
             if manager.fileExists(atPath: url.path) {
                 _ = try manager.replaceItemAt(url, withItemAt: restore)
-            } else {
-                try manager.moveItem(at: restore, to: url)
-            }
+            } else { try manager.moveItem(at: restore, to: url) }
             #endif
             return (try? Data(contentsOf: url)) == value
-        } catch {
-            return false
-        }
+        } catch { return false }
     }
 
     private func resolved<T>(_ loaded: Loaded<T>) -> (value: T?, result: LocalStoreWriteResult) {
@@ -717,12 +616,8 @@ struct LocalDataFileStore: Sendable {
         let manager = FileManager.default
         do {
             let attributes = try manager.attributesOfItem(atPath: url.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular else {
-                return .failed(.diskWrite)
-            }
-            guard destinationRemoveVerifier(url) else {
-                return .failed(.diskWrite)
-            }
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { return .failed(.diskWrite) }
+            guard destinationRemoveVerifier(url) else { return .failed(.diskWrite) }
             try manager.removeItem(at: url)
         } catch {
             guard Self.isMissingFile(error) else { return .failed(.diskWrite) }
@@ -753,9 +648,7 @@ struct LocalDataFileStore: Sendable {
             do {
                 _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
                 return .missing
-            } catch {
-                return Self.isMissingFile(error) ? .missing : .invalid
-            }
+            } catch { return Self.isMissingFile(error) ? .missing : .invalid }
         }
         guard let envelope = Self.readEnvelope(url, maxBytes: maxBytes),
               envelope.version == Self.version,

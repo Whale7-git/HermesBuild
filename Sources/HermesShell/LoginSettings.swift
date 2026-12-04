@@ -15,49 +15,25 @@ struct LoginView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     VStack(alignment: .leading, spacing: 16) {
-                        HermesLogo(size: 56)
-                            .padding(.bottom, 12)
-                        Text("验证网关连接。")
-                            .font(.system(.largeTitle, design: .default, weight: .semibold))
-                            .tracking(-1)
-                        Text("更新此实例的 API 密钥，继续连接。")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        HermesLogo(size: 56).padding(.bottom, 12)
+                        Text("验证网关连接。").font(.system(.largeTitle, design: .default, weight: .semibold)).tracking(-1)
+                        Text("更新此实例的 API 密钥，继续连接。").font(.subheadline).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 14) {
                         instanceSelector
                         if let baseURL = activeInstance?.baseURL {
-                            Text(baseURL)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
+                            Text(baseURL).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        SecureField("网关 API 密钥", text: $password)
-                            .font(.body)
-                            .textContentType(nil)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($passwordFocused)
-                            .submitLabel(.go)
-                            .onSubmit { submit() }
-                            .padding(16)
-                            .background(AppTheme.softFill,
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        SecureField("网关 API 密钥", text: $password).font(.body).textContentType(nil).textInputAutocapitalization(.never)
+                            .autocorrectionDisabled().focused($passwordFocused).submitLabel(.go).onSubmit { submit() }.padding(16)
+                            .background(AppTheme.softFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         if let error = errorDisplay {
                             VStack(alignment: .leading, spacing: 4) {
-                                Label(error.message, systemImage: error.systemImage)
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(.red)
+                                Label(error.message, systemImage: error.systemImage).font(.footnote.weight(.medium)).foregroundStyle(.red)
                                     .fixedSize(horizontal: false, vertical: true)
-                                if let detail = error.detail {
-                                    Text(detail)
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            .accessibilityElement(children: .combine)
+                                if let detail = error.detail { Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                            }.accessibilityElement(children: .combine)
                         }
                         Button(action: submit) {
                             HStack(spacing: 10) {
@@ -65,82 +41,50 @@ struct LoginView: View {
                                 Text(busy ? "正在验证…" : "保存并连接")
                                 if !busy { Image(systemName: "arrow.right") }
                             }
-                        }
-                        .buttonStyle(HermesPrimaryButtonStyle())
-                        .disabled(password.isEmpty || busy)
+                        }.buttonStyle(HermesPrimaryButtonStyle()).disabled(password.isEmpty || busy)
                     }
-                    Text("网关密钥保存在本机系统钥匙串，不会显示现有密钥。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(3)
-                }
-                .frame(maxWidth: 480, alignment: .leading)
-                .padding(.horizontal, 28)
-                .padding(.top, 16)
-                .padding(.bottom, 32)
+                    Text("网关密钥保存在本机系统钥匙串，不会显示现有密钥。").font(.caption).foregroundStyle(.secondary).lineSpacing(3)
+                }.frame(maxWidth: 480, alignment: .leading).padding(.horizontal, 28).padding(.top, 16).padding(.bottom, 32)
                 .frame(maxWidth: .infinity)
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(AppTheme.canvas)
-            .navigationTitle("网关凭证")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            }.scrollDismissesKeyboard(.interactively).background(AppTheme.canvas).navigationTitle("网关凭证")
+            .navigationBarTitleDisplayMode(.inline).toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("稍后登录") { app.needsLogin = false }
-                        .accessibilityLabel("稍后登录，关闭登录页")
+                    Button("稍后登录") { app.needsLogin = false }.accessibilityLabel("稍后登录，关闭登录页")
                 }
-            }
-            .onChange(of: app.errorText) { _, _ in
+            }.onChange(of: app.errorText) { _, _ in
                 announceErrorIfNeeded()
-            }
-            .onChange(of: app.active.id) { _, _ in
+            }.onChange(of: app.active.id) { _, _ in
                 cancelLogin()
                 password = ""
                 lastAnnouncedError = nil
-            }
-            .onDisappear { cancelLogin() }
+            }.onDisappear { cancelLogin() }
         }
     }
 
     // MARK: - 实例
 
-    private var activeInstance: HermesInstance? {
-        app.instances.indices.contains(app.activeIndex) ? app.instances[app.activeIndex] : nil
-    }
+    private var activeInstance: HermesInstance? { app.instances.indices.contains(app.activeIndex) ? app.instances[app.activeIndex] : nil }
 
     @ViewBuilder
     private var instanceSelector: some View {
         if app.instances.isEmpty {
-            Label("未配置实例", systemImage: "server.rack")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            Label("未配置实例", systemImage: "server.rack").font(.footnote).foregroundStyle(.secondary)
         } else {
             Menu {
                 ForEach(Array(app.instances.enumerated()), id: \.offset) { index, instance in
                     Button {
                         switchInstance(to: index)
                     } label: {
-                        Label("\(instance.name) · \(instance.baseURL)",
-                              systemImage: index == app.activeIndex ? "checkmark" : "server.rack")
-                    }
-                    .accessibilityLabel("\(instance.name)，\(instance.baseURL)")
-                    .accessibilityAddTraits(index == app.activeIndex ? .isSelected : [])
+                        Label("\(instance.name) · \(instance.baseURL)", systemImage: index == app.activeIndex ? "checkmark" : "server.rack")
+                    }.accessibilityLabel("\(instance.name)，\(instance.baseURL)").accessibilityAddTraits(index == app.activeIndex ? .isSelected : [])
                 }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "server.rack").foregroundStyle(AppTheme.accent)
                     Text(activeInstance?.name ?? "选择实例").fontWeight(.medium)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .font(.footnote)
-                .frame(minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("切换实例")
-            .accessibilityValue("当前 \(activeInstance?.name ?? "未配置实例")")
-            .accessibilityHint("展开实例列表，选择要登录的实例")
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2).foregroundStyle(.secondary)
+                }.font(.footnote).frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.accessibilityLabel("切换实例").accessibilityValue("当前 \(activeInstance?.name ?? "未配置实例")").accessibilityHint("展开实例列表，选择要登录的实例")
         }
     }
 
@@ -162,17 +106,13 @@ struct LoginView: View {
     private static let networkHints = [
         "网络", "超时", "连接", "断开", "互联网",
         "network", "timeout", "timed out", "connection", "offline", "internet", "socket", "ssl", "tls"
-    ]
+   ]
 
     private var errorDisplay: LoginErrorDisplay? {
-        guard let raw = app.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
-        }
+        guard let raw = app.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let looksNetwork = !app.needsLogin
             || Self.networkHints.contains { raw.range(of: $0, options: .caseInsensitive) != nil }
-        if looksNetwork {
-            return LoginErrorDisplay(message: "网络异常，可稍后重试", detail: raw, systemImage: "wifi.exclamationmark")
-        }
+        if looksNetwork { return LoginErrorDisplay(message: "网络异常，可稍后重试", detail: raw, systemImage: "wifi.exclamationmark") }
         return LoginErrorDisplay(message: raw, detail: nil, systemImage: "exclamationmark.circle")
     }
 
@@ -201,9 +141,7 @@ struct LoginView: View {
             busy = false
             if !app.needsLogin {
                 password = ""
-            } else {
-                announceErrorIfNeeded(force: true)
-            }
+            } else { announceErrorIfNeeded(force: true) }
         }
     }
 
@@ -227,9 +165,7 @@ struct SettingsView: View {
     @State private var localDataStatisticsReady = false
     @State private var localDataStatisticsTicket = UUID()
 
-    private var localDataHealthy: Bool {
-        localDataStatisticsReady && !localDataDirectoryUnreadable && localDataCorruptFiles == 0
-    }
+    private var localDataHealthy: Bool { localDataStatisticsReady && !localDataDirectoryUnreadable && localDataCorruptFiles == 0 }
     @AppStorage("chatReturnSends") private var returnSends = true
     @State private var exportedLogText = ""
     @State private var activeSheet: SettingsSheet?
@@ -253,23 +189,16 @@ struct SettingsView: View {
                         HStack(spacing: 4) {
                             Button { app.switchTo(index) } label: {
                                 HStack(spacing: 12) {
-                                    Image(systemName: "server.rack")
-                                        .font(.body)
-                                        .foregroundStyle(index == app.activeIndex ? AppTheme.accent : Color.secondary)
-                                        .frame(width: 24)
+                                    Image(systemName: "server.rack").font(.body)
+                                        .foregroundStyle(index == app.activeIndex ? AppTheme.accent : Color.secondary).frame(width: 24)
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(instance.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
                                         Text(instance.baseURL).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                                     }
                                     Spacer(minLength: 4)
-                                    if index == app.activeIndex {
-                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent)
-                                    }
-                                }
-                                .padding(.vertical, 4)
-                                .frame(minHeight: 52)
-                            }
-                            .accessibilityAddTraits(index == app.activeIndex ? .isSelected : [])
+                                    if index == app.activeIndex { Image(systemName: "checkmark.circle.fill").foregroundStyle(AppTheme.accent) }
+                                }.padding(.vertical, 4).frame(minHeight: 52)
+                            }.accessibilityAddTraits(index == app.activeIndex ? .isSelected : [])
 
                             Menu {
                                 Button {
@@ -277,36 +206,23 @@ struct SettingsView: View {
                                 } label: { Label("编辑实例", systemImage: "pencil") }
                                 Button(role: .destructive) {
                                     pendingRemoval = instance.id
-                                } label: { Label("移除实例", systemImage: "trash") }
-                                    .disabled(!app.canDeleteInstance)
-                                if !app.canDeleteInstance {
-                                    Text("至少保留一个实例")
-                                }
+                                } label: { Label("移除实例", systemImage: "trash") }.disabled(!app.canDeleteInstance)
+                                if !app.canDeleteInstance { Text("至少保留一个实例") }
                             } label: {
-                                Image(systemName: "ellipsis.circle")
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 44, height: 44)
+                                Image(systemName: "ellipsis.circle").font(.body).foregroundStyle(.secondary).frame(width: 44, height: 44)
                                     .contentShape(Rectangle())
-                            }
-                            .accessibilityLabel("「\(instance.name)」的更多操作")
-                            .accessibilityHint(app.canDeleteInstance ? "可编辑或移除该实例" : "可编辑该实例；至少保留一个实例")
-                            .confirmationDialog("移除「\(instance.name)」？",
+                            }.accessibilityLabel("「\(instance.name)」的更多操作")
+                            .accessibilityHint(app.canDeleteInstance ? "可编辑或移除该实例" : "可编辑该实例；至少保留一个实例").confirmationDialog("移除「\(instance.name)」？",
                                                 isPresented: removalBinding(for: instance),
                                                 titleVisibility: .visible) {
-                                Button("移除实例", role: .destructive) {
-                                    removeInstance(id: instance.id)
-                                }
+                                Button("移除实例", role: .destructive) { removeInstance(id: instance.id) }
                                 Button("取消", role: .cancel) { pendingRemoval = nil }
-                            } message: {
-                                Text("会同时删除该实例的本地历史缓存、草稿与消息队列。此操作无法撤销，只有服务端会话不受影响。")
-                            }
+                            } message: { Text("会同时删除该实例的本地历史缓存、草稿与消息队列。此操作无法撤销，只有服务端会话不受影响。") }
                         }
                     }
                     Button {
                         activeSheet = .addInstance
-                    } label: { Label("添加实例", systemImage: "plus.circle") }
-                        .frame(minHeight: 44)
+                    } label: { Label("添加实例", systemImage: "plus.circle") }.frame(minHeight: 44)
                 } header: { Text("连接的实例") }
                   footer: { Text("点选切换实例；右侧菜单可编辑名称、地址及网关密钥，或移除实例。至少保留一个。") }
     }
@@ -329,28 +245,19 @@ struct SettingsView: View {
     private var localSettings: some View {
                 Section {
                     HStack(spacing: 12) {
-                        Image(systemName: !localDataStatisticsReady ? "clock"
-                              : (localDataHealthy ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"))
-                            .foregroundStyle(!localDataStatisticsReady ? Color.secondary
-                                             : (localDataHealthy ? AppTheme.success : AppTheme.warning))
+                        Image(systemName: !localDataStatisticsReady ? "clock" : (localDataHealthy ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"))
+                            .foregroundStyle(!localDataStatisticsReady ? Color.secondary : (localDataHealthy ? AppTheme.success : AppTheme.warning))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(!localDataStatisticsReady ? "正在检查本地数据"
-                                 : (localDataHealthy ? "草稿与队列已保护" : "本地数据需要检查"))
-                                .font(.subheadline.weight(.medium))
+                            Text(!localDataStatisticsReady ? "正在检查本地数据" : (localDataHealthy ? "草稿与队列已保护" : "本地数据需要检查")).font(.subheadline.weight(.medium))
                             Text(!localDataStatisticsReady ? "正在读取当前账号的本地记录。"
                                  : (localDataDirectoryUnreadable ? "存储目录暂不可读，不能确认记录完整性。"
                                     : (localDataHealthy
                                        ? "当前账号 \(localDataFiles) 个文件；写入后会回读验证。"
-                                       : "发现 \(localDataCorruptFiles) 个无法验证的文件。进入会话的恢复中心查看。")))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                       : "发现 \(localDataCorruptFiles) 个无法验证的文件。进入会话的恢复中心查看。"))).font(.caption).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                    }
-                    .padding(.vertical, 3)
-                    LabeledContent("本地草稿与队列",
-                                   value: ByteCountFormatter.string(fromByteCount: localDataBytes,
-                                                                   countStyle: .file))
+                    }.padding(.vertical, 3)
+                    LabeledContent("本地草稿与队列", value: ByteCountFormatter.string(fromByteCount: localDataBytes, countStyle: .file))
                 } header: { Text("本地数据") }
                   footer: { Text("草稿和消息队列保存在受保护的应用数据目录，排除系统备份；正文不会写入诊断日志。") }
     }
@@ -358,22 +265,16 @@ struct SettingsView: View {
     private var accountSettings: some View {
                 Section("账号") {
                     LabeledContent("网关认证") {
-                        Text(app.needsInstanceSetup ? "需要配置 Gateway" :
-                             (app.needsLogin ? "需要更新密钥" : "使用 API 密钥"))
+                        Text(app.needsInstanceSetup ? "需要配置 Gateway" : (app.needsLogin ? "需要更新密钥" : "使用 API 密钥"))
                             .foregroundStyle(app.needsLogin ? Color.secondary : AppTheme.success)
                     }
-                    Button { app.needsLogin = true } label: {
-                        Label("更新网关密钥", systemImage: "key")
-                    }
+                    Button { app.needsLogin = true } label: { Label("更新网关密钥", systemImage: "key") }
                     Button { Task { await app.refresh() } } label: { Label("刷新会话", systemImage: "arrow.clockwise") }
                     Button { app.clearAllCompletions() } label: {
                         Label("清除会话完成标记", systemImage: "checkmark.circle")
-                    }
-                    .disabled(app.completedSessionIDs.isEmpty)
+                    }.disabled(app.completedSessionIDs.isEmpty)
                     if let warning = app.credentialWarning {
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(AppTheme.warning)
+                        Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(AppTheme.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -383,32 +284,25 @@ struct SettingsView: View {
                 Section {
                     NavigationLink("体验诊断") { ChatPerformanceView() }
                     if logScopes.isEmpty {
-                        Text("暂无日志。发一条消息或上传附件后回来查看。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text("暂无日志。发一条消息或上传附件后回来查看。").font(.caption).foregroundStyle(.secondary)
                     } else {
                         Picker("日志分区", selection: Binding(
                             get: { selectedLogScope ?? logScopes[0].key },
                             set: { selectedLogScope = $0 }
-                        )) {
+                       )) {
                             ForEach(logScopes) { scope in
                                 Text("\(scope.label)（\(scope.entryCount)）").tag(scope.key)
                             }
-                        }
-                        .pickerStyle(.menu)
+                        }.pickerStyle(.menu)
                     }
                     Button {
                         showSelectedLog()
-                    } label: { Label("查看所选日志", systemImage: "doc.text.magnifyingglass") }
-                    .disabled(logScopes.isEmpty)
+                    } label: { Label("查看所选日志", systemImage: "doc.text.magnifyingglass") }.disabled(logScopes.isEmpty)
                     Button { exportLogFile() } label: {
                         Label("导出日志文件…", systemImage: "square.and.arrow.up")
-                    }
-                    .disabled(logScopes.isEmpty)
+                    }.disabled(logScopes.isEmpty)
                     if !localLogFiles.isEmpty {
-                        Button { shareLocalSnapshot(localLogFiles[0]) } label: {
-                            Label("分享失败留底（最近 \(localLogFiles.count) 份）", systemImage: "tray.and.arrow.up")
-                        }
+                        Button { shareLocalSnapshot(localLogFiles[0]) } label: { Label("分享失败留底（最近 \(localLogFiles.count) 份）", systemImage: "tray.and.arrow.up") }
                     }
                 } header: { Text("诊断") }
                   footer: { Text("体验诊断默认关闭，只记录有上限的性能数字，不记录正文、会话标识、地址或凭据；报告不会自动上传。日志只保存在本机，导出后由你决定是否分享。开启后会周期采样帧耗时，采样本身会略微影响流畅度。") }
@@ -420,17 +314,13 @@ struct SettingsView: View {
                         HStack {
                             ProgressView()
                             Spacer()
-                        }
-                        .frame(minHeight: 44)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("正在清除本地历史缓存")
+                        }.frame(minHeight: 44).accessibilityElement(children: .ignore).accessibilityLabel("正在清除本地历史缓存")
                     } else {
                         Button(role: .destructive) {
                             showClearHistoryConfirm = true
                         } label: {
                             Text("清除本地历史缓存").foregroundStyle(AppTheme.danger)
-                        }
-                        .frame(minHeight: 44)
+                        }.frame(minHeight: 44)
                     }
                 } header: { Text("危险操作") }
                   footer: { Text("移除实例会同时删除该实例的本地历史缓存、草稿与消息队列。这些都无法撤销，只有服务端会话不受影响。") }
@@ -449,12 +339,8 @@ struct SettingsView: View {
     private var notificationSettings: some View {
         Section {
             if notificationAuthStatus == .denied {
-                Label("iOS 系统通知已关闭；下面的偏好仍会保存，但暂时无法发出提醒。",
-                      systemImage: "bell.slash.fill")
-                    .font(.footnote)
-                    .foregroundStyle(AppTheme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isStaticText)
+                Label("iOS 系统通知已关闭；下面的偏好仍会保存，但暂时无法发出提醒。", systemImage: "bell.slash.fill").font(.footnote).foregroundStyle(AppTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isStaticText)
             }
             Toggle("等待你确认", isOn: $notifyApproval)
             Toggle("后台处理完成", isOn: $notifyFinished)
@@ -469,25 +355,19 @@ struct SettingsView: View {
                 if notificationAuthStatus == .notDetermined {
                     Button("启用系统通知权限") {
                         Task { await updateNotificationAuthorization(requestIfNeeded: true) }
-                    }
-                    .font(.footnote.weight(.semibold))
+                    }.font(.footnote.weight(.semibold))
                 }
                 if notificationAuthStatus == .denied {
-                    Button("通知权限未开启，前往系统设置") { openNotificationSystemSettings() }
-                        .font(.footnote.weight(.semibold))
+                    Button("通知权限未开启，前往系统设置") { openNotificationSystemSettings() }.font(.footnote.weight(.semibold))
                 }
             }
-        }
-        .task { await updateNotificationAuthorization() }
-        .onChange(of: notificationPreferenceValues) { old, new in
+        }.task { await updateNotificationAuthorization() }.onChange(of: notificationPreferenceValues) { old, new in
             guard zip(old, new).contains(where: { !$0.0 && $0.1 }) else { return }
             Task { await updateNotificationAuthorization(requestIfNeeded: true) }
         }
     }
 
-    private var notificationPreferenceValues: [Bool] {
-        [notifyApproval, notifyFinished, notifyRecovery]
-    }
+    private var notificationPreferenceValues: [Bool] { [notifyApproval, notifyFinished, notifyRecovery] }
 
     private var notificationAuthorizationLabel: String {
         switch notificationAuthStatus {
@@ -500,9 +380,7 @@ struct SettingsView: View {
 
     private func updateNotificationAuthorization(requestIfNeeded: Bool = false) async {
         var status = await SystemNotificationDeliverer.shared.authorizationStatus()
-        if requestIfNeeded && status == .notDetermined {
-            status = await SystemNotificationDeliverer.shared.requestAuthorization()
-        }
+        if requestIfNeeded && status == .notDetermined { status = await SystemNotificationDeliverer.shared.requestAuthorization() }
         notificationAuthStatus = status
     }
 
@@ -514,14 +392,10 @@ struct SettingsView: View {
     }
 
     private func settingsPage<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        Form { content() }
-            .scrollContentBackground(.hidden).background(AppTheme.canvas)
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+        Form { content() }.scrollContentBackground(.hidden).background(AppTheme.canvas)
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { app.showSettings = false }
-                        .fontWeight(.medium)
-                        .accessibilityIdentifier("HermesSettingsDismiss")
+                    Button("完成") { app.showSettings = false }.fontWeight(.medium).accessibilityIdentifier("HermesSettingsDismiss")
                 }
             }
     }
@@ -534,11 +408,9 @@ struct SettingsView: View {
                         HermesLogo(size: 48)
                         VStack(alignment: .leading, spacing: 5) {
                             Text("Hermes").font(.title3.weight(.semibold))
-                            Text("版本 \(AppTheme.version) · \(AppTheme.build)")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text("版本 \(AppTheme.version) · \(AppTheme.build)").font(.caption).foregroundStyle(.secondary)
                         }
-                    }
-                    .padding(.vertical, 8)
+                    }.padding(.vertical, 8)
                 } header: { Text("关于") }
                   footer: {
                       VStack(alignment: .leading, spacing: 4) {
@@ -558,10 +430,7 @@ struct SettingsView: View {
                     NavigationLink { settingsPage("诊断与日志") { diagnosticSettings } }
                         label: { Label("诊断与日志", systemImage: "stethoscope") }
                 }
-            }
-            .scrollContentBackground(.hidden)
-            .onAppear { reloadLogScopes() }
-            .onChange(of: app.activeChangeToken) { _, _ in
+            }.scrollContentBackground(.hidden).onAppear { reloadLogScopes() }.onChange(of: app.activeChangeToken) { _, _ in
                 activeSheet = nil
                 exportedLogText = ""
                 logEmptyReason = nil
@@ -569,46 +438,27 @@ struct SettingsView: View {
                 pendingRemoval = nil
                 showClearHistoryConfirm = false
                 reloadLogScopes()
-            }
-            .background(AppTheme.canvas)
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .task(id: [app.historyInstanceID, app.historyAccountScope]) { await updateHistoryStatistics() }
-            .onChange(of: scenePhase) { _, phase in
+            }.background(AppTheme.canvas).navigationTitle("设置").navigationBarTitleDisplayMode(.inline)
+            .task(id: [app.historyInstanceID, app.historyAccountScope]) { await updateHistoryStatistics() }.onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task { await updateNotificationAuthorization() }
-            }
-            .toolbar {
+            }.toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { app.showSettings = false }
-                        .fontWeight(.medium)
-                        .accessibilityIdentifier("HermesSettingsDismiss")
+                    Button("完成") { app.showSettings = false }.fontWeight(.medium).accessibilityIdentifier("HermesSettingsDismiss")
                 }
-            }
-            .sheet(item: $activeSheet) { sheet in
+            }.sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .logPreview:
                     NavigationStack {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 12) {
-                                if let logEmptyReason {
-                                    Text(logEmptyReason)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                                if let logEmptyReason { Text(logEmptyReason).font(.caption).foregroundStyle(.secondary) }
                                 if !exportedLogText.isEmpty {
-                                    Text(exportedLogText)
-                                        .font(.system(.caption, design: .monospaced))
-                                        .textSelection(.enabled)
+                                    Text(exportedLogText).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                        }
-                        .navigationTitle("所选日志")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                        }.navigationTitle("所选日志").navigationBarTitleDisplayMode(.inline).toolbar {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("完成") { activeSheet = nil }
                             }
@@ -618,11 +468,8 @@ struct SettingsView: View {
                     AddInstanceView(app: app) { activeSheet = nil }
                 case .editInstance(let id):
                     if let item = app.instances.first(where: { $0.id == id }) {
-                        AddInstanceView(app: app, editing: item) { activeSheet = nil }
-                            .id(id)
-                    } else {
-                        Text("该实例已被移除").padding()
-                    }
+                        AddInstanceView(app: app, editing: item) { activeSheet = nil }.id(id)
+                    } else { Text("该实例已被移除").padding() }
                 case .share(let url):
                     ShareSheet(items: [url]) {
                         if url.deletingLastPathComponent().standardizedFileURL
@@ -631,8 +478,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-            }
-            .confirmationDialog("清除本地历史缓存？",
+            }.confirmationDialog("清除本地历史缓存？",
                                 isPresented: $showClearHistoryConfirm,
                                 titleVisibility: .visible) {
                 Button("清除", role: .destructive) {
@@ -642,9 +488,7 @@ struct SettingsView: View {
                     }
                 }
                 Button("取消", role: .cancel) {}
-            } message: {
-                Text("会删除 \(historyEntries) 个会话的本地缓存（\(ByteCountFormatter.string(fromByteCount: historyBytes, countStyle: .file))）。服务端会话不受影响，此操作无法撤销。")
-            }
+            } message: { Text("会删除 \(historyEntries) 个会话的本地缓存（\(ByteCountFormatter.string(fromByteCount: historyBytes, countStyle: .file))）。服务端会话不受影响，此操作无法撤销。") }
         }
     }
 
@@ -661,9 +505,7 @@ struct SettingsView: View {
 
     private func reloadLogScopes() {
         logScopes = RuntimeLogRecorder.shared.recentScopes()
-        if let selected = selectedLogScope, !logScopes.contains(where: { $0.key == selected }) {
-            selectedLogScope = nil
-        }
+        if let selected = selectedLogScope, !logScopes.contains(where: { $0.key == selected }) { selectedLogScope = nil }
         if selectedLogScope == nil { selectedLogScope = logScopes.first?.key }
         localLogFiles = RuntimeLogRecorder.shared.localSnapshots()
     }
@@ -694,9 +536,7 @@ struct SettingsView: View {
         exportedLogText = RuntimeLogRecorder.shared.snapshot(scopeKey: resolved.key)
         if exportedLogText.isEmpty {
             logEmptyReason = "「\(resolved.label)」分区存在但没有记录。日志只保留本次启动后的内容，重启 App 会清空。"
-        } else {
-            logEmptyReason = nil
-        }
+        } else { logEmptyReason = nil }
         activeSheet = .logPreview
     }
 
@@ -728,8 +568,7 @@ struct SettingsView: View {
         let root = LocalDataFileStore.defaultRoot
         async let history = ChatHistoryStore.statistics()
         let local = await Task.detached(priority: .utility) {
-            LocalDataFileStore.statistics(instanceID: instance, accountScope: account,
-                                          rootDirectory: root)
+            LocalDataFileStore.statistics(instanceID: instance, accountScope: account, rootDirectory: root)
         }.value
         let value = await history
         guard !Task.isCancelled, localDataStatisticsTicket == ticket,

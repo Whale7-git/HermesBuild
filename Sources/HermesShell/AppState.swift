@@ -79,9 +79,7 @@ final class AppState: ObservableObject {
     private var sessionListCacheOrder: [String] = []
     private let sessionListCacheLimit = 8
 
-    private var sessionListScopeKey: String {
-        historyInstanceID + "|" + historyAccountScope
-    }
+    private var sessionListScopeKey: String { historyInstanceID + "|" + historyAccountScope }
 
     private func rememberSessionList(_ rows: [SessionSummary], scope: String) {
         sessionListCache[scope] = rows
@@ -104,15 +102,13 @@ final class AppState: ObservableObject {
     private func recordCleanupResult(_ result: LocalStoreWriteResult) {
         guard !result.succeeded else { return }
         localCleanupWarning = "部分本地草稿或发送记录清理失败，数据可能仍留在设备上。"
-        RuntimeLogRecorder.shared.recordApp(.error, "local-cleanup",
-            "protected file cleanup failed")
+        RuntimeLogRecorder.shared.recordApp(.error, "local-cleanup", "protected file cleanup failed")
     }
 
     private func recordHistoryCleanupResult(_ report: ChatHistoryStore.CleanupReport) {
         guard !report.succeeded else { return }
         localCleanupWarning = "本地历史缓存清理未完成（\(report.failed) 项失败或无法确认），部分文件可能仍在设备上。"
-        RuntimeLogRecorder.shared.recordApp(.error, "history-cleanup",
-            "history cache cleanup incomplete failures=\(report.failed)")
+        RuntimeLogRecorder.shared.recordApp(.error, "history-cleanup", "history cache cleanup incomplete failures=\(report.failed)")
     }
 
     @discardableResult
@@ -120,22 +116,20 @@ final class AppState: ObservableObject {
         _ values: [String: SessionTaskObservation],
         instanceID: String,
         accountScope: String
-    ) -> Bool {
+   ) -> Bool {
         guard !damagedTaskStore else {
             sessionTaskPersistenceWarning =
                 "任务状态存储损坏，已保留原始记录；请在侧栏明确清除损坏数据后重新同步。"
             return false
         }
-        let saved = SessionTaskStore.save(
-            values, instanceID: instanceID, accountScope: accountScope)
+        let saved = SessionTaskStore.save(values, instanceID: instanceID, accountScope: accountScope)
         if saved {
             sessionTaskPersistenceWarning = nil
             return true
         }
         sessionTaskPersistenceWarning =
             "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新同步。"
-        RuntimeLogRecorder.shared.recordApp(.error, "task-store",
-            "task observation persistence failed")
+        RuntimeLogRecorder.shared.recordApp(.error, "task-store", "task observation persistence failed")
         return false
     }
 
@@ -170,8 +164,7 @@ final class AppState: ObservableObject {
     let conversationRuntimes = ConversationRuntimeRegistry()
 
     private func ownsRuntime(instanceID: String, accountScope: String, sessionID: String) -> Bool {
-        conversationRuntimes.contains(.init(instanceID: instanceID,
-            accountScope: accountScope, sessionID: sessionID))
+        conversationRuntimes.contains(.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
     }
 
     func recordRuntimeSignals(_ model: NativeChatModel, key: ConversationRuntimeRegistry.Key,
@@ -190,12 +183,8 @@ final class AppState: ObservableObject {
         let presentation = model.presentationState
         if presentation.needsVerification || model.activeRecoveryUnreadable {
             signals.insert(.needsVerification)
-        } else if presentation.showsProgress && !model.running && !model.submitting {
-            signals.insert(.synchronizing)
-        }
-        if handoff && (model.activeTurnRecovery != nil || model.hasPendingSend) {
-            signals.insert(.recoveryTracked)
-        }
+        } else if presentation.showsProgress && !model.running && !model.submitting { signals.insert(.synchronizing) }
+        if handoff && (model.activeTurnRecovery != nil || model.hasPendingSend) { signals.insert(.recoveryTracked) }
         if !model.running && !model.submitting && !model.hasPendingSend &&
             model.activeTurnRecovery == nil {
             switch model.lastFinalizedOutcome {
@@ -209,9 +198,7 @@ final class AppState: ObservableObject {
             model.queuePersistenceFailed || model.outboxStorageNeedsAttention {
             signals.insert(.recoveryIssue)
         }
-        if model.activeTurnRecovery != nil || model.hasPendingSend {
-            signals.insert(.recoveryTracked)
-        }
+        if model.activeTurnRecovery != nil || model.hasPendingSend { signals.insert(.recoveryTracked) }
         if historyInstanceID == key.instanceID && historyAccountScope == key.accountScope {
             setSessionTaskSignals(signals, for: key.sessionID)
         } else {
@@ -225,9 +212,7 @@ final class AppState: ObservableObject {
             guard persisted != (rows[key.sessionID]?.signals ?? []) else { return }
             if persisted.isEmpty { rows.removeValue(forKey: key.sessionID) }
             else { rows[key.sessionID] = SessionTaskObservation.updating(rows[key.sessionID], signals: persisted) }
-            if !SessionTaskStore.save(rows, instanceID: key.instanceID, accountScope: key.accountScope) {
-                sessionTaskPersistenceWarning = "部分任务状态未能保存到设备。"
-            }
+            if !SessionTaskStore.save(rows, instanceID: key.instanceID, accountScope: key.accountScope) { sessionTaskPersistenceWarning = "部分任务状态未能保存到设备。" }
         }
     }
 
@@ -244,8 +229,7 @@ final class AppState: ObservableObject {
         let key = ConversationRuntimeRegistry.Key(instanceID: candidate.key.instanceID,
             accountScope: candidate.key.accountScope, sessionID: candidate.key.sessionID)
         guard appIsActive, !clearingHistory,
-              !(historyInstanceID == key.instanceID && historyAccountScope == key.accountScope &&
-                currentSessionID == key.sessionID),
+              !(historyInstanceID == key.instanceID && historyAccountScope == key.accountScope && currentSessionID == key.sessionID),
               ChatHistoryIdentity.accountScope(instanceID: key.instanceID) == key.accountScope else { return false }
         if conversationRuntimes.detached.count >= 4 {
             let current = currentSessionID.map { ConversationRuntimeRegistry.Key(
@@ -256,11 +240,8 @@ final class AppState: ObservableObject {
         }
         guard conversationRuntimes.detached.count < 4 else { return false }
         guard let model = conversationRuntimes.restoreForRecovery(key, make: {
-            let storage = SessionStorageBundle(
-                instanceID: key.instanceID, accountScope: key.accountScope,
-                sessionID: key.sessionID)
-            let history = ChatHistoryStore(instanceID: key.instanceID,
-                sessionID: key.sessionID, accountScope: key.accountScope)
+            let storage = SessionStorageBundle(instanceID: key.instanceID, accountScope: key.accountScope, sessionID: key.sessionID)
+            let history = ChatHistoryStore(instanceID: key.instanceID, sessionID: key.sessionID, accountScope: key.accountScope)
             return NativeChatModel(sessionID: key.sessionID, api: candidate.api,
                 draftStore: storage.draftStore, historyStore: history,
                 displayScope: key.instanceID + "|" + key.accountScope)
@@ -287,9 +268,7 @@ final class AppState: ObservableObject {
                     await model.resumeForeground()
                     model.scheduleAutomaticReconciliation()
                 }
-            } else {
-                model.scheduleAutomaticReconciliation()
-            }
+            } else { model.scheduleAutomaticReconciliation() }
         }
         let current = currentSessionID.map { ConversationRuntimeRegistry.Key(
             instanceID: historyInstanceID, accountScope: historyAccountScope, sessionID: $0) }
@@ -297,9 +276,7 @@ final class AppState: ObservableObject {
             self?.recordRuntimeSignals(model, key: key, handoff: true)
         }
         if appIsActive {
-            for (_, model) in conversationRuntimes.all where model.stopping && !model.suspended {
-                model.scheduleStopStatusPolling()
-            }
+            for (_, model) in conversationRuntimes.all where model.stopping && !model.suspended { model.scheduleStopStatusPolling() }
         }
     }
     #else
@@ -355,13 +332,9 @@ final class AppState: ObservableObject {
         let token: Int
     }
 
-    private var actionScope: ActionScope {
-        ActionScope(instanceID: active.id, accountScope: historyAccountScope, token: activeChangeToken)
-    }
+    private var actionScope: ActionScope { ActionScope(instanceID: active.id, accountScope: historyAccountScope, token: activeChangeToken) }
 
-    private func isCurrent(_ scope: ActionScope) -> Bool {
-        scope == actionScope
-    }
+    private func isCurrent(_ scope: ActionScope) -> Bool { scope == actionScope }
 
     @Published var activeChangeToken = 0
     private var refreshGeneration = UUID()
@@ -377,15 +350,10 @@ final class AppState: ObservableObject {
 
     private func retainKnownCreatedSession(_ sid: String, instanceID: String,
                                            accountScope: String) {
-        let persisted = CreatedSessionRecoveryStore.remember(
-            sid, instanceID: instanceID, accountScope: accountScope)
+        let persisted = CreatedSessionRecoveryStore.remember(sid, instanceID: instanceID, accountScope: accountScope)
         if instanceID == historyInstanceID && accountScope == historyAccountScope {
-            if !sessions.contains(where: { $0.sessionId == sid }) {
-                sessions.insert(.placeholder(id: sid), at: 0)
-            }
-            if !persisted {
-                homeSendError = "会话已创建，但未能保存到设备；请刷新会话列表。"
-            }
+            if !sessions.contains(where: { $0.sessionId == sid }) { sessions.insert(.placeholder(id: sid), at: 0) }
+            if !persisted { homeSendError = "会话已创建，但未能保存到设备；请刷新会话列表。" }
         }
     }
 
@@ -465,12 +433,8 @@ final class AppState: ObservableObject {
         guard persisted != previousSignals else { return }
         if persisted.isEmpty {
             sessionTaskObservations.removeValue(forKey: sessionID)
-        } else {
-            sessionTaskObservations[sessionID] = SessionTaskObservation.updating(
-                sessionTaskObservations[sessionID], signals: persisted)
-        }
-        persistSessionTaskObservations(
-            sessionTaskObservations, instanceID: instance, accountScope: account)
+        } else { sessionTaskObservations[sessionID] = SessionTaskObservation.updating(sessionTaskObservations[sessionID], signals: persisted) }
+        persistSessionTaskObservations(sessionTaskObservations, instanceID: instance, accountScope: account)
         if persisted.contains(.recoveryIssue), !previousSignals.contains(.recoveryIssue) {
             let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
             notifyRecoveryIssue(sessionID: sessionID, title: title)
@@ -509,9 +473,7 @@ final class AppState: ObservableObject {
         else { return nil }
         let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
         let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
-        if active.id == instance.id && active.baseURL == instance.baseURL {
-            return hasLoadedSessions ? sessions : nil
-        }
+        if active.id == instance.id && active.baseURL == instance.baseURL { return hasLoadedSessions ? sessions : nil }
         return sessionListCache[endpoint + "|" + account]
     }
 
@@ -529,9 +491,7 @@ final class AppState: ObservableObject {
         }) else { return .missing }
         let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
         let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
-        if active.id == instance.id && active.baseURL == instance.baseURL {
-            return damagedTaskStore ? .corrupt : .loaded(sessionTaskObservations)
-        }
+        if active.id == instance.id && active.baseURL == instance.baseURL { return damagedTaskStore ? .corrupt : .loaded(sessionTaskObservations) }
         return SessionTaskStore.inspect(instanceID: endpoint, accountScope: account)
     }
 
@@ -568,9 +528,7 @@ final class AppState: ObservableObject {
             #if canImport(UIKit)
             conversationRuntimes.suspendAll()
             #endif
-        } else if !wasActive {
-            wakeUnopenedSessionRecovery()
-        }
+        } else if !wasActive { wakeUnopenedSessionRecovery() }
     }
 
     func wakeUnopenedSessionRecovery() {
@@ -591,8 +549,7 @@ final class AppState: ObservableObject {
         }
         let discovery = LocalDataFileStore.inspectRecoverySessions(instanceID: instanceID, accountScope: accountScope)
         if !discovery.isHealthy {
-            RuntimeLogRecorder.shared.recordApp(.warning, "recovery-index",
-                "protected discovery incomplete; retained all existing observations")
+            RuntimeLogRecorder.shared.recordApp(.warning, "recovery-index", "protected discovery incomplete; retained all existing observations")
         }
         for sessionID in discovery.sessions {
             if let previous = rows[sessionID] {
@@ -601,10 +558,7 @@ final class AppState: ObservableObject {
                         signals: previous.signals.union([.recoveryTracked]),
                         at: Date(timeIntervalSince1970: previous.observedAt))
                 }
-            } else {
-                rows[sessionID] = SessionTaskObservation(signals: [.recoveryTracked],
-                    observedAt: Date(timeIntervalSince1970: 0))
-            }
+            } else { rows[sessionID] = SessionTaskObservation(signals: [.recoveryTracked], observedAt: Date(timeIntervalSince1970: 0)) }
         }
         return rows
     }
@@ -629,9 +583,7 @@ final class AppState: ObservableObject {
             guard !unresolved.isEmpty else { continue }
             let backend = selected ? api : Self.makeBackend(for: instance)
             for (sessionID, observation) in unresolved {
-                candidates.append(.init(key: .init(instanceID: instanceID,
-                    accountScope: account, sessionID: sessionID),
-                    observation: observation, api: backend))
+                candidates.append(.init(key: .init(instanceID: instanceID, accountScope: account, sessionID: sessionID), observation: observation, api: backend))
             }
         }
         #if canImport(UIKit)
@@ -666,17 +618,11 @@ final class AppState: ObservableObject {
         dormantAdmission = admission
     }
 
-    func resetRequestTaskSignalIndex() {
-        requestTaskSignals.removeAll()
-    }
+    func resetRequestTaskSignalIndex() { requestTaskSignals.removeAll() }
 
-    private var canSuppressNotificationForVisibleConversation: Bool {
-        appIsActive && conversationIsVisible
-    }
+    private var canSuppressNotificationForVisibleConversation: Bool { appIsActive && conversationIsVisible }
 
-    private var visibleNotificationSessionID: String? {
-        canSuppressNotificationForVisibleConversation ? currentSessionID : nil
-    }
+    private var visibleNotificationSessionID: String? { canSuppressNotificationForVisibleConversation ? currentSessionID : nil }
 
     // MARK: - 模型目录
 
@@ -706,8 +652,7 @@ final class AppState: ObservableObject {
         sessionActionError = nil
         defer { if isCurrent(scope) { sessionActionBusy = false } }
         do {
-            try await requestAPI.setSessionModel(sessionID: sessionID,
-                                                 model: option.model, provider: option.providerID)
+            try await requestAPI.setSessionModel(sessionID: sessionID, model: option.model, provider: option.providerID)
             guard isCurrent(scope), !Task.isCancelled else { return false }
             let snapshot = try await requestAPI.history(sessionID: sessionID, before: nil)
             guard isCurrent(scope), !Task.isCancelled else { return false }
@@ -724,12 +669,8 @@ final class AppState: ObservableObject {
     }
 
     private func applyModel(_ option: ModelOption, to sessionID: String) {
-        if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) {
-            sessions[index] = sessions[index].withModel(option.model)
-        }
-        if openedSession?.sessionId == sessionID {
-            openedSession = openedSession?.withModel(option.model)
-        }
+        if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) { sessions[index] = sessions[index].withModel(option.model) }
+        if openedSession?.sessionId == sessionID { openedSession = openedSession?.withModel(option.model) }
     }
 
     // MARK: - 会话操作
@@ -738,7 +679,7 @@ final class AppState: ObservableObject {
         clearUndo: Bool = true,
         operation: (GatewayBackend) async throws -> Void,
         apply: () -> Void
-    ) async -> Bool {
+   ) async -> Bool {
         guard !sessionActionBusy else { return false }
         if clearUndo { lastArchiveUndo = [] }
         let scope = actionScope
@@ -766,9 +707,7 @@ final class AppState: ObservableObject {
         _ = await performSessionAction {
             try await $0.renameSession(sessionID: sessionID, title: trimmed)
         } apply: {
-            if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) {
-                sessions[index] = sessions[index].withTitle(trimmed)
-            }
+            if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) { sessions[index] = sessions[index].withTitle(trimmed) }
             if openedSession?.sessionId == sessionID { openedSession = openedSession?.withTitle(trimmed) }
         }
     }
@@ -779,9 +718,7 @@ final class AppState: ObservableObject {
         _ = await performSessionAction {
             try await $0.setSessionPinned(sessionID: sessionID, pinned: next)
         } apply: {
-            if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) {
-                sessions[index] = sessions[index].withPinned(next)
-            }
+            if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) { sessions[index] = sessions[index].withPinned(next) }
         }
     }
 
@@ -828,9 +765,7 @@ final class AppState: ObservableObject {
                 try await requestAPI.setSessionArchived(sessionID: target.sessionID, archived: false)
             } catch {
                 failed += 1
-                if firstError == nil {
-                    firstError = HermesErrorPresentation.userMessage(for: error)
-                }
+                if firstError == nil { firstError = HermesErrorPresentation.userMessage(for: error) }
                 continue
             }
             guard isCurrent(scope) else { return }
@@ -855,8 +790,7 @@ final class AppState: ObservableObject {
         defer { if isCurrent(scope) { sessionActionBusy = false } }
         do {
             try await requestAPI.deleteSession(sessionID: sessionID)
-            await discardLocalState(
-                for: sessionID, instanceID: instanceID, accountScope: accountScope)
+            await discardLocalState(for: sessionID, instanceID: instanceID, accountScope: accountScope)
             guard isCurrent(scope) else { return }
             invalidateListRefresh()
             loadingSessions = false
@@ -881,11 +815,9 @@ final class AppState: ObservableObject {
         clearUndo: Bool = true,
         operation: (GatewayBackend, String) async throws -> Void,
         apply: (Set<String>) -> Void
-    ) async -> BatchActionResult {
+   ) async -> BatchActionResult {
         guard !ids.isEmpty else { return BatchActionResult(succeeded: 0, failed: 0) }
-        guard !sessionActionBusy else {
-            return BatchActionResult(succeeded: 0, failed: ids.count)
-        }
+        guard !sessionActionBusy else { return BatchActionResult(succeeded: 0, failed: ids.count) }
         if clearUndo { lastArchiveUndo = [] }
         let scope = actionScope
         let requestAPI = api
@@ -903,14 +835,10 @@ final class AppState: ObservableObject {
                 succeeded.insert(id)
             } catch {
                 failed += 1
-                if firstError == nil {
-                    firstError = HermesErrorPresentation.userMessage(for: error)
-                }
+                if firstError == nil { firstError = HermesErrorPresentation.userMessage(for: error) }
             }
         }
-        guard isCurrent(scope) else {
-            return BatchActionResult(succeeded: succeeded.count, failed: failed)
-        }
+        guard isCurrent(scope) else { return BatchActionResult(succeeded: succeeded.count, failed: failed) }
         if !succeeded.isEmpty {
             invalidateListRefresh()
             apply(succeeded)
@@ -943,14 +871,10 @@ final class AppState: ObservableObject {
                 try await api.setSessionArchived(sessionID: id, archived: true)
             },
             apply: { removed in
-                if let currentSessionID, removed.contains(currentSessionID) {
-                    self.currentSessionID = nil
-                }
+                if let currentSessionID, removed.contains(currentSessionID) { self.currentSessionID = nil }
                 sessions.removeAll { removed.contains($0.sessionId) }
                 dropTaskAcknowledgements(sessionIDs: removed)
-                lastArchiveUndo = ids.filter { removed.contains($0) }.map {
-                    ArchiveUndoTarget(sessionID: $0, title: titles[$0]!)
-                }
+                lastArchiveUndo = ids.filter { removed.contains($0) }.map { ArchiveUndoTarget(sessionID: $0, title: titles[$0]!) }
             })
     }
 
@@ -961,13 +885,10 @@ final class AppState: ObservableObject {
             ids: ids,
             operation: { api, id in
                 try await api.deleteSession(sessionID: id)
-                await self.discardLocalState(
-                    for: id, instanceID: instanceID, accountScope: accountScope)
+                await self.discardLocalState(for: id, instanceID: instanceID, accountScope: accountScope)
             },
             apply: { removed in
-                if let currentSessionID, removed.contains(currentSessionID) {
-                    self.currentSessionID = nil
-                }
+                if let currentSessionID, removed.contains(currentSessionID) { self.currentSessionID = nil }
                 sessions.removeAll { removed.contains($0.sessionId) }
                 dropTaskAcknowledgements(sessionIDs: removed)
             })
@@ -980,9 +901,7 @@ final class AppState: ObservableObject {
                 try await api.setSessionPinned(sessionID: id, pinned: pinned)
             },
             apply: { pinnedIDs in
-                for index in sessions.indices where pinnedIDs.contains(sessions[index].sessionId) {
-                    sessions[index] = sessions[index].withPinned(pinned)
-                }
+                for index in sessions.indices where pinnedIDs.contains(sessions[index].sessionId) { sessions[index] = sessions[index].withPinned(pinned) }
             })
     }
 
@@ -1038,9 +957,7 @@ final class AppState: ObservableObject {
 
     private func trackCleanup(_ task: Task<Void, Never>) {
         historyCleanupTasks.append(task)
-        if historyCleanupTasks.count > 8 {
-            historyCleanupTasks.removeFirst(historyCleanupTasks.count - 8)
-        }
+        if historyCleanupTasks.count > 8 { historyCleanupTasks.removeFirst(historyCleanupTasks.count - 8) }
     }
 
     private func scheduleScopeCleanup(_ scope: StorageScope) {
@@ -1054,24 +971,17 @@ final class AppState: ObservableObject {
         })
     }
 
-    var historyInstanceID: String {
-        ChatHistoryIdentity.instanceID(id: active.id, baseURL: active.baseURL)
-    }
+    var historyInstanceID: String { ChatHistoryIdentity.instanceID(id: active.id, baseURL: active.baseURL) }
 
-    var historyAccountScope: String {
-        ChatHistoryIdentity.accountScope(instanceID: historyInstanceID)
-    }
+    var historyAccountScope: String { ChatHistoryIdentity.accountScope(instanceID: historyInstanceID) }
 
     // MARK: - 会话完成标记（本地）
 
     private var completedDefaultsKey: String {
-        ScopedKey.completedSessions(scope: StorageScope(
-            instanceID: historyInstanceID, accountScope: historyAccountScope))
+        ScopedKey.completedSessions(scope: StorageScope(instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
-    private func loadCompletions() {
-        completedSessionIDs = Set(UserDefaults.standard.stringArray(forKey: completedDefaultsKey) ?? [])
-    }
+    private func loadCompletions() { completedSessionIDs = Set(UserDefaults.standard.stringArray(forKey: completedDefaultsKey) ?? []) }
 
     private func loadSessionTasks() {
         switch SessionTaskStore.inspect(instanceID: historyInstanceID,
@@ -1104,8 +1014,7 @@ final class AppState: ObservableObject {
     // MARK: - 任务确认（本地）
 
     private var taskAckDefaultsKey: String {
-        ScopedKey.taskAcknowledgements(scope: StorageScope(
-            instanceID: historyInstanceID, accountScope: historyAccountScope))
+        ScopedKey.taskAcknowledgements(scope: StorageScope(instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
     private func prepareTaskAcknowledgements() {
@@ -1139,9 +1048,7 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(data, forKey: key)
         let succeeded = UserDefaults.standard.data(forKey: key) == data
         taskAcknowledgementWarning = succeeded ? nil : "任务确认保存失败，重启后可能重新显示。"
-        if !succeeded {
-            RuntimeLogRecorder.shared.recordApp(.error, "task-ack", "readback mismatch")
-        }
+        if !succeeded { RuntimeLogRecorder.shared.recordApp(.error, "task-ack", "readback mismatch") }
         return succeeded
     }
 
@@ -1173,9 +1080,7 @@ final class AppState: ObservableObject {
         persistTaskAcknowledgements()
     }
 
-    private func dropTaskAcknowledgements(sessionID: String) {
-        dropTaskAcknowledgements(sessionIDs: [sessionID])
-    }
+    private func dropTaskAcknowledgements(sessionID: String) { dropTaskAcknowledgements(sessionIDs: [sessionID]) }
 
     private func dropTaskAcknowledgements(sessionIDs: Set<String>) {
         guard !sessionIDs.isEmpty else { return }
@@ -1210,9 +1115,7 @@ final class AppState: ObservableObject {
         let key = completedDefaultsKey
         if completedSessionIDs.isEmpty {
             UserDefaults.standard.removeObject(forKey: key)
-        } else {
-            UserDefaults.standard.set(Array(completedSessionIDs), forKey: key)
-        }
+        } else { UserDefaults.standard.set(Array(completedSessionIDs), forKey: key) }
     }
 
     private func markCompletions(previous: [SessionSummary], next: [SessionSummary]) {
@@ -1232,9 +1135,7 @@ final class AppState: ObservableObject {
         if changed { persistCompletions() }
     }
 
-    private var notificationSettings: TaskNotificationPlanner.Settings {
-        NotificationPreference.settings
-    }
+    private var notificationSettings: TaskNotificationPlanner.Settings { NotificationPreference.settings }
 
     private func deliver(_ notification: TaskNotification?) {
         guard let notification else { return }
@@ -1260,30 +1161,26 @@ final class AppState: ObservableObject {
     }
 
     func approvalArrived(sessionID: String, requestID: String?) {
-        setRequestTaskSignal(.waitingForApproval, sessionID: sessionID,
-                             requestID: requestID)
+        setRequestTaskSignal(.waitingForApproval, sessionID: sessionID, requestID: requestID)
         let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
         guard let notification = TaskNotificationPlanner.approval(
             requestID: requestID, sessionID: sessionID, title: title,
             settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
             appActive: canSuppressNotificationForVisibleConversation,
             instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
-        rememberPendingRequestNotification(notification, kind: "approval",
-                                            sessionID: sessionID, requestID: requestID)
+        rememberPendingRequestNotification(notification, kind: "approval", sessionID: sessionID, requestID: requestID)
         deliver(notification)
     }
 
     func clarifyArrived(sessionID: String, requestID: String?) {
-        setRequestTaskSignal(.waitingForClarify, sessionID: sessionID,
-                             requestID: requestID)
+        setRequestTaskSignal(.waitingForClarify, sessionID: sessionID, requestID: requestID)
         let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
         guard let notification = TaskNotificationPlanner.clarify(
             requestID: requestID, sessionID: sessionID, title: title,
             settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
             appActive: canSuppressNotificationForVisibleConversation,
             instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
-        rememberPendingRequestNotification(notification, kind: "clarify",
-                                            sessionID: sessionID, requestID: requestID)
+        rememberPendingRequestNotification(notification, kind: "clarify", sessionID: sessionID, requestID: requestID)
         deliver(notification)
     }
 
@@ -1307,24 +1204,18 @@ final class AppState: ObservableObject {
         let identifiers = pendingRequestNotificationIDs.removeValue(forKey: key) ?? [stableID]
         let deliverer = notifier
         Task {
-            for identifier in identifiers {
-                await deliverer.remove(identifier: identifier)
-            }
+            for identifier in identifiers { await deliverer.remove(identifier: identifier) }
         }
     }
 
     func approvalResolved(sessionID: String, requestID: String?) {
-        clearRequestTaskSignal(.waitingForApproval, sessionID: sessionID,
-                               requestID: requestID)
-        removeRequestNotification(kind: "approval", sessionID: sessionID,
-                                  requestID: requestID)
+        clearRequestTaskSignal(.waitingForApproval, sessionID: sessionID, requestID: requestID)
+        removeRequestNotification(kind: "approval", sessionID: sessionID, requestID: requestID)
     }
 
     func clarifyResolved(sessionID: String, requestID: String?) {
-        clearRequestTaskSignal(.waitingForClarify, sessionID: sessionID,
-                               requestID: requestID)
-        removeRequestNotification(kind: "clarify", sessionID: sessionID,
-                                  requestID: requestID)
+        clearRequestTaskSignal(.waitingForClarify, sessionID: sessionID, requestID: requestID)
+        removeRequestNotification(kind: "clarify", sessionID: sessionID, requestID: requestID)
     }
 
     func clearCompletion(sessionID: String) {
@@ -1352,8 +1243,7 @@ final class AppState: ObservableObject {
         sessionActionBusy = false
         sessionActionError = nil
         resetRequestTaskSignalIndex()
-        lastSessionRefresh = sessionRefreshClock.lastSuccess(
-            scope: historyInstanceID + "|" + historyAccountScope)
+        lastSessionRefresh = sessionRefreshClock.lastSuccess(scope: historyInstanceID + "|" + historyAccountScope)
         activeChangeToken &+= 1
         if clearMarkdownCache {
             #if canImport(UIKit)
@@ -1392,9 +1282,7 @@ final class AppState: ObservableObject {
         #endif
         forgetSessionList(scope: scope)
         resetScopeView()
-        let cleanup = await StorageLifecycle.removeScope(
-            StorageScope(instanceID: instance, accountScope: account),
-            sessionRefreshClock: sessionRefreshClock)
+        let cleanup = await StorageLifecycle.removeScope(StorageScope(instanceID: instance, accountScope: account), sessionRefreshClock: sessionRefreshClock)
         recordCleanupResult(LocalStoreWriteResult(failure: cleanup.localFailure))
         recordHistoryCleanupResult(cleanup.history)
         if !cleanup.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
@@ -1410,24 +1298,17 @@ final class AppState: ObservableObject {
 
     private func discardLocalState(
         for sessionID: String, instanceID: String, accountScope: String
-    ) async {
+   ) async {
         #if canImport(UIKit)
-        conversationRuntimes.retire(.init(instanceID: instanceID,
-            accountScope: accountScope, sessionID: sessionID))
+        conversationRuntimes.retire(.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         #endif
-        let report = await StorageLifecycle.removeSession(
-            StorageScope(instanceID: instanceID, accountScope: accountScope,
-                         sessionID: sessionID))
+        let report = await StorageLifecycle.removeSession(StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         recordCleanupResult(LocalStoreWriteResult(failure: report.localFailure))
         recordHistoryCleanupResult(report.history)
         if !report.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
         if instanceID == historyInstanceID && accountScope == historyAccountScope {
             sessionTaskObservations.removeValue(forKey: sessionID)
-            persistSessionTaskObservations(
-                sessionTaskObservations,
-                instanceID: instanceID,
-                accountScope: accountScope
-            )
+            persistSessionTaskObservations(sessionTaskObservations, instanceID: instanceID, accountScope: accountScope)
         }
     }
 
@@ -1486,43 +1367,34 @@ final class AppState: ObservableObject {
         errorText = loaded.warning
         credentialWarning = loaded.warning
         let initialInstance = ChatHistoryIdentity.instanceID(id: list[idx].id, baseURL: list[idx].baseURL)
-        lastSessionRefresh = sessionRefreshClock.lastSuccess(
-            scope: initialInstance + "|" + ChatHistoryIdentity.accountScope(instanceID: initialInstance))
+        lastSessionRefresh = sessionRefreshClock.lastSuccess(scope: initialInstance + "|" + ChatHistoryIdentity.accountScope(instanceID: initialInstance))
         loadCompletions()
         loadSessionTasks()
         resetTaskAcknowledgements()
         publishRouteScope()
-        RuntimeLogRecorder.shared.configureAppScope(
-            instanceID: historyInstanceID, accountScope: historyAccountScope)
+        RuntimeLogRecorder.shared.configureAppScope(instanceID: historyInstanceID, accountScope: historyAccountScope)
     }
 
-    func switchTo(_ index: Int) {
-        switchTo(index, snapshotDeparting: true)
-    }
+    func switchTo(_ index: Int) { switchTo(index, snapshotDeparting: true) }
 
     private func switchTo(_ index: Int, snapshotDeparting: Bool) {
         guard instances.indices.contains(index) else { return }
         homeTurnClaim.cancel()
         homeAttachmentIntent = nil
         homeSendError = nil
-        if snapshotDeparting && hasLoadedSessions && instances.indices.contains(activeIndex) {
-            rememberSessionList(sessions, scope: sessionListScopeKey)
-        }
+        if snapshotDeparting && hasLoadedSessions && instances.indices.contains(activeIndex) { rememberSessionList(sessions, scope: sessionListScopeKey) }
         #if canImport(UIKit)
         if snapshotDeparting && instances.indices.contains(activeIndex) {
             let instance = historyInstanceID
             let account = historyAccountScope
             for (key, model) in conversationRuntimes.all
-            where key.instanceID == instance && key.accountScope == account {
-                recordRuntimeSignals(model, key: key, handoff: true)
-            }
+            where key.instanceID == instance && key.accountScope == account { recordRuntimeSignals(model, key: key, handoff: true) }
             conversationRuntimes.detachScope(instanceID: instance, accountScope: account)
         }
         #endif
         activeIndex = index
         ImageRatioStore.shared.preload(scope: historyInstanceID + "|" + historyAccountScope)
-        RuntimeLogRecorder.shared.configureAppScope(
-            instanceID: historyInstanceID, accountScope: historyAccountScope)
+        RuntimeLogRecorder.shared.configureAppScope(instanceID: historyInstanceID, accountScope: historyAccountScope)
         InstanceStore.activeID = instances[index].id
         api = Self.makeBackend(for: instances[index])
         loadCompletions()
@@ -1553,19 +1425,11 @@ final class AppState: ObservableObject {
             errorText = message
             return .failure(message)
         }
-        guard let primary = Self.validatedInstanceURL(url) else {
-            return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。")
-        }
-        guard backend == .gateway, webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return fail("仅支持直连 Hermes Gateway。")
-        }
+        guard let primary = Self.validatedInstanceURL(url) else { return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。") }
+        guard backend == .gateway, webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fail("仅支持直连 Hermes Gateway。") }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if backend == .gateway, key.isEmpty {
-            return fail("网关实例必须填写访问密钥。")
-        }
-        if apiKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
-            return fail("API 密钥不能包含换行或控制字符。")
-        }
+        if backend == .gateway, key.isEmpty { return fail("网关实例必须填写访问密钥。") }
+        if apiKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) { return fail("API 密钥不能包含换行或控制字符。") }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let dataPath: String = {
             let raw = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1586,9 +1450,7 @@ final class AppState: ObservableObject {
             if replacingSetup { switchTo(0, snapshotDeparting: false) }
             errorText = warning
             credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
-        } catch {
-            return fail("无法安全保存实例：\(HermesErrorPresentation.userMessage(for: error))")
-        }
+        } catch { return fail("无法安全保存实例：\(HermesErrorPresentation.userMessage(for: error))") }
         return .success
     }
 
@@ -1600,35 +1462,23 @@ final class AppState: ObservableObject {
             errorText = message
             return .failure(message)
         }
-        guard let index = instances.firstIndex(where: { $0.id == id }) else {
-            return fail("实例不存在，原配置未更改。")
-        }
+        guard let index = instances.firstIndex(where: { $0.id == id }) else { return fail("实例不存在，原配置未更改。") }
         let initial = instances
         let old = initial[index]
-        guard old.backend == .gateway else {
-            return fail("旧实例配置及本地数据已保留，请添加新的 Gateway 实例。")
-        }
+        guard old.backend == .gateway else { return fail("旧实例配置及本地数据已保留，请添加新的 Gateway 实例。") }
         let token = activeChangeToken
-        guard let primary = Self.validatedInstanceURL(url) else {
-            return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询、锚点或路径穿越）。")
-        }
-        guard !replacementAPIKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            return fail("API 密钥不能包含换行或控制字符。")
-        }
+        guard let primary = Self.validatedInstanceURL(url) else { return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询、锚点或路径穿越）。") }
+        guard !replacementAPIKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return fail("API 密钥不能包含换行或控制字符。") }
         let newKey = replacementAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let endpointChanged = primary != old.baseURL
-        if old.backend == .gateway && endpointChanged && newKey.isEmpty {
-            return fail("网关地址变化时必须重新输入访问密钥，以免将旧密钥发送到新服务器。")
-        }
+        if old.backend == .gateway && endpointChanged && newKey.isEmpty { return fail("网关地址变化时必须重新输入访问密钥，以免将旧密钥发送到新服务器。") }
         var edited = old
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         edited.name = trimmedName.isEmpty ? primary : trimmedName
         edited.baseURL = primary
         if old.backend == .gateway {
             if !newKey.isEmpty { edited.apiKey = newKey }
-            guard !edited.apiKey.isEmpty || (!endpointChanged && newKey.isEmpty) else {
-                return fail("网关实例必须配置访问密钥。")
-            }
+            guard !edited.apiKey.isEmpty || (!endpointChanged && newKey.isEmpty) else { return fail("网关实例必须配置访问密钥。") }
             let dataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
             edited.gatewayDataPath = dataPath.isEmpty ? old.gatewayDataPath
                 : (dataPath.hasPrefix("/") ? dataPath : "/" + dataPath)
@@ -1640,13 +1490,10 @@ final class AppState: ObservableObject {
         let keyChanged = edited.apiKey != old.apiKey
         if endpointChanged || keyChanged {
             do {
-                _ = try await SessionRefreshLoader.load(
-                    api: Self.makeBackend(for: edited), policy: sessionRefreshPolicy)
+                _ = try await SessionRefreshLoader.load(api: Self.makeBackend(for: edited), policy: sessionRefreshPolicy)
             } catch {
                 guard !Task.isCancelled else { return .failure("编辑已取消。") }
-                return fail(
-                    "新连接验证失败，原配置及本地数据已保留：" +
-                    HermesErrorPresentation.userMessage(for: error))
+                return fail("新连接验证失败，原配置及本地数据已保留：" + HermesErrorPresentation.userMessage(for: error))
             }
         }
         guard !Task.isCancelled, activeChangeToken == token,
@@ -1658,16 +1505,11 @@ final class AppState: ObservableObject {
         updated[index] = edited
         let warning: String?
         do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch {
-            return fail(
-                "无法安全保存实例，原配置未更改：" +
-                HermesErrorPresentation.userMessage(for: error))
-        }
+        catch { return fail("无法安全保存实例，原配置未更改：" + HermesErrorPresentation.userMessage(for: error)) }
         let wasActive = activeIndex == index
         if endpointChanged || keyChanged || edited.gatewayDataPath != old.gatewayDataPath {
             #if canImport(UIKit)
-            conversationRuntimes.retireScope(instanceID:
-                ChatHistoryIdentity.instanceID(id: old.id, baseURL: old.baseURL))
+            conversationRuntimes.retireScope(instanceID: ChatHistoryIdentity.instanceID(id: old.id, baseURL: old.baseURL))
             #endif
         }
         instances = updated
@@ -1679,9 +1521,7 @@ final class AppState: ObservableObject {
                     guard let self, !Task.isCancelled else { return }
                     await self.refresh()
                 }
-            } else if endpointChanged || edited.gatewayDataPath != old.gatewayDataPath {
-                switchTo(index, snapshotDeparting: false)
-            }
+            } else if endpointChanged || edited.gatewayDataPath != old.gatewayDataPath { switchTo(index, snapshotDeparting: false) }
         } else if keyChanged && !endpointChanged {
             let instance = ChatHistoryIdentity.instanceID(id: id, baseURL: primary)
             let account = ChatHistoryIdentity.rotate(instanceID: instance)
@@ -1726,14 +1566,9 @@ final class AppState: ObservableObject {
         }
         let oldID = active.id
         let activeWasDeleted = validOffsets.contains(activeIndex)
-        if !activeWasDeleted && hasLoadedSessions {
-            rememberSessionList(sessions, scope: sessionListScopeKey)
-        }
+        if !activeWasDeleted && hasLoadedSessions { rememberSessionList(sessions, scope: sessionListScopeKey) }
         #if canImport(UIKit)
-        if !activeWasDeleted {
-            conversationRuntimes.detachScope(instanceID: historyInstanceID,
-                accountScope: historyAccountScope)
-        }
+        if !activeWasDeleted { conversationRuntimes.detachScope(instanceID: historyInstanceID, accountScope: historyAccountScope) }
         #endif
         for index in validOffsets {
             let item = instances[index]
@@ -1783,8 +1618,7 @@ final class AppState: ObservableObject {
             return
         }
         ImageRatioStore.shared.preload(scope: historyInstanceID + "|" + historyAccountScope)
-        RuntimeLogRecorder.shared.configureAppScope(
-            instanceID: historyInstanceID, accountScope: historyAccountScope)
+        RuntimeLogRecorder.shared.configureAppScope(instanceID: historyInstanceID, accountScope: historyAccountScope)
         if let refreshTask { await refreshTask.value; return }
         let scope = actionScope
         let requestAPI = api
@@ -1811,30 +1645,21 @@ final class AppState: ObservableObject {
         defer { if refreshGeneration == generation, isCurrent(scope) { loadingSessions = false } }
         do {
             guard isCurrent(scope), refreshGeneration == generation, !Task.isCancelled else { return }
-            let rows = try await SessionRefreshLoader.load(
-                api: requestAPI, policy: sessionRefreshPolicy)
+            let rows = try await SessionRefreshLoader.load(api: requestAPI, policy: sessionRefreshPolicy)
             guard isCurrent(scope), refreshGeneration == generation, !Task.isCancelled else { return }
             RuntimeLogRecorder.shared.recordApp(.info, "sessions", "ok count=\(rows.count)")
             needsLogin = false
-            let next = rows.filter { $0.archived != true }
-                .sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
+            let next = rows.filter { $0.archived != true }.sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
             markCompletions(previous: sessions, next: next)
             let live = Set(next.map(\.sessionId))
             if !completedSessionIDs.isSubset(of: live) {
                 completedSessionIDs.formIntersection(live)
                 persistCompletions()
             }
-            let prunedTasks = SessionTaskCenter.prune(
-                observations: sessionTaskObservations,
-                liveSessionIDs: live
-            )
+            let prunedTasks = SessionTaskCenter.prune(observations: sessionTaskObservations, liveSessionIDs: live)
             if prunedTasks != sessionTaskObservations {
                 sessionTaskObservations = prunedTasks
-                persistSessionTaskObservations(
-                    prunedTasks,
-                    instanceID: historyInstanceID,
-                    accountScope: historyAccountScope
-                )
+                persistSessionTaskObservations(prunedTasks, instanceID: historyInstanceID, accountScope: historyAccountScope)
             }
             let outstanding = CreatedSessionRecoveryStore.reconcile(
                 authoritative: Set(next.map(\.sessionId)),
@@ -1844,9 +1669,7 @@ final class AppState: ObservableObject {
             hasLoadedSessions = true
             rememberSessionList(visible, scope: sessionListScopeKey)
             let refreshedAt = Date()
-            sessionRefreshClock.recordSuccess(
-                scope: historyInstanceID + "|" + historyAccountScope,
-                at: refreshedAt)
+            sessionRefreshClock.recordSuccess(scope: historyInstanceID + "|" + historyAccountScope, at: refreshedAt)
             lastSessionRefresh = refreshedAt
             scheduleUnopenedSessionRecovery()
         } catch is SessionRefreshTimeout {
@@ -1859,9 +1682,7 @@ final class AppState: ObservableObject {
             guard isCurrent(scope), refreshGeneration == generation,
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
             errorText = HermesErrorPresentation.userMessage(for: error)
-            if case APIError.http(let code, _) = error, code == 401 || code == 403 {
-                needsLogin = true
-            }
+            if case APIError.http(let code, _) = error, code == 401 || code == 403 { needsLogin = true }
             RuntimeLogRecorder.shared.recordApp(.error, "sessions", "fail err=\(error.localizedDescription)")
         }
     }
@@ -1922,10 +1743,8 @@ final class AppState: ObservableObject {
     func createSessionForHomeTurn(_ text: String, model option: ModelOption?,
                                   sendImmediately: Bool = true) async -> Bool {
         let eligible = sendImmediately
-            ? HomeTurnPolicy.canSubmit(text: text, creating: creating,
-                                       needsSetup: needsInstanceSetup)
-            : HomeTurnPolicy.canStartAttachment(creating: creating,
-                                                needsSetup: needsInstanceSetup)
+            ? HomeTurnPolicy.canSubmit(text: text, creating: creating, needsSetup: needsInstanceSetup)
+            : HomeTurnPolicy.canStartAttachment(creating: creating, needsSetup: needsInstanceSetup)
         guard eligible, !clearingHistory, !needsLogin else { return false }
         if let option {
             let count = modelCatalog?.options.filter { $0.model == option.model }.count ?? 0
@@ -1945,13 +1764,11 @@ final class AppState: ObservableObject {
         defer { if createGeneration == generation { creating = false } }
         var createdSID: String?
         do {
-            let sid = try await requestAPI.createSession(
-                title: nil, model: option?.model)
+            let sid = try await requestAPI.createSession(title: nil, model: option?.model)
             createdSID = sid
             guard isCurrent(scope), createGeneration == generation,
                   !Task.isCancelled else {
-                retainKnownCreatedSession(sid, instanceID: instanceID,
-                                          accountScope: accountScope)
+                retainKnownCreatedSession(sid, instanceID: instanceID, accountScope: accountScope)
                 return false
             }
             let storage = SessionStorageBundle(
@@ -1959,30 +1776,22 @@ final class AppState: ObservableObject {
                 legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString)
             let saved = storage.draftStore.save(text)
             guard saved.succeeded else {
-                retainKnownCreatedSession(sid, instanceID: instanceID,
-                                          accountScope: accountScope)
+                retainKnownCreatedSession(sid, instanceID: instanceID, accountScope: accountScope)
                 homeSendError = "会话已创建，但草稿保存失败，消息未发送。请保留输入内容，并在会话列表查看新会话。"
                 return false
             }
             if sendImmediately {
                 homeAttachmentIntent = nil
-                homeTurnClaim.arm(.init(instanceID: instanceID, accountScope: accountScope,
-                                        sessionID: sid, text: text))
+                homeTurnClaim.arm(.init(instanceID: instanceID, accountScope: accountScope, sessionID: sid, text: text))
             } else {
                 homeTurnClaim.cancel()
-                homeAttachmentIntent = .init(id: UUID(), instanceID: instanceID,
-                    accountScope: accountScope, sessionID: sid)
+                homeAttachmentIntent = .init(id: UUID(), instanceID: instanceID, accountScope: accountScope, sessionID: sid)
             }
-            if !sessions.contains(where: { $0.sessionId == sid }) {
-                sessions.insert(.placeholder(id: sid), at: 0)
-            }
+            if !sessions.contains(where: { $0.sessionId == sid }) { sessions.insert(.placeholder(id: sid), at: 0) }
             currentSessionID = sid
             return true
         } catch {
-            if let createdSID {
-                retainKnownCreatedSession(createdSID, instanceID: instanceID,
-                                          accountScope: accountScope)
-            }
+            if let createdSID { retainKnownCreatedSession(createdSID, instanceID: instanceID, accountScope: accountScope) }
             guard isCurrent(scope), createGeneration == generation else { return false }
             let message = HermesErrorPresentation.userMessage(for: error)
             homeSendError = createdSID == nil
@@ -1994,8 +1803,7 @@ final class AppState: ObservableObject {
 
     func consumeHomeTurn(for sessionID: String) -> String? {
         guard currentSessionID == sessionID else { return nil }
-        return homeTurnClaim.claim(instanceID: historyInstanceID,
-                                  accountScope: historyAccountScope, sessionID: sessionID)
+        return homeTurnClaim.claim(instanceID: historyInstanceID, accountScope: historyAccountScope, sessionID: sessionID)
     }
 
     func consumeHomeAttachmentRequest(for sessionID: String) -> Bool {
@@ -2027,13 +1835,10 @@ final class AppState: ObservableObject {
         do {
             let sid = try await requestAPI.createSession(title: nil, model: nil)
             guard isCurrent(scope), createGeneration == generation else {
-                retainKnownCreatedSession(sid, instanceID: instanceID,
-                                          accountScope: accountScope)
+                retainKnownCreatedSession(sid, instanceID: instanceID, accountScope: accountScope)
                 return
             }
-            if !sessions.contains(where: { $0.sessionId == sid }) {
-                sessions.insert(.placeholder(id: sid), at: 0)
-            }
+            if !sessions.contains(where: { $0.sessionId == sid }) { sessions.insert(.placeholder(id: sid), at: 0) }
             currentSessionID = sid
         } catch {
             guard isCurrent(scope), createGeneration == generation else { return }
