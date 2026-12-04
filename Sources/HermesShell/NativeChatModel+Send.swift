@@ -778,9 +778,9 @@ extension NativeChatModel {
     }
 
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
-        streamID = received.runID
-        observedRun.observe(.active(runID: received.runID))
         if received.sessionVerified {
+            streamID = received.runID
+            observedRun.observe(.active(runID: received.runID))
             attach(streamID: received.runID)
         } else if let receipt = activeTurnRecovery, receipt.runID == received.runID {
             probeAcceptedRun(receipt)
