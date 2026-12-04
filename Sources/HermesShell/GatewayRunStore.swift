@@ -40,6 +40,7 @@ final class GatewayRunStore {
     private let defaults: UserDefaults?
     private let key: String
     private let recordsKey: String
+    private let migrationKey: String
     private let generationKey: String
     private let terminalKey: String
     private let unresolvedKey: String
@@ -68,6 +69,7 @@ final class GatewayRunStore {
         let suffix = scope ?? "ephemeral"
         key = "HermesNative.gatewayRuns.v1." + suffix
         recordsKey = key + ".records"
+        migrationKey = recordsKey + ".migrated"
         generationKey = "HermesNative.gatewayRunGeneration.v1." + suffix
         terminalKey = key + ".terminals"
         unresolvedKey = key + ".unresolved"
@@ -78,11 +80,18 @@ final class GatewayRunStore {
         if scope != nil { defaults.set(generation, forKey: generationKey) }
         if defaults == nil {
             ephemeralRecords = [:]
-        } else if loadRecords().isEmpty {
+        } else if !defaults.bool(forKey: migrationKey),
+                  loadRecords().isEmpty {
             let migrated = migrateLegacyRecords()
-            if !migrated.isEmpty, !persistRecords(migrated) {
+            if !migrated.isEmpty, persistRecords(migrated) {
+                defaults.set(true, forKey: migrationKey)
+            } else if migrated.isEmpty {
+                defaults.set(true, forKey: migrationKey)
+            } else {
                 persistenceFailed = true
             }
+        } else if !defaults.bool(forKey: migrationKey) {
+            defaults.set(true, forKey: migrationKey)
         }
     }
 
@@ -668,7 +677,7 @@ final class GatewayRunStore {
         func remove(account: String) {
             for suffix in [
                 "", ".records", ".unresolved", ".terminals", ".userReleased",
-                ".historySettled", ".historySettlements",
+                ".historySettled", ".historySettlements", ".records.migrated",
             ] {
                 defaults.removeObject(forKey: prefix + account + suffix)
             }
@@ -680,7 +689,7 @@ final class GatewayRunStore {
         }
         let suffixes = [
             ".records", ".historySettlements", ".historySettled",
-            ".userReleased", ".unresolved", ".terminals",
+            ".userReleased", ".unresolved", ".terminals", ".records.migrated",
         ]
         let accounts = Set(defaults.dictionaryRepresentation().keys.compactMap { key in
             ScopedKey.tupleSuffix(
