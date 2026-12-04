@@ -186,6 +186,7 @@ extension NativeChatModel {
         await warmupCachedHistory()
         guard generation == revision, !Task.isCancelled else { return }
         var independentRunEvidence: SessionRunEvidence?
+        var serverHistoryActiveRunID: String?
         do {
             let snap: ChatSnapshot
             if api.separatesRunAndHistory {
@@ -264,6 +265,11 @@ extension NativeChatModel {
                 }
                 let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
                 guard generation == revision, !Task.isCancelled, !suspended else { return }
+                if let serverActive = page.activeStreamID {
+                    serverHistoryActiveRunID = serverActive
+                    conversationStore.executionAuthorityVerified = true
+                    observedRun.observe(.active(runID: serverActive))
+                }
                 snap = try ChatSnapshot(page: page, run: run)
             } else {
                 snap = try await readDeliveryEvidenceHead()
@@ -304,7 +310,12 @@ extension NativeChatModel {
                     pauseQueueForRunRecovery()
                     await settleReapedRunTransport(active: active, generation: generation)
                 } else {
-                    attach(streamID:active)
+                    if streamID == active && streamTask != nil {
+                        let connected = streamActivity == .streaming(connected: true)
+                        streamActivity = .streaming(connected: connected)
+                    } else {
+                        attach(streamID: active)
+                    }
                 }
             } else if snap.activeRunEvidence == .absent && activeTurnRecovery == nil && !uncertain {
                 reapedTransportRunID = nil
@@ -317,7 +328,8 @@ extension NativeChatModel {
                     "history", "load fail kind=\(failure) category=\(Self.runtimeErrorCategory(error))")
                 if failure == .transient {
                     self.error = HermesErrorPresentation.userMessage(for: error)
-                    preserveExecutionOnHistoryFailure(independentRunEvidence)
+                    preserveExecutionOnHistoryFailure(independentRunEvidence,
+                                                      historyActiveRunID: serverHistoryActiveRunID)
                     if let savedAt = cachedHistoryDate {
                         historyReadActivity = .cached(savedAt: savedAt, syncing: false)
                     } else {
@@ -331,7 +343,8 @@ extension NativeChatModel {
                 } else {
                     historyLoadFailurePending = false
                     self.error = HermesErrorPresentation.userMessage(for: error)
-                    preserveExecutionOnHistoryFailure(independentRunEvidence)
+                    preserveExecutionOnHistoryFailure(independentRunEvidence,
+                                                      historyActiveRunID: serverHistoryActiveRunID)
                     if let savedAt = cachedHistoryDate {
                         historyReadActivity = .cached(savedAt: savedAt, syncing: false)
                         notice = "暂未更新历史，仍可撰写消息。"
@@ -343,8 +356,13 @@ extension NativeChatModel {
         }
     }
 
-    private func preserveExecutionOnHistoryFailure(_ evidence: SessionRunEvidence?) {
+    private func preserveExecutionOnHistoryFailure(_ evidence: SessionRunEvidence?,
+                                                   historyActiveRunID: String?) {
         historyFresh = false
+        if let historyActiveRunID {
+            conversationStore.executionAuthorityVerified = true
+            observedRun.observe(.active(runID: historyActiveRunID))
+        }
         guard let evidence else { return }
         switch evidence.evidence {
         case .active(let id):

@@ -870,6 +870,17 @@ actor ConcurrencyProbe {
         check(already.isEmpty, "already-streamed commentary is not duplicated")
         let snapshot = try GatewayDecode.snapshot(Data(#"{"session_id":"s","active_run_id":"r","data":[]}"#.utf8), offset: 0)
         check(snapshot.activeStreamID == "r", "explicit active run survives decoding")
+        let snapshotWithRunStatusUnknown = try GatewayDecode.snapshot(
+            Data(#"{"session_id":"s","active_run_id":"r","data":[]}"#.utf8),
+            offset: 0, runStatusUnknown: true)
+        check(snapshotWithRunStatusUnknown.activeStreamID == "r" &&
+              snapshotWithRunStatusUnknown.activeRunEvidence == .active("r"),
+              "explicit server activity overrides a missing local run index")
+        let snapshotWithoutServerActivity = try GatewayDecode.snapshot(
+            Data(#"{"session_id":"s","data":[]}"#.utf8), offset: 0, runStatusUnknown: true)
+        check(snapshotWithoutServerActivity.activeStreamID == nil &&
+              snapshotWithoutServerActivity.activeRunEvidence == .unknown,
+              "missing server activity remains unknown rather than absent")
         let pendingControls = GatewayDecode.pendingControlSnapshot(from: [
             "pending_controls": [
                 ["kind": "approval", "prompt_id": "approval-1", "execution_generation": 4,

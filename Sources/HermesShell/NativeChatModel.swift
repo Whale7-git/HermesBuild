@@ -1244,10 +1244,8 @@ final class NativeChatModel: ObservableObject {
 
     private var networkMutationSafe: Bool {
         let mayDeferOlderRun = canDeferOlderRunToServerFIFO
-        let keyedGatewayAdmission = api.carriesRunSubmissionIdentity &&
-            api.separatesRunAndHistory
         return !readOnly && !runtimeRetired && !suspended && !authenticationRequired &&
-            (conversationStore.executionAuthorityVerified || keyedGatewayAdmission) &&
+            conversationStore.executionAuthorityVerified &&
             !messageOutbox.blocksLocalNetworkMutation &&
             !recoveryRecordsUnreadable &&
             (mayDeferOlderRun || !messageOutbox.hasUnresolvedDelivery) &&

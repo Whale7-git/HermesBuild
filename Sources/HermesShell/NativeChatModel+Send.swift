@@ -1444,6 +1444,14 @@ extension NativeChatModel {
         guard rawDecision != .failed else { return .failed }
         if pending.submissionKey != nil && rawDecision == .absent { return .failed }
         let decision = rawDecision
+        let keyedDeliveryContent: [ChatSnapshot]?
+        if pending.submissionKey != nil {
+            keyedDeliveryContent = try await pendingDeliveryContent(
+                pending: pending, generation: generation)
+            guard keyedDeliveryContent != nil else { return .failed }
+        } else {
+            keyedDeliveryContent = nil
+        }
         do {
             let current = try await readDeliveryEvidenceHead()
             guard generation == revision, pendingSend?.id == pending.id,
@@ -1459,10 +1467,6 @@ extension NativeChatModel {
             if handleAuthenticationFailure(error) { return .failed }
             return .failed
         }
-        if pending.submissionKey != nil {
-            notice = "历史已确认消息送达；请在服务端确认任务结束后恢复原会话。"
-            return .failed
-        }
         pendingHistoryWalk = nil
         if decision == .delivered {
             guard acknowledgeDeliveredQueuedTurn(matching: pending) else {
@@ -1473,7 +1477,16 @@ extension NativeChatModel {
             buffer.messages.removeAll { $0.id == pending.id }
             settleAcceptedAttachments(pending.attachments.map(\.path))
             if pending.queuedTurnID == nil { clearOriginalDraft(pending.composerText) }
-            notice = "已从完整历史确认消息送达；没有重新提交。"
+            if let pages = keyedDeliveryContent,
+               let receipt = activeTurnRecovery,
+               receipt.submissionKey == pending.submissionKey,
+               let proof = receipt.historyContentSettlement(in: pages),
+               archiveHistorySettledRun(receipt, pages: pages, proof: proof),
+               clearAcceptedTurnRecovery() {
+                notice = "已从完整历史确认消息和回复；原请求没有重新提交。"
+            } else {
+                notice = "已从完整历史确认消息送达；没有重新提交。"
+            }
             submissionDisposition = .none
             pendingAbsent = false
         } else {
@@ -1483,6 +1496,40 @@ extension NativeChatModel {
         }
         flush()
         return decision
+    }
+
+    private func pendingDeliveryContent(
+        pending: PendingSend, generation: UInt
+    ) async throws -> [ChatSnapshot]? {
+        guard let historyEnd = pending.historyEnd else { return nil }
+        let head = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+        guard generation == revision, pendingSend?.id == pending.id,
+              !Task.isCancelled, !suspended,
+              head.sessionID == sessionID, !head.readOnly else { return nil }
+        var progress = HistorySyncCoordinator.Progress()
+        let covered = try await HistorySyncCoordinator.cover(head: head,
+            earliest: historyEnd, progress: &progress, maxPages: 128) { id, before in
+                try await api.readHistoryPage(sessionID: id, before: before)
+            }
+        guard generation == revision, pendingSend?.id == pending.id,
+              !Task.isCancelled, !suspended else { return nil }
+        let current = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+        guard current.sessionID == sessionID, !current.readOnly,
+              current.olderOffset == head.olderOffset,
+              current.rawMessageEndIndex == head.rawMessageEndIndex,
+              current.messages == head.messages, current.tools == head.tools else {
+            return nil
+        }
+        let pages = [covered]
+        guard pending.deliveryEvidence(in: pages) == .delivered,
+              let receipt = activeTurnRecovery,
+              receipt.submissionKey == pending.submissionKey,
+              receipt.historyEnd == pending.historyEnd,
+              receipt.knownIDs == pending.knownIDs,
+              receipt.text == pending.text,
+              receipt.attachmentPaths == Set(pending.attachments.map(\.path)),
+              receipt.historyContentSettlement(in: pages) != nil else { return nil }
+        return pages
     }
 
     func resendPending() async -> Bool {

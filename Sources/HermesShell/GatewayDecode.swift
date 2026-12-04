@@ -192,6 +192,8 @@ enum GatewayDecode {
         }
         let offset = max(0, offset)
         var sessionID = gatewayIdentifier(root["session_id"])
+        let serverActiveRunID = gatewayIdentifier(root["active_stream_id"])
+            ?? gatewayIdentifier(root["active_run_id"])
 
         var rows: [[String: Any]] = []
         rows.reserveCapacity(list.count)
@@ -293,8 +295,7 @@ enum GatewayDecode {
             "messages": rows,
             "tool_calls": [] as [Any]
         ]
-        if let active = activeRunID ?? (runStatusUnknown ? nil :
-            (gatewayIdentifier(root["active_stream_id"]) ?? gatewayIdentifier(root["active_run_id"]))) {
+        if let active = activeRunID ?? serverActiveRunID {
             session["active_stream_id"] = active
         }
         if let model = gatewayString(root["model"]), !model.isEmpty { session["model"] = model }
@@ -303,7 +304,8 @@ enum GatewayDecode {
         }
 
         let assembled = try JSONSerialization.data(withJSONObject: ["session": session])
-        return try ChatSnapshot(data: assembled, runStatusUnknown: runStatusUnknown,
+        return try ChatSnapshot(data: assembled,
+                                runStatusUnknown: runStatusUnknown && serverActiveRunID == nil,
                                 gatewayPendingControls: pendingControls, unavailableRunID: unavailableRunID)
     }
 
