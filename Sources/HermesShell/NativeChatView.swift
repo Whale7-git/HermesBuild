@@ -1,9 +1,8 @@
+import Combine
 import SwiftUI
 import UIKit
-import Combine
 
-@MainActor
-final class ChatSessionObjects: ObservableObject {
+@MainActor final class ChatSessionObjects: ObservableObject {
     let model: NativeChatModel
     let runtimeKey: ConversationRuntimeRegistry.Key
     let presentation: UUID
@@ -18,24 +17,16 @@ final class ChatSessionObjects: ObservableObject {
     let draftChanges: AnyPublisher<String, Never>
     private var subscriptions: Set<AnyCancellable> = []
 
-    init(sessionID: String, api: GatewayBackend, instanceID: String, accountScope: String,
-         readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore,
-         registry: ConversationRuntimeRegistry) {
+    init(sessionID: String, api: GatewayBackend, instanceID: String, accountScope: String, readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore, registry: ConversationRuntimeRegistry) {
         self.registry = registry
         self.gateway = api
         let lease = UUID()
         self.presentation = lease
-        let key = ConversationRuntimeRegistry.Key(instanceID: instanceID,
-            accountScope: accountScope, sessionID: sessionID)
+        let key = ConversationRuntimeRegistry.Key(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID)
         self.runtimeKey = key
         let scope = instanceID + "|" + accountScope
-        let storage = SessionStorageBundle(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
-            legacyBaseURL: api.gatewayBaseURL.absoluteString)
-        let model = registry.claim(key, presentation: lease) {
-            NativeChatModel(sessionID: sessionID, api: api, draftStore: storage.draftStore,
-                            historyStore: historyStore, displayScope: scope)
-        }
+        let storage = SessionStorageBundle(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID, legacyBaseURL: api.gatewayBaseURL.absoluteString)
+        let model = registry.claim(key, presentation: lease) { NativeChatModel(sessionID: sessionID, api: api, draftStore: storage.draftStore, historyStore: historyStore, displayScope: scope) }
         self.model = model
         self.draftStore = storage.draftStore
         self.timeline = ChatTimelineProjection(model: model)
@@ -43,12 +34,8 @@ final class ChatSessionObjects: ObservableObject {
         self.initialReadingPosition = readingStore.load()
         self.initialDraft = model.draftRecoveryUnreadable ? "" : storage.draftStore.load()
         self.draftChanges = model.$draft.prepend(model.draft).eraseToAnyPublisher()
-        model.objectWillChange
-            .sink { [weak self] in self?.objectWillChange.send() }
-            .store(in: &subscriptions)
-        timeline.objectWillChange
-            .sink { [weak self] in self?.objectWillChange.send() }
-            .store(in: &subscriptions)
+        model.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
+        timeline.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
     }
 }
 
@@ -122,40 +109,28 @@ struct NativeChatView: View {
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) var colorScheme
 
-    init(sessionID: String, title: String, api: GatewayBackend, instanceID: String, accountScope: String,
-         readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore,
-         registry: ConversationRuntimeRegistry,
-         onOpenSidebar: @escaping () -> Void = {}) {
+    init(sessionID: String, title: String, api: GatewayBackend, instanceID: String, accountScope: String, readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore, registry: ConversationRuntimeRegistry, onOpenSidebar: @escaping () -> Void = {}) {
         self.sessionID = sessionID
         self.title = title
         self.onOpenSidebar = onOpenSidebar
         self.displayScope = instanceID + "|" + accountScope
         self.readingStore = readingStore
-        _readerPositionStore = State(initialValue: ChatReaderPositionStore(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        _attachments = StateObject(wrappedValue: AttachmentComposerModel(
-            api: api, sessionID: sessionID, draftStore: ChatDraftStore(
-                instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
-                legacyBaseURL: api.gatewayBaseURL.absoluteString,
-                fileStore: LocalDataFileStore(
-                    instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))))
-        _objects = StateObject(wrappedValue: ChatSessionObjects(
-            sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope,
-            readingStore: readingStore, historyStore: historyStore, registry: registry))
+        _readerPositionStore = State(initialValue: ChatReaderPositionStore(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
+        _attachments = StateObject(
+            wrappedValue: AttachmentComposerModel(
+                api: api, sessionID: sessionID,
+                draftStore: ChatDraftStore(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID, legacyBaseURL: api.gatewayBaseURL.absoluteString, fileStore: LocalDataFileStore(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))))
+        _objects = StateObject(wrappedValue: ChatSessionObjects(sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope, readingStore: readingStore, historyStore: historyStore, registry: registry))
     }
 
     var model: NativeChatModel { objects.model }
     var timeline: ChatTimelineProjection { objects.timeline }
 
-    var items: [ChatRowItem] {
-        timeline.items
-    }
+    var items: [ChatRowItem] { timeline.items }
 
     var modelLabel: String {
         let current = model.sessionModel ?? app.currentSession?.model
-        if let option = app.modelCatalog?.option(matching: current, provider: model.sessionProvider) {
-            return option.label
-        }
+        if let option = app.modelCatalog?.option(matching: current, provider: model.sessionProvider) { return option.label }
         return current?.isEmpty == false ? current! : "默认模型"
     }
 
@@ -171,20 +146,10 @@ struct NativeChatView: View {
 
     private var homeAttachmentReadiness: HomeAttachmentReadiness {
         HomeAttachmentReadiness(
-            intent: app.homeAttachmentIntent,
-            panelPresented: navigation.panel != nil,
-            renaming: showRename,
-            canAccept: model.canAcceptMessage,
-            preparing: preparingAttachmentSend,
-            draftUnreadable: model.draftRecoveryUnreadable,
-            importing: attachments.isImporting)
+            intent: app.homeAttachmentIntent, panelPresented: navigation.panel != nil, renaming: showRename, canAccept: model.canAcceptMessage, preparing: preparingAttachmentSend, draftUnreadable: model.draftRecoveryUnreadable, importing: attachments.isImporting)
     }
 
-    private func isCurrentPresentation(_ app: AppState, instance: String, account: String,
-                                       change: UInt64) -> Bool {
-        visible && app.active.id == instance && app.historyAccountScope == account
-            && app.activeChangeToken == change && app.currentSessionID == sessionID
-    }
+    private func isCurrentPresentation(_ app: AppState, instance: String, account: String, change: UInt64) -> Bool { visible && app.active.id == instance && app.historyAccountScope == account && app.activeChangeToken == change && app.currentSessionID == sessionID }
 
     private func cancelForegroundResume() {
         foregroundResumeTask?.cancel()
@@ -206,15 +171,9 @@ struct NativeChatView: View {
             pendingRequestsSection
             taskSummaryBar
             composerSection
-        }
-        .background(AppTheme.canvas)
-        .overlay(alignment: .top) { toastView }
-        .sheet(item: navigation.binding, onDismiss: panelDidDismiss) { panel in
-            panelContent(panel)
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(AppTheme.radiusSheet)
-        }
-        .alert("重命名会话", isPresented: $showRename) {
+        }.background(AppTheme.canvas).overlay(alignment: .top) { toastView }.sheet(item: navigation.binding, onDismiss: panelDidDismiss) { panel in panelContent(panel).presentationDragIndicator(.visible).presentationCornerRadius(AppTheme.radiusSheet) }.alert(
+            "重命名会话", isPresented: $showRename
+        ) {
             TextField("会话标题", text: $renameDraft)
             Button("取消", role: .cancel) {}
             Button("保存") {
@@ -226,24 +185,19 @@ struct NativeChatView: View {
             }
         } message: {
             Text("只改显示标题，不影响会话内容。")
-        }
-        .overlay(alignment: .top) { exportOverlay }
-        .onChange(of: export.sharingFile?.id) { _, _ in
-            if let file = export.sharingFile { showPanel(.share(file)) }
-        }
+        }.overlay(alignment: .top) { exportOverlay }.onChange(of: export.sharingFile?.id) { _, _ in if let file = export.sharingFile { showPanel(.share(file)) } }
     }
 
     private var lifecycleContent: some View {
-        layoutContent
-        .task { [app] in
-            guard objects.registry.reattach(objects.runtimeKey, presentation: objects.presentation,
-                                            model: model) else { return }
+        layoutContent.task { [app] in
+            guard objects.registry.reattach(objects.runtimeKey, presentation: objects.presentation, model: model) else { return }
             app.bindRuntime(model, key: objects.runtimeKey)
-            guard displayScope == app.historyInstanceID + "|" + app.historyAccountScope,
-                  app.currentSessionID == sessionID else { return }
+            guard displayScope == app.historyInstanceID + "|" + app.historyAccountScope, app.currentSessionID == sessionID else { return }
             visible = true
             syncedDraft = objects.initialDraft
-            let registry = objects.registry, key = objects.runtimeKey, lease = objects.presentation
+            let registry = objects.registry
+            let key = objects.runtimeKey
+            let lease = objects.presentation
             attachments.mayPersistDraft = { registry.owns(key, presentation: lease) }
             attachments.consumeAdmittedIDs(Set(model.settledLocalAttachmentIDs))
             attachments.consumeSettledPaths(Set(model.settledAttachmentPaths))
@@ -252,47 +206,35 @@ struct NativeChatView: View {
             let account = app.historyAccountScope
             let changeToken = app.activeChangeToken
             model.onAuthenticationRequired = { [weak app] in
-                guard let app, app.active.id == instance, app.historyAccountScope == account,
-                      app.activeChangeToken == changeToken else { return }
+                guard let app, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == changeToken else { return }
                 app.needsLogin = true
             }
             model.onApprovalArrived = { [weak app] sessionID, requestID in
-                guard let app, app.active.id == instance, app.historyAccountScope == account,
-                      app.activeChangeToken == changeToken else { return }
+                guard let app, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == changeToken else { return }
                 app.approvalArrived(sessionID: sessionID, requestID: requestID)
             }
             model.onApprovalResolved = { [weak app] sessionID, requestID in
-                guard let app, app.active.id == instance, app.historyAccountScope == account,
-                      app.activeChangeToken == changeToken else { return }
+                guard let app, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == changeToken else { return }
                 app.approvalResolved(sessionID: sessionID, requestID: requestID)
             }
             model.onClarifyArrived = { [weak app] sessionID, requestID in
-                guard let app, app.active.id == instance, app.historyAccountScope == account,
-                      app.activeChangeToken == changeToken else { return }
+                guard let app, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == changeToken else { return }
                 app.clarifyArrived(sessionID: sessionID, requestID: requestID)
             }
             model.onClarifyResolved = { [weak app] sessionID, requestID in
-                guard let app, app.active.id == instance, app.historyAccountScope == account,
-                      app.activeChangeToken == changeToken else { return }
+                guard let app, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == changeToken else { return }
                 app.clarifyResolved(sessionID: sessionID, requestID: requestID)
             }
             let warmupSample = ChatPerformanceRecorder.shared.begin()
             await model.warmupCachedHistory()
             ChatPerformanceRecorder.shared.finish(.historyWarmup, warmupSample)
-            guard !Task.isCancelled,
-                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
-            else { return }
+            guard !Task.isCancelled, isCurrentPresentation(app, instance: instance, account: account, change: changeToken) else { return }
             restoreCollapsedCells()
             if model.cachedHistoryDate != nil {
                 prepareResumeHint()
-                if let position = initialReadingPosition, !position.following,
-                   items.contains(where: { $0.id == position.rowID }) {
-                    await restoreReadingPosition(position)
-                }
+                if let position = initialReadingPosition, !position.following, items.contains(where: { $0.id == position.rowID }) { await restoreReadingPosition(position) }
             }
-            guard !Task.isCancelled,
-                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
-            else { return }
+            guard !Task.isCancelled, isCurrentPresentation(app, instance: instance, account: account, change: changeToken) else { return }
             if let firstText = app.consumeHomeTurn(for: sessionID) {
                 if model.canAcceptMessage && model.draft == firstText {
                     syncedDraft = firstText
@@ -305,26 +247,16 @@ struct NativeChatView: View {
                     model.notice = "新会话已创建，首条消息仍在草稿中。请打开草稿继续。"
                 }
             }
-            guard !Task.isCancelled,
-                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
-            else { return }
-            if model.suspended { await model.resumeForeground() }
-            else { await model.load(silent: !model.transcript.messages.isEmpty, preserveLoadedOlder: true) }
+            guard !Task.isCancelled, isCurrentPresentation(app, instance: instance, account: account, change: changeToken) else { return }
+            if model.suspended { await model.resumeForeground() } else { await model.load(silent: !model.transcript.messages.isEmpty, preserveLoadedOlder: true) }
             model.scheduleAutomaticReconciliation()
             presentHomeAttachmentIntentIfReady()
-            guard !Task.isCancelled,
-                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
-            else { return }
+            guard !Task.isCancelled, isCurrentPresentation(app, instance: instance, account: account, change: changeToken) else { return }
             restoreCollapsedCells()
             prepareResumeHint()
             await restoreReadingPosition()
-            guard !Task.isCancelled,
-                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
-            else { return }
-            if let position = resumePosition,
-               items.contains(where: { $0.id == position.rowID }) {
-                resumeHint = nil
-            }
+            guard !Task.isCancelled, isCurrentPresentation(app, instance: instance, account: account, change: changeToken) else { return }
+            if let position = resumePosition, items.contains(where: { $0.id == position.rowID }) { resumeHint = nil }
             if !model.draftRecoveryUnreadable, let plan = app.consumeFork(for: sessionID) {
                 let token = draftSync.token &+ 1
                 model.draft = plan.text
@@ -332,14 +264,13 @@ struct NativeChatView: View {
                 draftSync = ChatComposerDraftSync(token: token, text: plan.text)
                 if plan.sendImmediately && model.canAcceptMessage {
                     await model.acceptMessage(attachments: plan.attachmentPaths.map { ChatAttachmentPayload(historyPath: $0) })
+                } else if plan.sendImmediately {
+                    model.notice = "分支已建立，内容仍在草稿中。请打开草稿继续。"
+                } else {
+                    composerFocused = true
                 }
-                else if plan.sendImmediately { model.notice = "分支已建立，内容仍在草稿中。请打开草稿继续。" }
-                else { composerFocused = true }
             }
-        }
-        .onAppear { presentHomeAttachmentIntentIfReady() }
-        .onChange(of: homeAttachmentReadiness) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onDisappear {
+        }.onAppear { presentHomeAttachmentIntentIfReady() }.onChange(of: homeAttachmentReadiness) { _, _ in presentHomeAttachmentIntentIfReady() }.onDisappear {
             attachments.detachPresentation()
             preparingAttachmentSend = false
             retirePagination()
@@ -348,9 +279,7 @@ struct NativeChatView: View {
             recordTaskSignals()
             objects.registry.detach(objects.runtimeKey, presentation: objects.presentation)
             visible = false
-            Task { @MainActor [weak app] in
-                app?.wakeUnopenedSessionRecovery()
-            }
+            Task { @MainActor [weak app] in app?.wakeUnopenedSessionRecovery() }
             if let intent = pendingHomeAttachmentIntent {
                 app.acknowledgeHomeAttachmentIntent(intent.id)
                 pendingHomeAttachmentIntent = nil
@@ -366,97 +295,58 @@ struct NativeChatView: View {
     }
 
     func presentHomeAttachmentIntentIfReady() {
-        guard visible, let intent = app.homeAttachmentIntent,
-              intent.owns(instanceID: app.historyInstanceID, accountScope: app.historyAccountScope,
-                          sessionID: sessionID) else { return }
-        if HomeAttachmentIntentPolicy.shouldOpen(intent,
-                available: objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-                presenting: navigation.panel != nil || showRename,
-                readOnly: !model.canAcceptMessage || preparingAttachmentSend,
-                recovering: model.draftRecoveryUnreadable, importing: attachments.isImporting) {
+        guard visible, let intent = app.homeAttachmentIntent, intent.owns(instanceID: app.historyInstanceID, accountScope: app.historyAccountScope, sessionID: sessionID) else { return }
+        if HomeAttachmentIntentPolicy.shouldOpen(
+            intent, available: objects.registry.owns(objects.runtimeKey, presentation: objects.presentation), presenting: navigation.panel != nil || showRename, readOnly: !model.canAcceptMessage || preparingAttachmentSend, recovering: model.draftRecoveryUnreadable,
+            importing: attachments.isImporting)
+        {
             pendingHomeAttachmentIntent = intent
             attachmentPickerTrigger &+= 1
         }
     }
 
     private func receiveModelDraft(_ value: String) {
-        guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-              value != syncedDraft else { return }
+        guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation), value != syncedDraft else { return }
         let previous = syncedDraft
         syncedDraft = value
         let onlyIfCurrent = value.isEmpty ? previous : nil
         let nextToken = draftSync.token &+ 1
-        draftSync = ChatComposerDraftSync(
-            token: nextToken,
-            text: value,
-            onlyIfCurrent: onlyIfCurrent,
-            onlyIfEmpty: !value.isEmpty)
+        draftSync = ChatComposerDraftSync(token: nextToken, text: value, onlyIfCurrent: onlyIfCurrent, onlyIfEmpty: !value.isEmpty)
     }
 
     private var observationContent: some View {
-        lifecycleContent
-        .onChange(of: model.error) { _, _ in noticeBarDismissed = false }
-        .onReceive(objects.draftChanges) { value in receiveModelDraft(value) }
-        .onChange(of: model.uncertain) { _, value in
+        lifecycleContent.onChange(of: model.error) { _, _ in noticeBarDismissed = false }.onReceive(objects.draftChanges) { value in receiveModelDraft(value) }.onChange(of: model.uncertain) { _, value in
             if value {
                 noticeBarDismissed = false
                 model.scheduleAutomaticReconciliation()
             }
-        }
-        .onChange(of: model.running) { _, running in
-            if !running { model.scheduleAutomaticReconciliation() }
-        }
-        .onChange(of: model.localPersistenceIssue) { _, value in if value != nil { noticeBarDismissed = false } }
-        .onChange(of: model.queuePersistenceFailed) { _, value in if value { noticeBarDismissed = false } }
-        .onChange(of: model.outboxStorageNeedsAttention) { _, value in
+        }.onChange(of: model.running) { _, running in if !running { model.scheduleAutomaticReconciliation() } }.onChange(of: model.localPersistenceIssue) { _, value in if value != nil { noticeBarDismissed = false } }.onChange(of: model.queuePersistenceFailed) { _, value in
             if value { noticeBarDismissed = false }
-        }
-        .onChange(of: attachments.errorMessage) { _, value in
-            if let value { showToast(value) }
-        }
-        .onChange(of: attachments.lastPersistenceResult, initial: true) { _, value in
-            guard let value,
-                  objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
-            if value.succeeded {
-                model.recordSuccessfulLocalWrite(record: .attachmentDraft)
-            } else {
-                model.recordLocalWrite(value, record: .attachmentDraft)
-            }
-        }
-        .onChange(of: findQuery) { _, _ in scheduleFind(.queryChanged, jump: false) }
-        .onChange(of: timeline.itemsStamp) { _, _ in
+        }.onChange(of: model.outboxStorageNeedsAttention) { _, value in if value { noticeBarDismissed = false } }.onChange(of: attachments.errorMessage) { _, value in if let value { showToast(value) } }.onChange(of: attachments.lastPersistenceResult, initial: true) { _, value in
+            guard let value, objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
+            if value.succeeded { model.recordSuccessfulLocalWrite(record: .attachmentDraft) } else { model.recordLocalWrite(value, record: .attachmentDraft) }
+        }.onChange(of: findQuery) { _, _ in scheduleFind(.queryChanged, jump: false) }.onChange(of: timeline.itemsStamp) { _, _ in
             if showFind { scheduleFind(.contentChanged, jump: false) }
-            if pendingUserTurnFocus, let id = model.latestAdmittedMessageID,
-               let proof = model.latestSubmissionFocus, proof.localID == id,
-               id != userIDBeforeSend, timeline.items.contains(where: { $0.id == "m-\(id)" }) {
+            if pendingUserTurnFocus, let id = model.latestAdmittedMessageID, let proof = model.latestSubmissionFocus, proof.localID == id, id != userIDBeforeSend, timeline.items.contains(where: { $0.id == "m-\(id)" }) {
                 pendingUserTurnFocus = false
                 focusedUserTurnID = id
                 focusedUserTurnProof = proof
                 issueScroll(to: "m-\(id)", focusTurn: true)
             }
-        }
-        .onChange(of: model.settledLocalAttachmentIDs) { _, ids in
+        }.onChange(of: model.settledLocalAttachmentIDs) { _, ids in
             guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
             attachments.consumeAdmittedIDs(Set(ids))
-        }
-        .onChange(of: model.settledAttachmentPaths) { _, paths in
+        }.onChange(of: model.settledAttachmentPaths) { _, paths in
             guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
             attachments.consumeSettledPaths(Set(paths))
-        }
-        .onChange(of: cellStates) { _, states in
-            cellStateStore.saveCollapsed(Set(states.filter { $0.value.collapsed }.map { $0.key }))
-        }
-        .onChange(of: model.completedReplies) { _, _ in
+        }.onChange(of: cellStates) { _, states in cellStateStore.saveCollapsed(Set(states.filter { $0.value.collapsed }.map { $0.key })) }.onChange(of: model.completedReplies) { _, _ in
             pendingUserTurnFocus = false
-            if visible && scenePhase == .active && UIAccessibility.isVoiceOverRunning {
-                UIAccessibility.post(notification: .announcement, argument: "回复已完成")
-            }
+            if visible && scenePhase == .active && UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .announcement, argument: "回复已完成") }
         }
     }
 
     var body: some View {
-        observationContent
-        .onChange(of: app.activeChangeToken) { _, _ in
+        observationContent.onChange(of: app.activeChangeToken) { _, _ in
             retirePagination()
             scheduleFind(.cancelled, jump: false)
             showFind = false
@@ -470,11 +360,7 @@ struct NativeChatView: View {
             cancelExport()
             cancelForegroundResume()
             RemoteImageLoader.shared.purgeAuthenticated()
-        }
-        .onChange(of: app.sessionActionError) { _, error in
-            if let error { showToast(error) }
-        }
-        .onChange(of: model.transcript.transcriptStructureID) { _, _ in
+        }.onChange(of: app.sessionActionError) { _, error in if let error { showToast(error) } }.onChange(of: model.transcript.transcriptStructureID) { _, _ in
             let proof: ChatTurnFocusProof
             if pendingUserTurnFocus {
                 guard let next = model.latestSubmissionFocus, next.localID != userIDBeforeSend else { return }
@@ -483,28 +369,22 @@ struct NativeChatView: View {
                 guard let current = focusedUserTurnProof else { return }
                 proof = current
             }
-            guard let target = proof.targetID(in: model.transcript.messages, coveredFrom: model.olderOffset),
-                  target != focusedUserTurnID else { return }
+            guard let target = proof.targetID(in: model.transcript.messages, coveredFrom: model.olderOffset), target != focusedUserTurnID else { return }
             pendingUserTurnFocus = false
             focusedUserTurnID = target
             focusedUserTurnProof = proof
             issueScroll(to: "m-\(target)", focusTurn: true)
-        }
-        .onChange(of: model.transcript.transcriptRevision) { _, _ in
+        }.onChange(of: model.transcript.transcriptRevision) { _, _ in
             guard model.running, model.transcript.messages.last?.role == "assistant" else { return }
             var next = scroll
             if next.receivedAssistantUpdate() { scroll = next }
-        }
-        .onChange(of: app.currentSession?.model) { _, newValue in
-            guard displayScope == app.historyInstanceID + "|" + app.historyAccountScope,
-                  app.currentSessionID == sessionID else { return }
+        }.onChange(of: app.currentSession?.model) { _, newValue in
+            guard displayScope == app.historyInstanceID + "|" + app.historyAccountScope, app.currentSessionID == sessionID else { return }
             if let newValue, !newValue.isEmpty { model.sessionModel = newValue }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: RecoveryNetworkWakeup.restored)) { _ in
+        }.onReceive(NotificationCenter.default.publisher(for: RecoveryNetworkWakeup.restored)) { _ in
             guard visible, scenePhase == .active else { return }
             model.scheduleAutomaticReconciliation(immediate: true)
-        }
-        .onChange(of: scenePhase) { _, phase in
+        }.onChange(of: scenePhase) { _, phase in
             if phase == .active && visible {
                 guard foregroundResumeTask == nil else { return }
                 restoreCancelled = false
@@ -514,11 +394,9 @@ struct NativeChatView: View {
                     defer { if foregroundResumeTicket == ticket { foregroundResumeTask = nil } }
                     await model.resumeForeground()
                     model.scheduleAutomaticReconciliation(immediate: true)
-                    guard !Task.isCancelled, foregroundResumeTicket == ticket, scenePhase == .active, visible,
-                          !model.syncing, !model.loading else { return }
+                    guard !Task.isCancelled, foregroundResumeTicket == ticket, scenePhase == .active, visible, !model.syncing, !model.loading else { return }
                     let position = readingStore.load()
-                    guard ReadingRestorePolicy.shouldRestoreAnchor(active: scenePhase == .active,
-                        visible: visible, following: scroll.following, cancelled: restoreCancelled) else { return }
+                    guard ReadingRestorePolicy.shouldRestoreAnchor(active: scenePhase == .active, visible: visible, following: scroll.following, cancelled: restoreCancelled) else { return }
                     await restoreReadingPosition(position)
                 }
             } else if phase == .background {
@@ -531,28 +409,11 @@ struct NativeChatView: View {
     }
 
     func messageReaderSheet(_ message: ChatMessage) -> some View {
-        let reply = ChatTimeline.replyText(
-            endingAt: message.id, messages: model.transcript.messages)
+        let reply = ChatTimeline.replyText(endingAt: message.id, messages: model.transcript.messages)
         return ChatMessageReader(
-            message: message,
-            replyText: reply,
-            initialPosition: readerPositionStore.position(
-                messageID: message.id,
-                content: reply),
-            onPositionChange: { _ in },
-            onPositionPersist: { snapshot in
-                readerPositionStore.save(
-                    offset: snapshot.offset,
-                    maximumOffset: snapshot.maximumOffset,
-                    viewportWidth: snapshot.viewportWidth,
-                    messageID: message.id,
-                    content: reply)
-            },
-            makeShareFile: { makeReplyShareFile(endingAt: message.id) }
-        )
+            message: message, replyText: reply, initialPosition: readerPositionStore.position(messageID: message.id, content: reply), onPositionChange: { _ in },
+            onPositionPersist: { snapshot in readerPositionStore.save(offset: snapshot.offset, maximumOffset: snapshot.maximumOffset, viewportWidth: snapshot.viewportWidth, messageID: message.id, content: reply) }, makeShareFile: { makeReplyShareFile(endingAt: message.id) })
     }
 }
 
-final class WeakScrollController {
-    weak var value: ChatScrollController?
-}
+final class WeakScrollController { weak var value: ChatScrollController? }
