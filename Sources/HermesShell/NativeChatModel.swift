@@ -4,6 +4,7 @@
 #else
     import Foundation
 #endif
+
 enum AttachmentResetPolicy { static func shouldReset(accepted: Bool, hasError: Bool, uncertain: Bool) -> Bool { accepted && !hasError && !uncertain } }
 enum ChatSendMode: String, CaseIterable, Identifiable {
     case steer

@@ -1,4 +1,5 @@
 import Foundation
+
 struct ConversationStore {
     var accumulator = ChatTranscript()
     var archives: [RunReplyArchive] = []
@@ -419,9 +420,6 @@ extension ConversationStore {
         accumulator.usage = cached.usage
         readActivity = .cached(savedAt: cached.savedAt, syncing: readActivity.isSyncing)
         return accumulator.messages.first?.sourceIndex ?? cached.olderOffset
-    }
-    mutating func applyHistoryPrefix(for snap: ChatSnapshot, preserve: Bool) -> (messages: [ChatMessage], tools: [ChatTool]) {
-        Self.historyPrefix(for: snap, source: accumulator, preserve: preserve, confirmedHistoryEnd: confirmedEnd, isCached: readActivity.cachedSince != nil)
     }
     mutating func synchronize(
         _ snap: ChatSnapshot, preserve: Bool, cursorPresent: Bool, activeRunID: String?, previousOffset: Int, olderLimitReached: Bool, maxMessages: Int, confirmedEnd: Int? = nil

@@ -1,4 +1,5 @@
 import Foundation
+
 extension NativeChatModel {
     @discardableResult func acceptMessage(attachments: [ChatAttachmentPayload] = [], localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
         return admitMessage(attachments: attachments, localAttachments: localAttachments)
@@ -524,8 +525,9 @@ extension NativeChatModel {
             return false
         }
         let slashCommand = queued.attachments.isEmpty ? ChatSlashCommand.parse(queued.text) : nil
-        let result = await submitQueued(
-            text: queued.text, attachments: queued.attachments, composerText: queued.composerText, origin: queued.origin, slashCommand: slashCommand, queuedTurnID: queued.id)
+        let result = await performSubmit(
+            text: queued.text, attachments: queued.attachments, composerText: queued.composerText, consumeDraft: false, origin: queued.origin,
+            slashCommand: slashCommand, queuedTurnID: queued.id)
         guard !runtimeRetired else { return false }
         if result.accepted {} else if queuedTurns.contains(where: { $0.id == queued.id }) { _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation) }
         return result.accepted
@@ -894,14 +896,6 @@ extension NativeChatModel {
             await performSubmit(text: text, attachments: attachments, composerText: composerText, consumeDraft: consumeDraft, origin: origin, slashCommand: slashCommand).completed
         }
     #endif
-    private func submitQueued(
-        text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match?, queuedTurnID: String,
-        replayingSince: Double? = nil
-    ) async -> SubmitResult {
-        await performSubmit(
-            text: text, attachments: attachments, composerText: composerText, consumeDraft: false, origin: origin, slashCommand: slashCommand, queuedTurnID: queuedTurnID,
-            replayingSince: replayingSince)
-    }
     private func performSubmit(
         text: String, attachments: [ChatAttachmentPayload], composerText: String, consumeDraft: Bool, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match?,
         queuedTurnID: String? = nil, replayingSince: Double? = nil
@@ -1293,9 +1287,9 @@ extension NativeChatModel {
         next[index].automaticAfterStreamID = nil
         guard commitQueueMutation(next) else { return false }
         let slashCommand = row.attachments.isEmpty ? ChatSlashCommand.parse(row.text) : nil
-        let result = await submitQueued(
-            text: row.text, attachments: row.attachments, composerText: row.composerText, origin: row.origin, slashCommand: slashCommand, queuedTurnID: row.id,
-            replayingSince: pending.createdAt)
+        let result = await performSubmit(
+            text: row.text, attachments: row.attachments, composerText: row.composerText, consumeDraft: false, origin: row.origin,
+            slashCommand: slashCommand, queuedTurnID: row.id, replayingSince: pending.createdAt)
         if result.accepted { return true }
         if queuedTurns.contains(where: { $0.id == row.id }) { _ = messageOutbox.markingUncertain(id: row.id).map(commitQueueMutation) }
         return false

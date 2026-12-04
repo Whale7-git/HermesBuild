@@ -1,4 +1,5 @@
 import Foundation
+
 extension ChatQueuedTurn {
     var localMessageID: String { "local-outbox-" + id }
     var isUnsubmittedAdmission: Bool { admission.isAdmitted && isWaiting && submittedAt == nil && steerRunID == nil }

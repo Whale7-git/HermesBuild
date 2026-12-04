@@ -1,4 +1,5 @@
 import Foundation
+
 enum QueueEditorExitPolicy { static func needsDiscardConfirmation(editingID: String?, original: String, current: String) -> Bool { editingID != nil && original != current } }
 struct OutboxAttachmentReference: Equatable, Codable, Sendable {
     let id: UUID

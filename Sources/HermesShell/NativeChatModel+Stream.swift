@@ -1,4 +1,5 @@
 import Foundation
+
 private enum RunStatusLockdown {
     case run(GatewayRunObservation)
     case storeDegraded(reason: String)
@@ -648,7 +649,8 @@ extension NativeChatModel {
         }
         bindPlaceholderCandidates(in: snap)
         if let pending = pendingSend, !submitting {
-            switch pending.resolution(in: snap) {
+            let resolution = pending.resolution(in: snap)
+            switch resolution {
             case .delivered:
                 guard acknowledgeDeliveredQueuedTurn(matching: pending) else {
                     submissionDisposition = .acceptedUnretired
@@ -664,7 +666,7 @@ extension NativeChatModel {
                 settleAcceptedAttachments(pending.attachments.map(\.path))
                 if pending.queuedTurnID == nil { clearOriginalDraft(pending.composerText) }
             case .absent, .failed:
-                let provenAbsent = pending.resolution(in: snap) == .absent
+                let provenAbsent = resolution == .absent
                 if provenAbsent && pending.hiddenFromTranscript == true {
                     guard clearPendingSend(expectedID: pending.id) else {
                         submissionDisposition = .acceptedUnretired
@@ -1060,7 +1062,9 @@ extension NativeChatModel {
                         if frame.event == "done" {
                             let snapshot = try ChatSnapshot(data: Data(frame.data.utf8))
                             guard snapshot.sessionID == self.sessionID else { throw ChatCoreError.malformed("done session mismatch") }
-                            prefix = self.conversationStore.applyHistoryPrefix(for: snapshot, preserve: true)
+                            prefix = ConversationStore.historyPrefix(
+                                for: snapshot, source: self.conversationStore.accumulator, preserve: true,
+                                confirmedHistoryEnd: self.conversationStore.confirmedEnd, isCached: self.conversationStore.readActivity.cachedSince != nil)
                         } else {
                             prefix = ([], [])
                         }

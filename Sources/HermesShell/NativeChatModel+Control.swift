@@ -1,4 +1,5 @@
 import Foundation
+
 extension NativeChatModel {
     var pendingControlsAreIncomplete: Bool {
         guard case .active(let runID) = observedRun else { return false }
