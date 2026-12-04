@@ -122,19 +122,34 @@ extension NativeChatModel {
     private func settleKeyedReceiptFromExactHistory(
         _ head: ChatSnapshot,
         receipt: ActiveTurnRecovery,
-        pending: PendingSend
+        pending: PendingSend?
     ) -> Bool {
+        let anchor = head.messages.lastIndex { receipt.knownIDs.contains($0.id) }
+        let matches = head.messages.indices.filter { index in
+            guard anchor.map({ index > $0 }) ?? true else { return false }
+            let row = head.messages[index]
+            return row.role == "user" && row.sourceIndex != nil &&
+                row.displayKind != "internal_notification" &&
+                row.content == receipt.text &&
+                Set(row.attachmentPaths) == receipt.attachmentPaths &&
+                ChatBackgroundEnvelope.userBody(row) == nil
+        }
+        guard matches.count == 1, let userIndex = matches.first,
+              let sourceIndex = head.messages[userIndex].sourceIndex,
+              let reply = head.messages.dropFirst(userIndex + 1)
+                .prefix(while: { $0.role != "user" })
+                .last(where: { $0.role == "assistant" }),
+              let replyIndex = reply.sourceIndex, replyIndex > sourceIndex else { return false }
         guard receipt.historyEnd == nil,
-              receipt.pendingSendID == pending.id,
-              receipt.submissionKey == pending.submissionKey,
+              pending.map({
+                  receipt.pendingSendID == $0.id &&
+                  receipt.submissionKey == $0.submissionKey
+              }) ?? true,
               head.activeRunEvidence == .absent, !head.readOnly,
-              let candidate = pending.replyCandidateForConfirmation(in: head),
-              let userIndex = candidate.user.sourceIndex,
-              let replyIndex = candidate.reply.sourceIndex,
-              replyIndex > userIndex else { return false }
+              Set(matches.map { head.messages[$0].id }).count == 1 else { return false }
 
         let repaired = ActiveTurnRecovery(
-            runID: receipt.runID, historyEnd: userIndex,
+            runID: receipt.runID, historyEnd: sourceIndex,
             knownIDs: receipt.knownIDs, text: receipt.text,
             attachmentPaths: receipt.attachmentPaths,
             terminalStatus: receipt.terminalStatus,
@@ -349,8 +364,9 @@ extension NativeChatModel {
                 }
             }
             if api.separatesRunAndHistory, snap.activeRunEvidence == .absent,
-               let receipt = activeTurnRecovery, let pending = pendingSend,
-               settleKeyedReceiptFromExactHistory(snap, receipt: receipt, pending: pending) {
+               let receipt = activeTurnRecovery,
+               settleKeyedReceiptFromExactHistory(snap, receipt: receipt,
+                                                  pending: pendingSend) {
                 return
             }
             if !api.separatesRunAndHistory {
@@ -848,7 +864,11 @@ extension NativeChatModel {
         historyFresh = true
         switch snap.activeRunEvidence {
         case .absent:
-            if activeTurnRecovery?.terminalStatus == nil { observedRun.observe(.none) }
+            if activeTurnRecovery == nil, pendingSend == nil {
+                observedRun.observe(.none)
+            } else if activeTurnRecovery?.terminalStatus == nil {
+                observedRun.observe(.none)
+            }
         case .active(let runID):
             observedRun.observe(.active(runID: runID))
         case .unknown:
