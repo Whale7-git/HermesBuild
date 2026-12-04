@@ -194,7 +194,7 @@ extension ModelTests {
                          model.queuedTurns.first?.keyedReplayAttempts == 1 &&
                          model.pendingSend?.historyEnd == nil && !model.pendingDeliveryIsVerified &&
                          model.queueRecoveryPaused && service.startCalls == 0,
-                         "a recovered replay must preserve its attempt budget and original uncertainty")
+                         "a recovered replay must preserve its attempt budget and original uncertainty delivery=\(String(describing: model.queuedTurns.first?.delivery)) attempts=\(String(describing: model.queuedTurns.first?.keyedReplayAttempts)) historyEnd=\(String(describing: model.pendingSend?.historyEnd)) verified=\(model.pendingDeliveryIsVerified) paused=\(model.queueRecoveryPaused) calls=\(service.startCalls)")
             let offer = model.pendingEndConfirmation!
             precondition(offer.candidate?.user.id == "request" && offer.candidate?.reply.id == "answer")
 

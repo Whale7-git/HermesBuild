@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreFoundation)
 import CoreFoundation
+#endif
 #if canImport(Combine)
 import Combine
 #endif
@@ -786,7 +788,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             break
         case 200 where status == "started":
             guard let replayed = root["replayed"] as? NSNumber,
-                  CFGetTypeID(replayed) == CFBooleanGetTypeID() else { throw APIError.badResponse }
+                  Self.isBoolean(replayed) else { throw APIError.badResponse }
         default:
             throw APIError.badResponse
         }
@@ -806,6 +808,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         case .http(let status, _): return status == 408 || status == 425 || status == 429 ||
             (500...599).contains(status)
         }
+    }
+
+    private static func isBoolean(_ number: NSNumber) -> Bool {
+#if canImport(CoreFoundation)
+        CFGetTypeID(number) == CFBooleanGetTypeID()
+#else
+        number === NSNumber(value: true) || number === NSNumber(value: false)
+#endif
     }
 
     private func indexAcceptedRun(_ runID: String, sessionID: String,

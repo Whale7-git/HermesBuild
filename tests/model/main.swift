@@ -1,12 +1,17 @@
 import Foundation
+import Synchronization
 
 // Linux only: UI observation has no bearing on the state machine under test.
 #if !canImport(SwiftUI)
 protocol ObservableObject: AnyObject {}
-var transcriptPublications = 0
+let transcriptPublications = Mutex(0)
 @propertyWrapper struct Published<Value> {
     var wrappedValue:Value {
-        didSet { if wrappedValue is ChatTranscript { transcriptPublications += 1 } }
+        didSet {
+            if wrappedValue is ChatTranscript {
+                transcriptPublications.withLock { $0 += 1 }
+            }
+        }
     }
 }
 #endif
@@ -841,11 +846,12 @@ enum CacheTestError: Error { case unauthorized }
     func stopNativeTurn(streamID:String) async throws {}
     func streamNativeTurn(streamID:String,lastEventID:String?,onFrame:(SSEFrame) async throws -> Bool) async throws {
         streaming = true
-        let before = transcriptPublications
+        let before = transcriptPublications.withLock { $0 }
         for index in 0..<1000 {
             _ = try await onFrame(SSEFrame(event:"token",data:"{\"text\":\"x\"}",id:"b:\(index)"))
         }
-        precondition(transcriptPublications - before < 10,"burst must not publish once per token")
+        precondition(transcriptPublications.withLock { $0 } - before < 10,
+                     "burst must not publish once per token")
         try await Task.sleep(nanoseconds:70_000_000)
         precondition(inspect?().messages.last?.content.count == 1000,"live buffer must publish within 50ms")
         _ = try await onFrame(SSEFrame(event:"token",data:"{\"text\":\"x\"}",id:"b:1000"))

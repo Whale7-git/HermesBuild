@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(CoreFoundation)
 import CoreFoundation
+#endif
 
 enum GatewayDecodeError: Error, LocalizedError, Equatable {
     case notObject(String)
@@ -291,12 +293,20 @@ enum GatewayJSON {
 
     static func integer(_ value: Any?) -> Int? {
         guard let number = value as? NSNumber,
-              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+              !isBoolean(number) else { return nil }
         let double = number.doubleValue
         guard double.isFinite, double >= 0, double.rounded(.towardZero) == double,
               let result = Int(exactly: number.int64Value),
               Double(result) == double else { return nil }
         return result
+    }
+
+    private static func isBoolean(_ number: NSNumber) -> Bool {
+#if canImport(CoreFoundation)
+        CFGetTypeID(number) == CFBooleanGetTypeID()
+#else
+        number === NSNumber(value: true) || number === NSNumber(value: false)
+#endif
     }
 
     static func arguments(_ value: Any?) -> String {

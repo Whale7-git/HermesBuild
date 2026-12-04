@@ -526,13 +526,7 @@ struct LocalDataFileStore: Sendable {
                     }
                 } else { previousEncoded = nil }
             }
-            #if os(Linux)
-            guard Glibc.rename(temporary.path, url.path) == 0 else { return .failed(.diskWrite) }
-            #else
-            if manager.fileExists(atPath: url.path) {
-                _ = try manager.replaceItemAt(url, withItemAt: temporary)
-            } else { try manager.moveItem(at: temporary, to: url) }
-            #endif
+            try Self.replaceFileAt(url, with: temporary, manager: manager)
             let committedData = try? Data(contentsOf: url)
             let committedEnvelope = Self.readEnvelope(url, maxBytes: maxBytes)
             guard let committedData, committedData == encoded, let committedEnvelope,
@@ -580,15 +574,30 @@ struct LocalDataFileStore: Sendable {
         do {
             try value.write(to: restore, options: [])
             guard (try? Data(contentsOf: restore)) == value else { return false }
-            #if os(Linux)
-            guard Glibc.rename(restore.path, url.path) == 0 else { return false }
-            #else
-            if manager.fileExists(atPath: url.path) {
-                _ = try manager.replaceItemAt(url, withItemAt: restore)
-            } else { try manager.moveItem(at: restore, to: url) }
-            #endif
+            try Self.replaceFileAt(url, with: restore, manager: manager)
             return (try? Data(contentsOf: url)) == value
         } catch { return false }
+    }
+
+    private static func replaceFileAt(
+        _ destination: URL, with source: URL, manager: FileManager
+    ) throws {
+        #if os(Linux)
+        guard Glibc.rename(source.path, destination.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #elseif os(Windows)
+        if manager.fileExists(atPath: destination.path) {
+            try manager.removeItem(at: destination)
+        }
+        try manager.moveItem(at: source, to: destination)
+        #else
+        if manager.fileExists(atPath: destination.path) {
+            _ = try manager.replaceItemAt(destination, withItemAt: source)
+        } else {
+            try manager.moveItem(at: source, to: destination)
+        }
+        #endif
     }
 
     private func resolved<T>(_ loaded: Loaded<T>) -> (value: T?, result: LocalStoreWriteResult) {
