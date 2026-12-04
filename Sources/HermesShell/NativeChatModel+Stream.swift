@@ -147,9 +147,11 @@ extension NativeChatModel {
         guard replaceAcceptedReceipt(repaired).succeeded,
               activeTurnRecovery == repaired,
               let proof = repaired.historyContentSettlement(in: [head]) else { return false }
-        return finalizeArchivedRun(runID: repaired.runID, outcome: nil,
+        guard finalizeArchivedRun(runID: repaired.runID, outcome: nil,
             historySettlement: (pages: [head], proof: proof),
-            restoreAutomaticQueue: true)
+            restoreAutomaticQueue: true) else { return false }
+        try? applySnapshot(head, preserveLoadedOlder: true)
+        return true
     }
 
     /// Retires the transient stream/recovery presentation once the run outcome

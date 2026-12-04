@@ -71,12 +71,18 @@ struct UnifiedSessionBrowser: View {
             let id = identity(instance)
             let backend = instance.id == app.active.id && instance.baseURL == app.active.baseURL
                 ? app.api : AppState.makeBackend(for: instance)
+            let search: (@MainActor (String) async throws -> [SessionSearchHit])?
+            if backend.capabilities.searchesFullBody {
+                search = { term in
+                    try await backend.searchSessions(query: term).hits
+                }
+            } else {
+                search = nil
+            }
             var source = UnifiedSessionSource(identity: id, instanceName: instance.name,
                 cached: app.unifiedCachedSessions(for: instance),
                 load: { try await SessionRefreshLoader.load(api: backend, policy: .standard) },
-                searchFullBody: backend.capabilities.searchesFullBody ? { term in
-                    try await backend.searchSessions(query: term).hits
-                } : nil)
+                searchFullBody: search)
             source.cachedAt = app.unifiedCachedSessionDate(for: instance)
             return source
         }

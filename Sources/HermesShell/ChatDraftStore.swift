@@ -16,19 +16,23 @@ struct ChatDraftStore {
     private let legacyKey: String?
 
     init(instanceID: String, sessionID: String, defaults: UserDefaults = .standard) {
-        self.init(instanceID: instanceID, accountScope: nil, sessionID: sessionID, legacyBaseURL: nil, defaults: defaults, fileStore: nil)
+        self.init(instanceID: instanceID, accountScope: Optional<String>.none,
+                  sessionID: sessionID, legacyBaseURL: nil, defaults: defaults, fileStore: nil)
     }
 
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard) {
-        self.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID, legacyBaseURL: legacyBaseURL, defaults: defaults, fileStore: nil)
+        self.init(instanceID: instanceID, accountScope: Optional(accountScope),
+                  sessionID: sessionID, legacyBaseURL: legacyBaseURL,
+                  defaults: defaults, fileStore: nil)
     }
 
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard,
          fileStore: LocalDataFileStore) {
-        self.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
-                  legacyBaseURL: legacyBaseURL, defaults: defaults, fileStore: fileStore)
+        self.init(instanceID: instanceID, accountScope: Optional(accountScope),
+                  sessionID: sessionID, legacyBaseURL: legacyBaseURL,
+                  defaults: defaults, fileStore: fileStore)
     }
 
     private init(instanceID: String, accountScope: String?, sessionID: String,
