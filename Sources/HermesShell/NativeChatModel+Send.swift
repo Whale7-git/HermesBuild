@@ -232,6 +232,7 @@ extension NativeChatModel {
     }
 
     private func drainOutbox(manual: Bool) async -> Bool {
+        let editingLease = (editing: queueEditingTurnID != nil)
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
         defer { messageOutbox.dispatchInFlight = false }
@@ -245,7 +246,7 @@ extension NativeChatModel {
                   !suspended,
                   !stopping,
                   attachmentPreparationID == nil,
-                  queueEditingTurnID == nil,
+                  !editingLease.editing,
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
@@ -891,8 +892,9 @@ extension NativeChatModel {
     }
 
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
+        let editing: Bool = queueEditingTurnID != nil
         guard attachmentPreparationID == nil,
-              queueEditingTurnID == nil,
+              !editing,
               let turn = queuedTurns.first(where: { $0.id == id && $0.state == .queued })
         else { return nil }
         queueEditingTurnID = id
