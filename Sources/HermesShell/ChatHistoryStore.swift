@@ -287,6 +287,40 @@ final class ChatHistoryStore: Sendable {
         self.report?(report)
     }
 
+    private static func cacheFiles(in root: URL, extensions: Set<String>) -> [URL]? {
+        let manager = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: root.path, isDirectory: &isDirectory) else { return [] }
+        guard isDirectory.boolValue,
+              let urls = try? manager.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+        else { return nil }
+        return urls.filter { extensions.contains($0.pathExtension) }
+    }
+
+    private static func removeFiles(_ urls: [URL]) -> CleanupReport {
+        let manager = FileManager.default
+        var removed = 0
+        var failed = 0
+        for url in urls {
+            do {
+                try manager.removeItem(at: url)
+                if manager.fileExists(atPath: url.path) { failed += 1 }
+                else { removed += 1 }
+            } catch {
+                failed += 1
+            }
+        }
+        return CleanupReport(attempted: urls.count, removed: removed, failed: failed)
+    }
+
+    private static func merge(_ reports: [CleanupReport]) -> CleanupReport {
+        CleanupReport(
+            attempted: reports.reduce(0) { $0 + $1.attempted },
+            removed: reports.reduce(0) { $0 + $1.removed },
+            failed: reports.reduce(0) { $0 + $1.failed })
+    }
+
     @discardableResult
     static func remove(instanceID: String, accountScope: String,
                        rootDirectory: URL? = nil) async -> CleanupReport {
@@ -299,50 +333,21 @@ final class ChatHistoryStore: Sendable {
                     pending.removeValue(forKey: key)?.task.cancel()
                 }
                 let directory = rootDirectory ?? defaultDirectory
-                let manager = FileManager.default
-                var isDirectory: ObjCBool = false
-                guard manager.fileExists(atPath: directory.path, isDirectory: &isDirectory) else {
-                    continuation.resume(returning: .empty)
-                    return
-                }
-                guard isDirectory.boolValue else {
+                guard let urls = cacheFiles(in: directory, extensions: ["json"]) else {
                     continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
                     return
                 }
-                let urls: [URL]
-                do {
-                    urls = try manager.contentsOfDirectory(at: directory,
-                        includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                        .filter { $0.pathExtension == "json" }
-                } catch {
-                    continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
-                    return
-                }
-                var attempted = 0, removed = 0, failed = 0
+                var reports: [CleanupReport] = []
                 for url in urls {
                     guard let data = try? Data(contentsOf: url),
                           let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
-                        failed += 1 // ownership could not be established
+                        reports.append(CleanupReport(attempted: 0, removed: 0, failed: 1))
                         continue
                     }
                     guard envelope.scope.namespace == namespace else { continue }
-                    attempted += 1
-                    do {
-                        try manager.removeItem(at: url)
-                        if manager.fileExists(atPath: url.path) { failed += 1 }
-                        else { removed += 1 }
-                    } catch { failed += 1 }
-                    for sidecar in resultFiles(for: url, in: directory) {
-                        attempted += 1
-                        do {
-                            try manager.removeItem(at: sidecar)
-                            if manager.fileExists(atPath: sidecar.path) { failed += 1 }
-                            else { removed += 1 }
-                        } catch { failed += 1 }
-                    }
+                    reports.append(removeFiles([url] + resultFiles(for: url, in: directory)))
                 }
-                continuation.resume(returning: CleanupReport(
-                    attempted: attempted, removed: removed, failed: failed))
+                continuation.resume(returning: merge(reports))
             }
         }
     }
@@ -360,35 +365,11 @@ final class ChatHistoryStore: Sendable {
                 pending.removeAll()
                 retired.removeAll()
                 let directory = rootDirectory ?? defaultDirectory
-                let manager = FileManager.default
-                var isDirectory: ObjCBool = false
-                guard manager.fileExists(atPath: directory.path, isDirectory: &isDirectory) else {
-                    continuation.resume(returning: .empty)
-                    return
-                }
-                guard isDirectory.boolValue else {
+                guard let urls = cacheFiles(in: directory, extensions: ["json", "tool"]) else {
                     continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
                     return
                 }
-                let urls: [URL]
-                do {
-                    urls = try manager.contentsOfDirectory(at: directory,
-                        includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
-                        .filter { $0.pathExtension == "json" || $0.pathExtension == "tool" }
-                } catch {
-                    continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
-                    return
-                }
-                var removed = 0, failed = 0
-                for url in urls {
-                    do {
-                        try manager.removeItem(at: url)
-                        if manager.fileExists(atPath: url.path) { failed += 1 }
-                        else { removed += 1 }
-                    } catch { failed += 1 }
-                }
-                continuation.resume(returning: CleanupReport(
-                    attempted: urls.count, removed: removed, failed: failed))
+                continuation.resume(returning: removeFiles(urls))
             }
         }
     }
@@ -408,16 +389,7 @@ final class ChatHistoryStore: Sendable {
                 Self.pending.removeValue(forKey: url.path)?.task.cancel()
                 let targets = ([url] + Self.resultFiles(for: url, in: self.root))
                     .filter { FileManager.default.fileExists(atPath: $0.path) }
-                var removed = 0, failed = 0
-                for target in targets {
-                    do {
-                        try FileManager.default.removeItem(at: target)
-                        if FileManager.default.fileExists(atPath: target.path) { failed += 1 }
-                        else { removed += 1 }
-                    } catch { failed += 1 }
-                }
-                continuation.resume(returning: CleanupReport(
-                    attempted: targets.count, removed: removed, failed: failed))
+                continuation.resume(returning: Self.removeFiles(targets))
             }
         }
     }

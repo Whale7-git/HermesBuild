@@ -317,7 +317,6 @@ final class AppState: ObservableObject {
     var pendingFork: (sessionID: String, plan: MessageForkPlan)?
     private var homeTurnClaim = HomeTurnClaim()
     private(set) var homeAttachmentIntent: HomeAttachmentIntent?
-    var homeAttachmentSessionID: String? { homeAttachmentIntent?.sessionID }
     @Published private(set) var homeSendError: String?
 
     func forkMessage(_ plan: MessageForkPlan, from sessionID: String) async {
@@ -669,11 +668,6 @@ final class AppState: ObservableObject {
 
     func resetRequestTaskSignalIndex() {
         requestTaskSignals.removeAll()
-    }
-
-    private var visibleSessionID: String? {
-        guard appIsActive, conversationIsVisible else { return nil }
-        return currentSessionID
     }
 
     private var canSuppressNotificationForVisibleConversation: Bool {
@@ -1238,78 +1232,59 @@ final class AppState: ObservableObject {
         if changed { persistCompletions() }
     }
 
-    private func notifyRunFinished(sessionID: String, title: String) {
-        let settings = TaskNotificationPlanner.Settings(
-            approvalEnabled: NotificationPreference.approval,
-            clarifyEnabled: NotificationPreference.clarify,
-            finishedEnabled: NotificationPreference.finished,
-            recoveryEnabled: NotificationPreference.recovery)
-        guard let notification = TaskNotificationPlanner.finished(
-            runID: nil, sessionID: sessionID, title: title,
-            settings: settings, foregroundSessionID: visibleNotificationSessionID,
-            appActive: canSuppressNotificationForVisibleConversation,
-            instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
-        let sound = NotificationPreference.sound
+    private var notificationSettings: TaskNotificationPlanner.Settings {
+        NotificationPreference.settings
+    }
+
+    private func deliver(_ notification: TaskNotification?) {
+        guard let notification else { return }
         let deliverer = notifier
+        let sound = NotificationPreference.sound
         Task { await deliverer.deliver(notification, sound: sound) }
     }
 
-    private func notifyRecoveryIssue(sessionID: String, title: String) {
-        let settings = TaskNotificationPlanner.Settings(
-            approvalEnabled: NotificationPreference.approval,
-            clarifyEnabled: NotificationPreference.clarify,
-            finishedEnabled: NotificationPreference.finished,
-            recoveryEnabled: NotificationPreference.recovery)
-        guard let notification = TaskNotificationPlanner.recovery(
-            sessionID: sessionID, title: title,
-            settings: settings, foregroundSessionID: visibleNotificationSessionID,
+    private func notifyRunFinished(sessionID: String, title: String) {
+        deliver(TaskNotificationPlanner.finished(
+            runID: nil, sessionID: sessionID, title: title,
+            settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
             appActive: canSuppressNotificationForVisibleConversation,
-            instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
-        let sound = NotificationPreference.sound
-        let deliverer = notifier
-        Task { await deliverer.deliver(notification, sound: sound) }
+            instanceID: historyInstanceID, accountScope: historyAccountScope))
+    }
+
+    private func notifyRecoveryIssue(sessionID: String, title: String) {
+        deliver(TaskNotificationPlanner.recovery(
+            sessionID: sessionID, title: title,
+            settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
+            appActive: canSuppressNotificationForVisibleConversation,
+            instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
     func approvalArrived(sessionID: String, requestID: String?) {
         setRequestTaskSignal(.waitingForApproval, sessionID: sessionID,
                              requestID: requestID)
-        let settings = TaskNotificationPlanner.Settings(
-            approvalEnabled: NotificationPreference.approval,
-            clarifyEnabled: NotificationPreference.clarify,
-            finishedEnabled: NotificationPreference.finished,
-            recoveryEnabled: NotificationPreference.recovery)
         let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
         guard let notification = TaskNotificationPlanner.approval(
             requestID: requestID, sessionID: sessionID, title: title,
-            settings: settings, foregroundSessionID: visibleNotificationSessionID,
+            settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
             appActive: canSuppressNotificationForVisibleConversation,
             instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
         rememberPendingRequestNotification(notification, kind: "approval",
                                             sessionID: sessionID, requestID: requestID)
-        let sound = NotificationPreference.sound
-        let deliverer = notifier
-        Task { await deliverer.deliver(notification, sound: sound) }
+        deliver(notification)
     }
 
     func clarifyArrived(sessionID: String, requestID: String?) {
         setRequestTaskSignal(.waitingForClarify, sessionID: sessionID,
                              requestID: requestID)
-        let settings = TaskNotificationPlanner.Settings(
-            approvalEnabled: NotificationPreference.approval,
-            clarifyEnabled: NotificationPreference.clarify,
-            finishedEnabled: NotificationPreference.finished,
-            recoveryEnabled: NotificationPreference.recovery)
         let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
         guard let notification = TaskNotificationPlanner.clarify(
             requestID: requestID, sessionID: sessionID, title: title,
-            settings: settings, foregroundSessionID: visibleNotificationSessionID,
+            settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
             appActive: canSuppressNotificationForVisibleConversation,
             instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
         rememberPendingRequestNotification(notification, kind: "clarify",
                                             sessionID: sessionID, requestID: requestID)
-        let sound = NotificationPreference.sound
-        let deliverer = notifier
-        Task { await deliverer.deliver(notification, sound: sound) }
+        deliver(notification)
     }
 
     private func requestKey(kind: String, sessionID: String, requestID: String?) -> String {

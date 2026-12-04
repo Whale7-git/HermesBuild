@@ -37,13 +37,6 @@ final class SessionRefreshClock {
         defaults.removeObject(forKey: key(scope))
     }
 
-    func clearAll() {
-        lock.lock()
-        defer { lock.unlock() }
-        for scope in cache.keys { defaults.removeObject(forKey: key(scope)) }
-        cache = [:]
-    }
-
     private func key(_ scope: String) -> String {
         let parts = scope.split(separator: "|", maxSplits: 1,
                                 omittingEmptySubsequences: false)

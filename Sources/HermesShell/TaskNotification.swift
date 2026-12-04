@@ -6,6 +6,15 @@ struct TaskNotification: Equatable, Sendable {
         case clarifyPending
         case runFinished
         case recoveryIssue
+
+        var identifier: String {
+            switch self {
+            case .approvalPending: return "approval"
+            case .clarifyPending: return "clarify"
+            case .runFinished: return "finished"
+            case .recoveryIssue: return "recovery"
+            }
+        }
     }
 
     let kind: Kind

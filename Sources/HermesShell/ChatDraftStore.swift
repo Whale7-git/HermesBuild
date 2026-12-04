@@ -16,96 +16,102 @@ struct ChatDraftStore {
     private let legacyKey: String?
 
     init(instanceID: String, sessionID: String, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.fileStore = nil
-        self.sessionID = sessionID
-        self.key = ScopedKey.legacyChatDraft(instanceID: instanceID, sessionID: sessionID)
-        self.legacyKey = nil
+        self.init(instanceID: instanceID, accountScope: nil, sessionID: sessionID,
+                  legacyBaseURL: nil, defaults: defaults, fileStore: nil)
     }
 
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.fileStore = nil
-        self.sessionID = sessionID
-        self.key = ScopedKey.chatDraft(scope: StorageScope(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
-            self.legacyKey = ScopedKey.legacyChatDraft(instanceID: legacy, sessionID: sessionID)
-        } else {
-            self.legacyKey = nil
-        }
+        self.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
+                  legacyBaseURL: legacyBaseURL, defaults: defaults, fileStore: nil)
     }
 
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard,
          fileStore: LocalDataFileStore) {
+        self.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
+                  legacyBaseURL: legacyBaseURL, defaults: defaults, fileStore: fileStore)
+    }
+
+    private init(instanceID: String, accountScope: String?, sessionID: String,
+                 legacyBaseURL: String?, defaults: UserDefaults,
+                 fileStore: LocalDataFileStore?) {
         self.defaults = defaults
         self.fileStore = fileStore
         self.sessionID = sessionID
-        self.key = ScopedKey.chatDraft(scope: StorageScope(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
-            self.legacyKey = ScopedKey.legacyChatDraft(instanceID: legacy, sessionID: sessionID)
+        if let accountScope {
+            self.key = ScopedKey.chatDraft(scope: StorageScope(
+                instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
+            let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL
+            self.legacyKey = legacy.map {
+                ScopedKey.legacyChatDraft(instanceID: $0, sessionID: sessionID)
+            }
         } else {
+            self.key = ScopedKey.legacyChatDraft(instanceID: instanceID, sessionID: sessionID)
             self.legacyKey = nil
         }
     }
 
+    private func loadBlob(
+        suffix: String,
+        file: (LocalDataFileStore) -> (value: Data?, result: LocalStoreWriteResult)
+    ) -> (value: Data?, result: LocalStoreWriteResult) {
+        if let fileStore { return file(fileStore) }
+        return (defaults.data(forKey: key + suffix), .ok)
+    }
+
+    private func saveBlob(
+        _ value: Data?,
+        suffix: String,
+        maxBytes: Int? = nil,
+        file: (LocalDataFileStore) -> LocalStoreWriteResult
+    ) -> LocalStoreWriteResult {
+        if let fileStore { return file(fileStore) }
+        guard maxBytes.map({ (value?.count ?? 0) <= $0 }) ?? true else {
+            return .failed(.payloadTooLarge)
+        }
+        if let value { defaults.set(value, forKey: key + suffix) }
+        else { defaults.removeObject(forKey: key + suffix) }
+        return defaults.data(forKey: key + suffix) == value ? .ok : .failed(.diskWrite)
+    }
+
     func loadPending() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadPending() }
-        return (defaults.data(forKey: key + ".pending"), .ok)
+        loadBlob(suffix: ".pending") { $0.loadPending() }
     }
 
     @discardableResult
     func savePending(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.savePending(value) }
-        if let value { defaults.set(value, forKey: key + ".pending") }
-        else { defaults.removeObject(forKey: key + ".pending") }
-        return defaults.data(forKey: key + ".pending") == value ? .ok : .failed(.diskWrite)
+        saveBlob(value, suffix: ".pending") { $0.savePending(value) }
     }
 
     func loadActiveRun() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadActiveRun() }
-        return (defaults.data(forKey: key + ".activeRun"), .ok)
+        loadBlob(suffix: ".activeRun") { $0.loadActiveRun() }
     }
 
     @discardableResult
     func saveActiveRun(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveActiveRun(value) }
-        if let value { defaults.set(value, forKey: key + ".activeRun") }
-        else { defaults.removeObject(forKey: key + ".activeRun") }
-        return defaults.data(forKey: key + ".activeRun") == value
-            ? .ok : .failed(.diskWrite)
+        saveBlob(value, suffix: ".activeRun") { $0.saveActiveRun(value) }
     }
 
     func loadRunOutcome() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadRunOutcome() }
-        return (defaults.data(forKey: key + ".outcome"), .ok)
+        loadBlob(suffix: ".outcome") { $0.loadRunOutcome() }
     }
 
     @discardableResult
     func saveRunOutcome(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveRunOutcome(value) }
-        if let value { defaults.set(value, forKey: key + ".outcome") }
-        else { defaults.removeObject(forKey: key + ".outcome") }
-        return defaults.data(forKey: key + ".outcome") == value ? .ok : .failed(.diskWrite)
+        saveBlob(value, suffix: ".outcome") { $0.saveRunOutcome(value) }
     }
 
     func loadCheckpoint() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadCheckpoint() }
-        return (defaults.data(forKey: key + ".checkpoint"), .ok)
+        loadBlob(suffix: ".checkpoint") { $0.loadCheckpoint() }
     }
 
     @discardableResult
     func saveCheckpoint(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveCheckpoint(value) }
-        guard (value?.count ?? 0) <= LocalDataFileStore.maxCheckpointBytes else {
-            return .failed(.payloadTooLarge)
+        saveBlob(value, suffix: ".checkpoint",
+                 maxBytes: LocalDataFileStore.maxCheckpointBytes) {
+            $0.saveCheckpoint(value)
         }
-        if let value { defaults.set(value, forKey: key + ".checkpoint") }
-        else { defaults.removeObject(forKey: key + ".checkpoint") }
-        return defaults.data(forKey: key + ".checkpoint") == value ? .ok : .failed(.diskWrite)
     }
 
     func loadRunArchives() -> (value: [StoredRunArchive], result: LocalStoreWriteResult) {
@@ -168,17 +174,12 @@ struct ChatDraftStore {
     }
 
     func loadAttachmentDraft() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadAttachmentDraft() }
-        return (defaults.data(forKey: key + ".attachments"), .ok)
+        loadBlob(suffix: ".attachments") { $0.loadAttachmentDraft() }
     }
 
     @discardableResult
     func saveAttachmentDraft(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveAttachmentDraft(value) }
-        if let value { defaults.set(value, forKey: key + ".attachments") }
-        else { defaults.removeObject(forKey: key + ".attachments") }
-        return defaults.data(forKey: key + ".attachments") == value
-            ? .ok : .failed(.diskWrite)
+        saveBlob(value, suffix: ".attachments") { $0.saveAttachmentDraft(value) }
     }
 
     func load() -> String { loadDraftResult().value }
@@ -272,7 +273,8 @@ struct ChatDraftStore {
         return defaults.bool(forKey: name) == paused ? .ok : .failed(.diskWrite)
     }
 
-    func remove() {
+    @discardableResult
+    func remove() -> LocalStoreWriteResult {
         defaults.removeObject(forKey: key)
         defaults.removeObject(forKey: key + Self.queuedSuffix)
         defaults.removeObject(forKey: key + ".pending")
@@ -283,7 +285,7 @@ struct ChatDraftStore {
         defaults.removeObject(forKey: key + ".attachments")
         defaults.removeObject(forKey: key + ".queueUserPaused")
         if let legacy = legacyKey { defaults.removeObject(forKey: legacy) }
-        _ = fileStore?.remove()
+        return fileStore?.remove() ?? .ok
     }
 
     @discardableResult
@@ -312,25 +314,11 @@ struct ChatDraftStore {
     static func removeSession(instanceID: String, accountScope: String, sessionID: String,
                               defaults: UserDefaults = .standard,
                               fileRootDirectory: URL = LocalDataFileStore.defaultRoot) -> LocalStoreWriteResult {
-        let key = ScopedKey.chatDraft(scope: StorageScope(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        defaults.removeObject(forKey: key)
-        defaults.removeObject(forKey: key + queuedSuffix)
-        defaults.removeObject(forKey: key + ".pending")
-        defaults.removeObject(forKey: key + ".activeRun")
-        defaults.removeObject(forKey: key + ".checkpoint")
-        defaults.removeObject(forKey: key + ".outcome")
-        defaults.removeObject(forKey: key + ".runArchives")
-        defaults.removeObject(forKey: key + ".attachments")
-        defaults.removeObject(forKey: key + ".queueUserPaused")
-        if let legacyBaseURL = legacyBaseURL(instanceID: instanceID) {
-            let legacyKey = ScopedKey.legacyChatDraft(
-                instanceID: legacyBaseURL, sessionID: sessionID)
-            defaults.removeObject(forKey: legacyKey)
-        }
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
                                            sessionID: sessionID, rootDirectory: fileRootDirectory)
-        return fileStore.remove()
+        return ChatDraftStore(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
+            legacyBaseURL: nil, defaults: defaults, fileStore: fileStore).remove()
     }
 
     private static let prefix = "HermesNative.chatDraft.v2."

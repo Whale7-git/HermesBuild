@@ -241,11 +241,10 @@ struct SettingsView: View {
     @State private var showClearHistoryConfirm = false
 
     @AppStorage("hermesAppearance") private var appearance = "system"
-    @AppStorage(NotificationPreference.approvalKey) private var notifyApproval = true
-    @AppStorage(NotificationPreference.finishedKey) private var notifyFinished = true
-    @AppStorage(NotificationPreference.recoveryKey) private var notifyRecovery = true
-    @AppStorage(NotificationPreference.soundKey) private var notifySound = false
-    @State private var notificationAuthDenied = false
+    @AppStorage(NotificationPreference.Key.approval.rawValue) private var notifyApproval = true
+    @AppStorage(NotificationPreference.Key.finished.rawValue) private var notifyFinished = true
+    @AppStorage(NotificationPreference.Key.recovery.rawValue) private var notifyRecovery = true
+    @AppStorage(NotificationPreference.Key.sound.rawValue) private var notifySound = false
     @State private var notificationAuthStatus: TaskNotificationAuthorization = .notDetermined
 
     private var connectionSettings: some View {
@@ -469,29 +468,25 @@ struct SettingsView: View {
                 Text("系统授权：" + notificationAuthorizationLabel)
                 if notificationAuthStatus == .notDetermined {
                     Button("启用系统通知权限") {
-                        Task { await requestNotificationAuthorizationIfNeeded() }
+                        Task { await updateNotificationAuthorization(requestIfNeeded: true) }
                     }
                     .font(.footnote.weight(.semibold))
                 }
-                if notificationAuthDenied {
+                if notificationAuthStatus == .denied {
                     Button("通知权限未开启，前往系统设置") { openNotificationSystemSettings() }
                         .font(.footnote.weight(.semibold))
                 }
             }
         }
-        .task { await refreshNotificationAuthorization() }
-        .onChange(of: notifyApproval) { _, on in
-            guard on else { return }
-            Task { await requestNotificationAuthorizationIfNeeded() }
+        .task { await updateNotificationAuthorization() }
+        .onChange(of: notificationPreferenceValues) { old, new in
+            guard zip(old, new).contains(where: { !$0.0 && $0.1 }) else { return }
+            Task { await updateNotificationAuthorization(requestIfNeeded: true) }
         }
-        .onChange(of: notifyFinished) { _, on in
-            guard on else { return }
-            Task { await requestNotificationAuthorizationIfNeeded() }
-        }
-        .onChange(of: notifyRecovery) { _, on in
-            guard on else { return }
-            Task { await requestNotificationAuthorizationIfNeeded() }
-        }
+    }
+
+    private var notificationPreferenceValues: [Bool] {
+        [notifyApproval, notifyFinished, notifyRecovery]
     }
 
     private var notificationAuthorizationLabel: String {
@@ -503,22 +498,12 @@ struct SettingsView: View {
         }
     }
 
-    private func requestNotificationAuthorizationIfNeeded() async {
-        let status = await SystemNotificationDeliverer.shared.authorizationStatus()
-        guard status == .notDetermined else {
-            notificationAuthStatus = status
-            notificationAuthDenied = (status == .denied)
-            return
+    private func updateNotificationAuthorization(requestIfNeeded: Bool = false) async {
+        var status = await SystemNotificationDeliverer.shared.authorizationStatus()
+        if requestIfNeeded && status == .notDetermined {
+            status = await SystemNotificationDeliverer.shared.requestAuthorization()
         }
-        let result = await SystemNotificationDeliverer.shared.requestAuthorization()
-        notificationAuthStatus = result
-        notificationAuthDenied = (result == .denied)
-    }
-
-    private func refreshNotificationAuthorization() async {
-        let status = await SystemNotificationDeliverer.shared.authorizationStatus()
         notificationAuthStatus = status
-        notificationAuthDenied = (status == .denied)
     }
 
     private func openNotificationSystemSettings() {
@@ -591,7 +576,7 @@ struct SettingsView: View {
             .task(id: [app.historyInstanceID, app.historyAccountScope]) { await updateHistoryStatistics() }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
-                Task { await refreshNotificationAuthorization() }
+                Task { await updateNotificationAuthorization() }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

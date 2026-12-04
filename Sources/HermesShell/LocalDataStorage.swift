@@ -222,16 +222,11 @@ struct LocalDataFileStore: Sendable {
     }
 
     func loadRunOutcome() -> (value: Data?, result: LocalStoreWriteResult) {
-        switch loadData(outcomeURL, maxBytes: 128 * 1024) {
-        case .missing: return (nil, .ok)
-        case .value(let data): return (data, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        resolved(loadData(outcomeURL, maxBytes: 128 * 1024))
     }
 
     func saveRunOutcome(_ value: Data?) -> LocalStoreWriteResult {
-        guard let value else { return remove(outcomeURL) }
-        return save(value, to: outcomeURL, maxBytes: 128 * 1024)
+        update(value, at: outcomeURL, maxBytes: 128 * 1024)
     }
 
     var checkpointURL: URL {
@@ -239,16 +234,11 @@ struct LocalDataFileStore: Sendable {
     }
 
     func loadCheckpoint() -> (value: Data?, result: LocalStoreWriteResult) {
-        switch loadData(checkpointURL, maxBytes: Self.maxCheckpointBytes) {
-        case .missing: return (nil, .ok)
-        case .value(let data): return (data, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        resolved(loadData(checkpointURL, maxBytes: Self.maxCheckpointBytes))
     }
 
     func saveCheckpoint(_ value: Data?) -> LocalStoreWriteResult {
-        guard let value else { return remove(checkpointURL) }
-        return save(value, to: checkpointURL, maxBytes: Self.maxCheckpointBytes)
+        update(value, at: checkpointURL, maxBytes: Self.maxCheckpointBytes)
     }
 
     private var runArchivePrefix: String { "run-archive-\(namespaceHash)-" }
@@ -324,11 +314,8 @@ struct LocalDataFileStore: Sendable {
     }
 
     func loadGatewayOutput(runID: String) -> (value: String?, result: LocalStoreWriteResult) {
-        switch loadString(gatewayOutputURL(runID: runID), maxBytes: Self.maxRunArchiveBytes) {
-        case .missing: return (nil, .ok)
-        case .value(let text): return (text, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        resolved(loadString(gatewayOutputURL(runID: runID),
+                            maxBytes: Self.maxRunArchiveBytes))
     }
 
     func saveGatewayOutput(runID: String, text: String) -> LocalStoreWriteResult {
@@ -355,18 +342,14 @@ struct LocalDataFileStore: Sendable {
 
     func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
         guard !turnID.isEmpty else { return (nil, .failed(.encoding)) }
-        switch loadData(outboxAttachmentURL(turnID: turnID), maxBytes: Self.maxAttachmentDraftBytes) {
-        case .missing: return (nil, .ok)
-        case .value(let value): return (value, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        return resolved(loadData(outboxAttachmentURL(turnID: turnID),
+                                 maxBytes: Self.maxAttachmentDraftBytes))
     }
 
     func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
         guard !turnID.isEmpty else { return .failed(.encoding) }
-        let url = outboxAttachmentURL(turnID: turnID)
-        guard let value else { return remove(url) }
-        return save(value, to: url, maxBytes: Self.maxAttachmentDraftBytes)
+        return update(value, at: outboxAttachmentURL(turnID: turnID),
+                      maxBytes: Self.maxAttachmentDraftBytes)
     }
 
     func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
@@ -401,11 +384,7 @@ struct LocalDataFileStore: Sendable {
     }
 
     func loadActiveRun() -> (value: Data?, result: LocalStoreWriteResult) {
-        switch loadData(activeRunURL, maxBytes: Self.maxActiveRunBytes) {
-        case .missing: return (nil, .ok)
-        case .value(let value): return (value, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        resolved(loadData(activeRunURL, maxBytes: Self.maxActiveRunBytes))
     }
 
     func saveActiveRun(_ value: Data?) -> LocalStoreWriteResult {
@@ -420,24 +399,15 @@ struct LocalDataFileStore: Sendable {
     }
 
     func loadAttachmentDraft() -> (value: Data?, result: LocalStoreWriteResult) {
-        switch loadData(attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes) {
-        case .missing: return (nil, .ok)
-        case .value(let value): return (value, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        resolved(loadData(attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes))
     }
 
     func saveAttachmentDraft(_ value: Data?) -> LocalStoreWriteResult {
-        guard let value else { return remove(attachmentDraftURL) }
-        return save(value, to: attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes)
+        update(value, at: attachmentDraftURL, maxBytes: Self.maxAttachmentDraftBytes)
     }
 
     func loadPending() -> (value: Data?, result: LocalStoreWriteResult) {
-        switch loadData(pendingURL, maxBytes: Self.maxQueueBytes) {
-        case .missing: return (nil, .ok)
-        case .value(let value): return (value, .ok)
-        case .invalid: return (nil, .failed(.corruptFile))
-        }
+        resolved(loadData(pendingURL, maxBytes: Self.maxQueueBytes))
     }
 
     func savePending(_ value: Data?) -> LocalStoreWriteResult {
@@ -452,25 +422,11 @@ struct LocalDataFileStore: Sendable {
     }
 
     func loadDraft() -> (value: String?, result: LocalStoreWriteResult) {
-        switch loadString(draftURL, maxBytes: Self.maxDraftBytes) {
-        case .missing:
-            return (nil, .ok)
-        case .value(let value):
-            return (value, .ok)
-        case .invalid:
-            return (nil, .failed(.corruptFile))
-        }
+        resolved(loadString(draftURL, maxBytes: Self.maxDraftBytes))
     }
 
     func loadQueue() -> (value: Data?, result: LocalStoreWriteResult) {
-        switch loadData(queueURL, maxBytes: Self.maxQueueBytes) {
-        case .missing:
-            return (nil, .ok)
-        case .value(let value):
-            return (value, .ok)
-        case .invalid:
-            return (nil, .failed(.corruptFile))
-        }
+        resolved(loadData(queueURL, maxBytes: Self.maxQueueBytes))
     }
 
     func validate() -> LocalStoreWriteResult {
@@ -492,45 +448,30 @@ struct LocalDataFileStore: Sendable {
     }
 
     func saveQueue(_ value: Data?) -> LocalStoreWriteResult {
-        guard let value else { return remove(queueURL) }
-        return save(value, to: queueURL, maxBytes: Self.maxQueueBytes)
+        update(value, at: queueURL, maxBytes: Self.maxQueueBytes)
     }
 
     func removeDraft() -> LocalStoreWriteResult { remove(draftURL) }
 
     func remove() -> LocalStoreWriteResult {
-        let first = remove(draftURL)
-        let second = remove(queueURL)
-        let third = remove(pendingURL)
-        let fourth = remove(activeRunURL)
-        let fifth = remove(attachmentDraftURL)
-        let sixth = remove(checkpointURL)
-        let seventh = remove(recoveryIndexURL)
-        let eighth = remove(outcomeURL)
-        if !first.succeeded { return first }
-        if !second.succeeded { return second }
-        if !third.succeeded { return third }
-        if !fourth.succeeded { return fourth }
-        if !fifth.succeeded { return fifth }
-        if !sixth.succeeded { return sixth }
-        if !seventh.succeeded { return seventh }
-        if !eighth.succeeded { return eighth }
+        let fixed = removeSequentially([
+            draftURL, queueURL, pendingURL, activeRunURL, attachmentDraftURL,
+            checkpointURL, recoveryIndexURL, outcomeURL
+        ])
+        guard fixed.succeeded else { return fixed }
         guard let archives = try? runArchiveFiles() else { return .failed(.diskWrite) }
-        for url in archives {
-            let result = remove(url)
-            if !result.succeeded { return result }
-        }
+        let archiveResult = removeSequentially(archives)
+        guard archiveResult.succeeded else { return archiveResult }
         let names: [String]
         do { names = try FileManager.default.contentsOfDirectory(atPath: root.path) }
         catch {
             return Self.isMissingFile(error) ? .ok : .failed(.diskWrite)
         }
-        for name in names where (name.hasPrefix(gatewayOutputPrefix) || name.hasPrefix(outboxAttachmentPrefix)) &&
-            name.hasSuffix("-" + scopeHash + ".json") {
-            let result = remove(root.appendingPathComponent(name))
-            if !result.succeeded { return result }
-        }
-        return .ok
+        let scoped = names.filter {
+            ($0.hasPrefix(gatewayOutputPrefix) || $0.hasPrefix(outboxAttachmentPrefix))
+                && $0.hasSuffix("-" + scopeHash + ".json")
+        }.map { root.appendingPathComponent($0) }
+        return removeSequentially(scoped)
     }
 
     static func removeAll(instanceID: String, accountScope: String,
@@ -749,6 +690,27 @@ struct LocalDataFileStore: Sendable {
         } catch {
             return false
         }
+    }
+
+    private func resolved<T>(_ loaded: Loaded<T>) -> (value: T?, result: LocalStoreWriteResult) {
+        switch loaded {
+        case .missing: return (nil, .ok)
+        case .value(let value): return (value, .ok)
+        case .invalid: return (nil, .failed(.corruptFile))
+        }
+    }
+
+    private func update(_ value: Data?, at url: URL, maxBytes: Int) -> LocalStoreWriteResult {
+        guard let value else { return remove(url) }
+        return save(value, to: url, maxBytes: maxBytes)
+    }
+
+    private func removeSequentially(_ urls: [URL]) -> LocalStoreWriteResult {
+        for url in urls {
+            let result = remove(url)
+            if !result.succeeded { return result }
+        }
+        return .ok
     }
 
     private func remove(_ url: URL) -> LocalStoreWriteResult {

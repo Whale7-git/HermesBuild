@@ -31,16 +31,9 @@ enum TaskNotificationPlanner {
         instanceID: String = "",
         accountScope: String = ""
     ) -> TaskNotification? {
-        guard settings.approvalEnabled else { return nil }
-        guard !appActive || foregroundSessionID != sessionID else { return nil }
-        let stableID = scopedIdentifier("approval", instanceID: instanceID,
-                                        accountScope: accountScope, sessionID: sessionID, detail: requestID)
-        return TaskNotification(kind: .approvalPending,
-                                instanceID: instanceID,
-                                accountScope: accountScope,
-                                sessionID: sessionID,
-                                sessionTitle: displayTitle(title),
-                                stableID: stableID)
+        make(kind: .approvalPending, detail: requestID, sessionID: sessionID, title: title,
+             enabled: settings.approvalEnabled, foregroundSessionID: foregroundSessionID,
+             appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }
 
     static func clarify(
@@ -53,16 +46,9 @@ enum TaskNotificationPlanner {
         instanceID: String = "",
         accountScope: String = ""
     ) -> TaskNotification? {
-        guard settings.clarifyEnabled else { return nil }
-        guard !appActive || foregroundSessionID != sessionID else { return nil }
-        return TaskNotification(
-            kind: .clarifyPending,
-            instanceID: instanceID,
-            accountScope: accountScope,
-            sessionID: sessionID,
-            sessionTitle: displayTitle(title),
-            stableID: scopedIdentifier("clarify", instanceID: instanceID,
-                accountScope: accountScope, sessionID: sessionID, detail: requestID))
+        make(kind: .clarifyPending, detail: requestID, sessionID: sessionID, title: title,
+             enabled: settings.clarifyEnabled, foregroundSessionID: foregroundSessionID,
+             appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }
 
     static func finished(
@@ -75,16 +61,9 @@ enum TaskNotificationPlanner {
         instanceID: String = "",
         accountScope: String = ""
     ) -> TaskNotification? {
-        guard settings.finishedEnabled else { return nil }
-        guard !appActive || foregroundSessionID != sessionID else { return nil }
-        let stableID = scopedIdentifier("finished", instanceID: instanceID,
-                                        accountScope: accountScope, sessionID: sessionID, detail: runID)
-        return TaskNotification(kind: .runFinished,
-                                instanceID: instanceID,
-                                accountScope: accountScope,
-                                sessionID: sessionID,
-                                sessionTitle: displayTitle(title),
-                                stableID: stableID)
+        make(kind: .runFinished, detail: runID, sessionID: sessionID, title: title,
+             enabled: settings.finishedEnabled, foregroundSessionID: foregroundSessionID,
+             appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }
 
     static func recovery(
@@ -96,15 +75,32 @@ enum TaskNotificationPlanner {
         instanceID: String = "",
         accountScope: String = ""
     ) -> TaskNotification? {
-        guard settings.recoveryEnabled else { return nil }
+        make(kind: .recoveryIssue, detail: nil, sessionID: sessionID, title: title,
+             enabled: settings.recoveryEnabled, foregroundSessionID: foregroundSessionID,
+             appActive: appActive, instanceID: instanceID, accountScope: accountScope)
+    }
+
+    private static func make(
+        kind: TaskNotification.Kind,
+        detail: String?,
+        sessionID: String,
+        title: String,
+        enabled: Bool,
+        foregroundSessionID: String?,
+        appActive: Bool,
+        instanceID: String,
+        accountScope: String
+    ) -> TaskNotification? {
+        guard enabled else { return nil }
         guard !appActive || foregroundSessionID != sessionID else { return nil }
-        return TaskNotification(kind: .recoveryIssue,
-                                instanceID: instanceID,
-                                accountScope: accountScope,
-                                sessionID: sessionID,
-                                sessionTitle: displayTitle(title),
-                                stableID: scopedIdentifier("recovery", instanceID: instanceID,
-                                    accountScope: accountScope, sessionID: sessionID, detail: nil))
+        return TaskNotification(
+            kind: kind,
+            instanceID: instanceID,
+            accountScope: accountScope,
+            sessionID: sessionID,
+            sessionTitle: displayTitle(title),
+            stableID: scopedIdentifier(kind.identifier, instanceID: instanceID,
+                accountScope: accountScope, sessionID: sessionID, detail: detail))
     }
 
     private static func identifier(_ kind: String, sessionID: String, detail: String?) -> String {
