@@ -87,7 +87,7 @@ final class GatewayURLTransport: GatewayTransport {
     }
 
     #if !canImport(FoundationNetworking)
-    nonisolated private static func parseStream(_ bytes: URLSession.AsyncBytes,
+    private static func parseStream(_ bytes: URLSession.AsyncBytes,
         onFrame: (SSEFrame) async throws -> Bool) async throws {
         var line = Data()
         var parser = SSEParser()

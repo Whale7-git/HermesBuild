@@ -45,7 +45,7 @@ struct InlineImageSource: Sendable {
     private let authenticatedCache = NSCache<NSString, UIImage>()
     private enum WorkKey: Hashable, Sendable { case remote(URL), authenticated(String) }
     private let work = SharedAsyncResourcePool<WorkKey, DecodedRemoteImage>(maxConcurrent: 3)
-    private var memoryObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var memoryObserver: NSObjectProtocol?
     private struct DecodedRemoteImage: @unchecked Sendable { let image: UIImage }
 
     private init() {
