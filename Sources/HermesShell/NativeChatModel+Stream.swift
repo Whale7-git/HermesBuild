@@ -54,7 +54,7 @@ extension NativeChatModel {
                 return false
             }
             requiresFreshMissingRunProof = true
-        case .active:
+        case .active(_):
             return false
         }
 
@@ -728,7 +728,7 @@ extension NativeChatModel {
     }
 
     private func settleObservedAbsentRun() {
-        guard observedRun.isUnknown, activeTurnRecovery == nil,
+        guard activeTurnRecovery == nil,
               pendingSend == nil, streamID == nil else { return }
         switch observedRun {
         case .unknown(let value):
@@ -737,8 +737,10 @@ extension NativeChatModel {
             } else {
                 observedRun = .none
             }
+        case .active(_):
+            observedRun = .none
         default:
-            return
+            break
         }
     }
 
