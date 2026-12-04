@@ -4,26 +4,19 @@ import SwiftUI
 @MainActor
 final class ChatTimelineProjection: ObservableObject {
     private struct Source: Equatable {
-        let messages: [ChatMessage]
-        let tools: [ChatTool]
-        let notices: [ChatNotice]
-        let outboxMessages: [ChatMessage]
-        let running: Bool
-        let toolsAreLive: Bool
-        let transcriptRevision: UInt64
-        let transcriptStructureRevision: UInt64
+        let messages: [ChatMessage]; let tools: [ChatTool]; let notices: [ChatNotice]
+        let outboxMessages: [ChatMessage]; let running: Bool; let toolsAreLive: Bool
+        let transcriptRevision: UInt64; let transcriptStructureRevision: UInt64
         let transcriptStructureID: UUID?
 
         static func == (lhs: Source, rhs: Source) -> Bool {
-            lhs.messages == rhs.messages && lhs.tools == rhs.tools
-                && lhs.notices == rhs.notices && lhs.running == rhs.running
-                && lhs.toolsAreLive == rhs.toolsAreLive
+            lhs.messages == rhs.messages && lhs.tools == rhs.tools && lhs.notices == rhs.notices
+                && lhs.running == rhs.running && lhs.toolsAreLive == rhs.toolsAreLive
                 && lhs.outboxMessages == rhs.outboxMessages
         }
 
         var streamingTailSnapshot: ChatStreamingTailSnapshot {
-            ChatStreamingTailSnapshot(
-                messages: messages, tools: tools, notices: notices,
+            ChatStreamingTailSnapshot(messages: messages, tools: tools, notices: notices,
                 running: running, toolsAreLive: toolsAreLive,
                 transcriptRevision: transcriptRevision,
                 transcriptStructureRevision: transcriptStructureRevision,
@@ -33,22 +26,17 @@ final class ChatTimelineProjection: ObservableObject {
     @Published private(set) var items: [ChatRowItem] = [] {
         didSet { itemsVersion &+= 1 }
     }
-    private let itemsOwner = UUID()
-    private var itemsVersion: UInt64 = 0
+    private let itemsOwner = UUID(); private var itemsVersion: UInt64 = 0
     private var itemsStructureVersion: UInt64 = 0
-    private var changedItemID: String?
-    private var changedItemIndex: Int?
+    private var changedItemID: String?; private var changedItemIndex: Int?
     var itemsStamp: ChatTimelineItemsStamp {
         ChatTimelineItemsStamp(owner: itemsOwner, version: itemsVersion,
             structureVersion: itemsStructureVersion,
             changedItemID: changedItemID, changedItemIndex: changedItemIndex)
     }
-    private var subscription: AnyCancellable?
-    private var previousSource: Source?
-    private var outboxOverlay = OutboxTimelineOverlay()
-    private var itemIndexByID: [String: Int] = [:]
-    private var toolRowByID: [String: String] = [:]
-    private var toolIndicesByRowID: [String: [Int]] = [:]
+    private var subscription: AnyCancellable?; private var previousSource: Source?
+    private var outboxOverlay = OutboxTimelineOverlay(); private var itemIndexByID: [String: Int] = [:]
+    private var toolRowByID: [String: String] = [:]; private var toolIndicesByRowID: [String: [Int]] = [:]
     private var protectedLeadingTurnIDs = Set<String>()
 
     init(model: NativeChatModel) {
@@ -56,9 +44,7 @@ final class ChatTimelineProjection: ObservableObject {
             .sink { [weak self] transcript, runtime in
                 guard let self else { return }
                 let projectionSample = ChatPerformanceRecorder.shared.begin()
-                defer {
-                    ChatPerformanceRecorder.shared.finish(.timelineProjection, projectionSample)
-                }
+                defer { ChatPerformanceRecorder.shared.finish(.timelineProjection, projectionSample) }
                 let source = Source(messages: transcript.messages, tools: transcript.tools,
                        notices: transcript.notices,
                        outboxMessages: self.outboxOverlay.rows(outbox: runtime.outbox, transcript: transcript),
@@ -90,28 +76,23 @@ final class ChatTimelineProjection: ObservableObject {
                     ? source.messages.last?.id : nil
                 let activeTools = source.toolsAreLive
                     ? ChatActivity.activeToolIDs(messages: source.messages, tools: source.tools) : []
-                let userTurnIDs = source.messages.compactMap { message in
-                    message.role == "user" ? message.id : nil
-                }
-                if let leading = userTurnIDs.first {
-                    self.protectedLeadingTurnIDs.insert(leading)
-                }
+                let userTurnIDs = source.messages.compactMap { $0.role == "user" ? $0.id : nil }
+                if let leading = userTurnIDs.first { self.protectedLeadingTurnIDs.insert(leading) }
                 var completed = Set(userTurnIDs.dropLast())
-                if !source.running, let tail = userTurnIDs.last {
-                    completed.insert(tail)
-                }
+                if !source.running, let tail = userTurnIDs.last { completed.insert(tail) }
                 let foldable = completed.subtracting(self.protectedLeadingTurnIDs)
                 var projected = ChatTimeline.build(
                     messages: source.messages, tools: source.tools,
                     notices: source.notices, running: source.running,
                     completeTurnIDs: foldable)
                     .map { row in
-                        let toolsAreLive: Bool
-                        if case .tools(let tools) = row.kind {
-                            toolsAreLive = tools.contains { activeTools.contains($0.id) }
-                        } else if case .process(let group) = row.kind {
-                            toolsAreLive = group.tools.contains { activeTools.contains($0.id) }
-                        } else { toolsAreLive = false }
+                        let rowTools: [ChatTool]
+                        switch row.kind {
+                        case .tools(let tools): rowTools = tools
+                        case .process(let group): rowTools = group.tools
+                        default: rowTools = []
+                        }
+                        let toolsAreLive = rowTools.contains { activeTools.contains($0.id) }
                         return ChatRowItem(row: row, isStreaming: row.id == "m-\(tail ?? "")", toolsAreLive: toolsAreLive)
                     }
                 projected += source.outboxMessages.map { message in

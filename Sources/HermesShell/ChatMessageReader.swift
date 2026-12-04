@@ -8,44 +8,28 @@ enum ChatReaderPresentationPolicy {
 }
 
 struct ChatReaderScrollSnapshot: Equatable {
-    var offset: Double = 0
-    var maximumOffset: Double = 0
-    var viewportWidth: Double = 0
-    var progress: Double {
-        maximumOffset > 0 ? min(1, max(0, offset / maximumOffset)) : 0
-    }
+    var offset = 0.0; var maximumOffset = 0.0; var viewportWidth = 0.0
+    var progress: Double { maximumOffset > 0 ? min(1, max(0, offset / maximumOffset)) : 0 }
 }
 
 struct ChatMessageReader: View {
-    let message: ChatMessage
-    let replyText: String
-    let initialPosition: ChatReaderPosition?
+    let message: ChatMessage; let replyText: String; let initialPosition: ChatReaderPosition?
     let onPositionChange: (ChatReaderScrollSnapshot) -> Void
     let onPositionPersist: (ChatReaderScrollSnapshot) -> Void
     let makeShareFile: () -> SharedTemporaryFile?
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
-    @State private var sharingFile: SharedTemporaryFile?
-    @State private var showFind = false
-    @State private var findQuery = ""
-    @State private var findOrdinal = 0
-    @State private var matchCount = 0
-    @State private var searching = false
-    @State private var searchTask: Task<Void, Never>?
-    @State private var hasMoreSearchMatches = false
-    @State private var searchQueryTooLong = false
+    @State private var copied = false; @State private var sharingFile: SharedTemporaryFile?
+    @State private var showFind = false; @State private var findQuery = ""
+    @State private var findOrdinal = 0; @State private var matchCount = 0
+    @State private var searching = false; @State private var searchTask: Task<Void, Never>?
+    @State private var hasMoreSearchMatches = false; @State private var searchQueryTooLong = false
     @State private var outline: [ChatReaderOutline.Section] = []
-    @State private var showOutline = false
-    @State private var queuedChapter: ChatReaderOutline.Section?
-    @State private var chapterJump: ChatReaderOutline.Section?
-    @State private var chapterNotice: String?
-    @State private var scroll = ChatReaderScrollSnapshot()
-    @State private var restoreNotice = false
-
+    @State private var showOutline = false; @State private var queuedChapter: ChatReaderOutline.Section?
+    @State private var chapterJump: ChatReaderOutline.Section?; @State private var chapterNotice: String?
+    @State private var scroll = ChatReaderScrollSnapshot(); @State private var restoreNotice = false
     private var activeFindOrdinal: Int? {
         showFind && matchCount > 0 ? min(max(0, findOrdinal), matchCount - 1) : nil
     }
-
     var body: some View {
         NavigationStack {
             ReaderScrollView(initialPosition: initialPosition, replyText: replyText,
@@ -65,8 +49,7 @@ struct ChatMessageReader: View {
                     .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 18)
                     .frame(maxWidth: .infinity)
             }
-            .background(AppTheme.canvas)
-            .navigationTitle("阅读模式").navigationBarTitleDisplayMode(.inline)
+            .background(AppTheme.canvas).navigationTitle("阅读模式").navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     readerHeader.padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
@@ -79,9 +62,7 @@ struct ChatMessageReader: View {
                             onLoadOlder: {}, onReturnToOrigin: {},
                             onClose: { closeSearch(); showFind = false }, compact: true)
                     }
-                }.background(.bar).overlay(alignment: .bottom) {
-                    Rectangle().fill(AppTheme.hairline).frame(height: 0.5)
-                }
+                }.background(.bar).overlay(alignment: .bottom) { Rectangle().fill(AppTheme.hairline).frame(height: 0.5) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { navigationBar }
             .toolbar {
@@ -109,8 +90,7 @@ struct ChatMessageReader: View {
             }
             .sheet(isPresented: $showOutline, onDismiss: {
                 guard let chapter = queuedChapter else { return }
-                queuedChapter = nil
-                if showFind { closeSearch(); showFind = false }
+                queuedChapter = nil; if showFind { closeSearch(); showFind = false }
                 chapterNotice = nil; chapterJump = chapter
             }) { outlineSheet }
             .sheet(item: $sharingFile) { file in
@@ -126,13 +106,11 @@ struct ChatMessageReader: View {
             }
             .onAppear {
                 guard initialPosition != nil else { return }
-                restoreNotice = true
-                UIAccessibility.post(notification: .announcement, argument: "已恢复上次阅读位置")
+                restoreNotice = true; UIAccessibility.post(notification: .announcement, argument: "已恢复上次阅读位置")
             }
             .onDisappear { searchTask?.cancel(); searchTask = nil }
         }
     }
-
     private var readerHeader: some View {
         HStack(alignment: .top, spacing: 10) {
             HermesAvatar(size: 28)
@@ -144,21 +122,17 @@ struct ChatMessageReader: View {
                             .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
                     Text("完整回答").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(AppTheme.softFill, in: Capsule())
+                        .padding(.horizontal, 7).padding(.vertical, 2).background(AppTheme.softFill, in: Capsule())
                     if restoreNotice {
                         Label("已恢复上次位置", systemImage: "bookmark.fill").font(.caption2)
                             .foregroundStyle(AppTheme.accent).lineLimit(1)
                     }
-                    if let chapterNotice {
-                        Text(chapterNotice).font(.caption2).foregroundStyle(AppTheme.warning).lineLimit(1)
-                    }
+                    if let chapterNotice { Text(chapterNotice).font(.caption2).foregroundStyle(AppTheme.warning).lineLimit(1) }
                 }
             }
             Spacer(minLength: 0)
         }.accessibilityElement(children: .combine)
     }
-
     private var navigationBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { progressLabel; Spacer(minLength: 8); navigationButtons }
@@ -167,16 +141,13 @@ struct ChatMessageReader: View {
             .overlay(alignment: .top) { Rectangle().fill(AppTheme.hairline).frame(height: 0.5) }
             .accessibilityElement(children: .contain)
     }
-
     private var progressLabel: some View {
         HStack(spacing: 7) {
             Image(systemName: "text.page").font(.caption).foregroundStyle(AppTheme.accent)
             Text("已读 \(Int((scroll.progress * 100).rounded()))%").font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .accessibilityLabel("阅读进度 \(Int((scroll.progress * 100).rounded()))%")
+                .foregroundStyle(.secondary).accessibilityLabel("阅读进度 \(Int((scroll.progress * 100).rounded()))%")
         }
     }
-
     private var navigationButtons: some View {
         HStack(spacing: 2) {
             Button { ReaderScrollCommand.shared.send(.top) } label: {
@@ -187,65 +158,49 @@ struct ChatMessageReader: View {
             }.accessibilityLabel("回到回答底部")
         }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
     }
-
     private func stepFind(_ direction: Int) {
         guard !(matchCount == 0 || searching || searchQueryTooLong) else { return }
         findOrdinal = (findOrdinal + direction + matchCount) % matchCount
-        UIAccessibility.post(notification: .announcement,
-            argument: "第 \(findOrdinal + 1) 处，共 \(matchCount) 处")
+        UIAccessibility.post(notification: .announcement, argument: "第 \(findOrdinal + 1) 处，共 \(matchCount) 处")
     }
-
     private func closeSearch() {
-        searchTask?.cancel(); searchTask = nil
-        findQuery = ""; matchCount = 0; findOrdinal = 0
-        hasMoreSearchMatches = false; searchQueryTooLong = false; searching = false
+        searchTask?.cancel(); searchTask = nil; findQuery = ""; resetSearchResults(tooLong: false)
     }
-
+    private func resetSearchResults(tooLong: Bool) {
+        matchCount = 0; findOrdinal = 0; hasMoreSearchMatches = false
+        searchQueryTooLong = tooLong; searching = false
+    }
     private func scheduleSearch(reset: Bool) {
         searchTask?.cancel()
-        let query = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else {
-            matchCount = 0; findOrdinal = 0; hasMoreSearchMatches = false
-            searchQueryTooLong = false; searching = false; return
-        }
-        guard query.utf16.count <= 512 else {
-            matchCount = 0; findOrdinal = 0; hasMoreSearchMatches = false
-            searchQueryTooLong = true; searching = false; return
-        }
-        searchQueryTooLong = false; hasMoreSearchMatches = false
-        searching = true; matchCount = 0; findOrdinal = 0
+        let query = ChatSearchPolicy.normalized(findQuery)
+        guard !query.isEmpty else { resetSearchResults(tooLong: false); return }
+        guard ChatSearchPolicy.isWithinLimit(query) else { resetSearchResults(tooLong: true); return }
+        resetSearchResults(tooLong: false); searching = true
         let text = replyText
         searchTask = Task {
             do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
             let plain = await Task.detached(priority: .userInitiated) {
                 ChatConversationSearch.searchableText(.init(id: "reader", text: text, markdown: true))
             }.value
-            guard !Task.isCancelled,
-                  query == findQuery.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+            guard !Task.isCancelled, query == ChatSearchPolicy.normalized(findQuery) else { return }
             let total = ChatFindHighlight.characterRanges(of: query, in: plain, limit: 301).count
-            matchCount = min(300, total)
-            hasMoreSearchMatches = total > 300
+            matchCount = min(300, total); hasMoreSearchMatches = total > 300
             if reset || findOrdinal >= matchCount { findOrdinal = 0 }
             searching = false
-            UIAccessibility.post(notification: .announcement,
-                argument: matchCount == 0 ? "没有匹配"
-                    : (total > 300 ? "超过 300 处匹配，已显示前 300 处" : "找到 \(matchCount) 处匹配"))
+            UIAccessibility.post(notification: .announcement, argument: matchCount == 0 ? "没有匹配"
+                : (total > 300 ? "超过 300 处匹配，已显示前 300 处" : "找到 \(matchCount) 处匹配"))
         }
     }
-
     private var outlineSheet: some View {
         NavigationStack {
             List(outline) { section in
-                Button {
-                    queuedChapter = section; showOutline = false
-                } label: {
+                Button { queuedChapter = section; showOutline = false } label: {
                     HStack(spacing: 10) {
                         Text(section.title).font(section.level == 1 ? .headline : .subheadline)
                             .foregroundStyle(.primary).lineLimit(2)
                         Spacer(minLength: 8)
                         Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.tertiary)
-                    }.padding(.leading, CGFloat(max(0, section.level - 1)) * 10)
-                        .frame(minHeight: 44, alignment: .leading)
+                    }.padding(.leading, CGFloat(max(0, section.level - 1)) * 10).frame(minHeight: 44, alignment: .leading)
                 }.buttonStyle(.plain)
                     .accessibilityLabel("第 \(section.id + 1) 章，\(section.title)")
                     .accessibilityHint("跳转到回答中的对应标题")
@@ -269,33 +224,25 @@ private final class ReaderScrollCommand {
 }
 
 private struct ReaderScrollView<Content: View>: UIViewRepresentable {
-    let initialPosition: ChatReaderPosition?
-    let replyText: String
-    let findQuery: String
-    let activeFindOrdinal: Int?
-    let isChapterJump: Bool
+    let initialPosition: ChatReaderPosition?; let replyText: String; let findQuery: String
+    let activeFindOrdinal: Int?; let isChapterJump: Bool
     let onChapterNavigationDone: (Bool) -> Void
     let onPositionChange: (ChatReaderScrollSnapshot) -> Void
     let onPositionPersist: (ChatReaderScrollSnapshot) -> Void
     @ViewBuilder let content: () -> Content
-
     func makeCoordinator() -> Coordinator {
         Coordinator(initialPosition: initialPosition, replyText: replyText,
             findQuery: findQuery, activeFindOrdinal: activeFindOrdinal,
             onChapterNavigationDone: onChapterNavigationDone,
             onPositionChange: onPositionChange, onPositionPersist: onPositionPersist)
     }
-
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
-        scroll.alwaysBounceVertical = true
-        scroll.showsVerticalScrollIndicator = true
-        scroll.contentInsetAdjustmentBehavior = .never
-        scroll.backgroundColor = .clear
+        scroll.alwaysBounceVertical = true; scroll.showsVerticalScrollIndicator = true
+        scroll.contentInsetAdjustmentBehavior = .never; scroll.backgroundColor = .clear
         scroll.delegate = context.coordinator
         let host = UIHostingController(rootView: content())
-        host.safeAreaRegions = []
-        host.view.backgroundColor = .clear
+        host.safeAreaRegions = []; host.view.backgroundColor = .clear
         host.view.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(host.view)
         NSLayoutConstraint.activate([
@@ -305,64 +252,45 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
             host.view.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             host.view.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor)
         ])
-        context.coordinator.host = host
-        context.coordinator.installCommandBridge()
+        context.coordinator.host = host; context.coordinator.installCommandBridge()
         context.coordinator.beginRestoring(in: scroll)
         return scroll
     }
-
     func updateUIView(_ scroll: UIScrollView, context: Context) {
         context.coordinator.host?.rootView = content()
-        context.coordinator.onPositionChange = onPositionChange
-        context.coordinator.onPositionPersist = onPositionPersist
+        context.coordinator.onPositionChange = onPositionChange; context.coordinator.onPositionPersist = onPositionPersist
         context.coordinator.onChapterNavigationDone = onChapterNavigationDone
-        context.coordinator.updateFind(query: findQuery, ordinal: activeFindOrdinal,
-            isChapterJump: isChapterJump)
+        context.coordinator.updateFind(query: findQuery, ordinal: activeFindOrdinal, isChapterJump: isChapterJump)
     }
-
     static func dismantleUIView(_ scroll: UIScrollView, coordinator: Coordinator) {
-        coordinator.persistCurrentPosition(in: scroll)
-        ReaderScrollCommand.shared.clear()
+        coordinator.persistCurrentPosition(in: scroll); ReaderScrollCommand.shared.clear()
     }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
-        let initialPosition: ChatReaderPosition?
-        let replyText: String
+        let initialPosition: ChatReaderPosition?; let replyText: String
         var onPositionChange: (ChatReaderScrollSnapshot) -> Void
         var onPositionPersist: (ChatReaderScrollSnapshot) -> Void
         var onChapterNavigationDone: (Bool) -> Void
-        var host: UIHostingController<Content>?
-        private var restoreTarget: Double?
-        private var contentSizeObservation: NSKeyValueObservation?
-        private var restorationDeadline: DispatchWorkItem?
-        private var userInterruptedRestore = false
-        private var lastReported = ChatReaderScrollSnapshot()
-        private var lastFindQuery = ""
-        private var lastFindOrdinal: Int?
-        private var pendingFindOrdinal: Int?
-        private var findRetries = 0
-        private var findRetryScheduled = false
-        private var chapterPending = false
-
+        var host: UIHostingController<Content>?; private var restoreTarget: Double?
+        private var contentSizeObservation: NSKeyValueObservation?; private var restorationDeadline: DispatchWorkItem?
+        private var userInterruptedRestore = false; private var lastReported = ChatReaderScrollSnapshot()
+        private var lastFindQuery = ""; private var lastFindOrdinal: Int?
+        private var pendingFindOrdinal: Int?; private var findRetries = 0
+        private var findRetryScheduled = false; private var chapterPending = false
         init(initialPosition: ChatReaderPosition?, replyText: String, findQuery: String,
              activeFindOrdinal: Int?, onChapterNavigationDone: @escaping (Bool) -> Void,
              onPositionChange: @escaping (ChatReaderScrollSnapshot) -> Void,
              onPositionPersist: @escaping (ChatReaderScrollSnapshot) -> Void) {
-            self.initialPosition = initialPosition
-            self.replyText = replyText
-            self.onPositionChange = onPositionChange
-            self.onPositionPersist = onPositionPersist
+            self.initialPosition = initialPosition; self.replyText = replyText
+            self.onPositionChange = onPositionChange; self.onPositionPersist = onPositionPersist
             self.onChapterNavigationDone = onChapterNavigationDone
-            lastFindQuery = findQuery
-            lastFindOrdinal = activeFindOrdinal
+            lastFindQuery = findQuery; lastFindOrdinal = activeFindOrdinal
         }
-
         func installCommandBridge() {
             ReaderScrollCommand.shared.install { [weak self] value in
                 DispatchQueue.main.async { self?.perform(value) }
             }
         }
-
         func beginRestoring(in scroll: UIScrollView) {
             guard initialPosition != nil else { return }
             contentSizeObservation = scroll.observe(\.contentSize, options: [.initial, .new]) {
@@ -383,7 +311,6 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
                 scroll.layoutIfNeeded(); self.applyPendingRestore(in: scroll)
             }
         }
-
         private func applyPendingRestore(in scroll: UIScrollView) {
             guard !userInterruptedRestore, restoreTarget == nil, let position = initialPosition,
                   scroll.contentSize.height > scroll.bounds.height + 1,
@@ -398,12 +325,10 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
                 finishRestoring(); report(scroll)
             }
         }
-
         private func finishRestoring() {
             restoreTarget = nil; restorationDeadline?.cancel(); restorationDeadline = nil
             contentSizeObservation = nil
         }
-
         private func perform(_ command: ReaderScrollCommandValue) {
             guard let scroll = host?.view.superview as? UIScrollView else { return }
             let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
@@ -414,7 +339,6 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
                 self.persistCurrentPosition(in: scroll)
             }
         }
-
         func updateFind(query: String, ordinal: Int?, isChapterJump: Bool) {
             guard query != lastFindQuery || ordinal != lastFindOrdinal
                     || isChapterJump != chapterPending else { return }
@@ -424,7 +348,6 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
             guard !query.isEmpty, ordinal != nil else { return }
             DispatchQueue.main.async { [weak self] in self?.applyPendingFind() }
         }
-
         private func applyPendingFind() {
             guard let ordinal = pendingFindOrdinal, let host else { return }
             host.view.layoutIfNeeded()
@@ -447,7 +370,6 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
                 self.persistCurrentPosition(in: scroll)
             }
         }
-
         private func retryFind() {
             guard pendingFindOrdinal != nil else { return }
             guard findRetries < 40 else {
@@ -465,14 +387,12 @@ private struct ReaderScrollView<Content: View>: UIViewRepresentable {
                 self?.applyPendingFind()
             }
         }
-
         func persistCurrentPosition(in scroll: UIScrollView) {
             guard restoreTarget == nil else { return }
             let value = snapshot(in: scroll)
             report(value)
             DispatchQueue.main.async { [weak self] in self?.onPositionPersist(value) }
         }
-
         func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
             if chapterPending {
                 chapterPending = false; pendingFindOrdinal = nil
