@@ -1446,8 +1446,14 @@ extension NativeChatModel {
         let decision = rawDecision
         let keyedDeliveryContent: [ChatSnapshot]?
         if pending.submissionKey != nil {
-            keyedDeliveryContent = try await pendingDeliveryContent(
-                pending: pending, generation: generation)
+            do {
+                keyedDeliveryContent = try await pendingDeliveryContent(
+                    pending: pending, generation: generation)
+            } catch {
+                if handleAuthenticationFailure(error) { return .failed }
+                notice = "暂时无法读取完整回复，已保留原消息和发送记录，不会重发。"
+                return .failed
+            }
             guard keyedDeliveryContent != nil else { return .failed }
         } else {
             keyedDeliveryContent = nil
