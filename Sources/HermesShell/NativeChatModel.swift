@@ -538,9 +538,18 @@ enum PendingReconcileResult: Equatable {
                     && $0.submissionKey.map(RunSubmissionIdentity.valid) == true
             }
     }
+    private var keyedAdmissionMayDeferRunRecovery: Bool {
+        hasFreshKeyedAdmission
+            && !recoveryRecordsUnreadable
+            && outboxStorageHealth == .ok
+            && !messageOutbox.stageCleanupBlocksNetworkMutation
+            && !messageOutbox.attachmentOwnershipUnverified
+    }
     var queueAutomaticDispatchPaused: Bool {
-        pendingControlsAreIncomplete || queueUserPaused
-            || localRecordIssues[.queuePause] != nil || queueRecoveryPaused
+        pendingControlsAreIncomplete || localRecordIssues[.queuePause] != nil
+            || messageOutbox.automaticDispatchPaused(
+                pausePersistenceFailed: false,
+                deferringRunRecovery: keyedAdmissionMayDeferRunRecovery)
     }
     var queueUserPaused: Bool {
         get { outboxPresentation.userPaused }
@@ -549,12 +558,7 @@ enum PendingReconcileResult: Equatable {
     var queueRecoveryPaused: Bool {
         get {
             if pendingControlsAreIncomplete { return true }
-            guard outboxPresentation.recoveryPaused else { return false }
-            guard hasFreshKeyedAdmission else { return true }
-            return recoveryRecordsUnreadable
-                || outboxStorageHealth != .ok
-                || messageOutbox.stageCleanupBlocksNetworkMutation
-                || messageOutbox.attachmentOwnershipUnverified
+            return outboxPresentation.recoveryPaused
         }
         set { messageOutbox.recoveryPaused = newValue }
     }
