@@ -194,8 +194,6 @@ struct AttachmentDraft: Identifiable, Sendable {
         self.byteCount = declaredByteCount ?? data.count
     }
 
-    var releasesBytesAfterUpload: Bool { true }
-
     var canResumeUpload: Bool {
         switch state {
         case .queued, .failed: return !data.isEmpty
@@ -290,7 +288,7 @@ struct AttachmentBatch: Sendable {
     mutating func complete(_ id: UUID, attempt: UUID, attachment: UploadedAttachment) -> Bool {
         guard let index = current(id, attempt:attempt) else { return false }
         items[index].state = .ready(attachment)
-        if items[index].releasesBytesAfterUpload { items[index].data = Data() }
+        items[index].data = Data()
         return true
     }
     @discardableResult
@@ -409,7 +407,7 @@ struct AttachmentBatch: Sendable {
             switch persisted.state {
             case .ready(let uploaded):
                 item.state = .ready(uploaded)
-                if item.releasesBytesAfterUpload { item.data = Data() }
+                item.data = Data()
             case .pending:
                 guard !persisted.data.isEmpty,
                       persisted.data.count == persisted.byteCount else {
@@ -637,11 +635,7 @@ struct AttachmentFileDownloader: Sendable {
             guard http.statusCode == 200 else { throw AttachmentError.http(http.statusCode) }
             try policy.validateDownloadResponse(size: Int(response.expectedContentLength))
         }
-        let result = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                transfer.start(request: request, configuration: configuration, continuation: continuation)
-            }
-        } onCancel: { transfer.cancel() }
+        let result = try await transfer.run(request: request, configuration: configuration)
         do {
             try Task.checkCancellation()
         } catch {
@@ -706,11 +700,7 @@ struct AttachmentPreviewLoader: Sendable {
             try policy.validateResponse(
                 mime: http.value(forHTTPHeaderField: "Content-Type"), size: 0)
         }
-        let result = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                transfer.start(request:request, configuration:configuration, continuation:continuation)
-            }
-        } onCancel: { transfer.cancel() }
+        let result = try await transfer.run(request: request, configuration: configuration)
         try Task.checkCancellation()
         guard case .data(let data) = result else { throw AttachmentError.unsupportedPreview }
         return data
@@ -752,11 +742,7 @@ struct RemoteImageDataLoader: Sendable {
                 throw AttachmentError.unsupportedPreview
             }
         }
-        let result = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                transfer.start(request: request, configuration: configuration, continuation: continuation)
-            }
-        } onCancel: { transfer.cancel() }
+        let result = try await transfer.run(request: request, configuration: configuration)
         try Task.checkCancellation()
         guard case .data(let data) = result else { throw AttachmentError.unsupportedPreview }
         return data
@@ -828,6 +814,16 @@ private final class AttachmentBoundedTransfer:
         else {
             session.invalidateAndCancel()
             continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func run(request: URLRequest, configuration: URLSessionConfiguration) async throws -> AttachmentBoundedResult {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                start(request: request, configuration: configuration, continuation: continuation)
+            }
+        } onCancel: {
+            cancel()
         }
     }
 

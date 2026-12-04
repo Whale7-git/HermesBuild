@@ -283,17 +283,17 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     nonisolated static func exceedsPixelLimit(_ data: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.doubleValue > 0, height.doubleValue > 0 else { return false }
-        return width.doubleValue * height.doubleValue > 100_000_000
+        exceedsPixelLimit(CGImageSourceCreateWithData(
+            data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary))
     }
 
     nonisolated static func exceedsPixelLimit(at url: URL) -> Bool {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL,
-              [kCGImageSourceShouldCache: false] as CFDictionary),
+        exceedsPixelLimit(CGImageSourceCreateWithURL(
+            url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary))
+    }
+
+    nonisolated private static func exceedsPixelLimit(_ source: CGImageSource?) -> Bool {
+        guard let source,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
               let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
@@ -406,13 +406,7 @@ struct AttachmentComposerBar: View {
     var body: some View {
         VStack(alignment:.leading, spacing:8) {
             HStack {
-                Menu {
-                    Button { choosingPhotos = true } label: { Label("从相册选择", systemImage: "photo.on.rectangle") }
-                    if CameraPicker.isAvailable {
-                        Button { openCamera() } label: { Label("拍照", systemImage: "camera") }
-                    }
-                    Button { choosingFiles = true } label: { Label("选择文件", systemImage: "folder") }
-                } label: {
+                Button { askAttachmentSource = true } label: {
                     Image(systemName: "paperclip")
                         .font(.body.weight(.medium))
                         .foregroundStyle(model.batch.items.isEmpty ? Color.secondary : AppTheme.accent)
@@ -684,119 +678,28 @@ private struct AttachmentPreviewAccessibility: ViewModifier {
     }
 }
 
-struct SecureAttachmentPreview: View {
-    private static let maxRetainedOriginalBytes = 40 * 1024 * 1024
+enum ImageSaveDisclosure {
+    static func text(savedOriginal: Bool) -> String {
+        let saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
+        return saveNotice
+    }
+}
 
+struct SecureAttachmentPreview: View {
     let attachment: UploadedAttachment
     let sessionID: String
     let loader: AttachmentPreviewLoader
     var isActive = true
-    @StateObject private var sharing = ImageOriginalShare()
-    @StateObject private var saver = ImageOriginalSaver()
-    @State private var image: UIImage?
-    @State private var errorMessage: String?
-    @State private var originalData: Data?
-    @State private var originalTooLarge = false
-    @State private var attempt = 0
-    private var saveNotice: String? {
-        guard let savedOriginal = saver.savedOriginal else { return nil }
-        let saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
-        return saveNotice
-    }
-    private var identity: String { "\(loader.policy.baseURL.absoluteString)|\(sessionID)|\(attachment.path)|\(attempt)|\(isActive)" }
+
     var body: some View {
-        Group {
-            if let image {
-                ZoomableImagePage(image: image, accessibilityLabel: attachment.name) { saveOverlay }
-            } else if let errorMessage {
-                ContentUnavailableView {
-                    Label("无法预览", systemImage: "photo.badge.exclamationmark")
-                } description: { Text(errorMessage) } actions: {
-                    Button("重试") { attempt += 1 }.frame(minHeight: 44)
-                }
-            } else { ProgressView("正在安全读取图片…") }
-        }
-        .task(id:identity) {
-            image = nil; errorMessage = nil; originalData = nil; originalTooLarge = false
-            guard isActive else { return }
-            do {
-                let data = try await loader.imageData(sessionID:sessionID, attachment:attachment)
-                let decoded = await Task.detached(priority:.userInitiated) { Self.thumbnail(data) }.value
-                try Task.checkCancellation()
-                guard let decoded else { throw AttachmentError.unsupportedPreview }
-                if data.count > Self.maxRetainedOriginalBytes { originalTooLarge = true } else { originalData = data }
-                image = decoded
-            } catch is CancellationError { }
-            catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
-        }
-        .onChange(of: isActive) { _, active in if !active { retireWork() } }
-        .onDisappear { retireWork() }
-        .sheet(item: $sharing.file) { file in
-            ShareSheet(items: [file.url], lifetime: file.lifetime) { sharing.file = nil }
-        }
-        .alert(saver.error != nil ? "未能保存图片" : "未能分享原图",
-            isPresented: Binding(get: { saver.error != nil || sharing.error != nil }, set: {
-                if !$0 { saver.error = nil; sharing.error = nil }
-            })) {
-            Button("知道了", role: .cancel) { saver.error = nil; sharing.error = nil }
-        } message: { Text(saver.error ?? sharing.error ?? "") }
-    }
-
-    private func retireWork() {
-            image = nil
-            originalData = nil
-            originalTooLarge = false
-            saver.cancel()
-            sharing.cancelPreparation()
-    }
-
-    @ViewBuilder private var saveOverlay: some View {
-        VStack(alignment:.trailing, spacing:8) {
-            ImagePreviewActions(saved: saver.saved, saving: saver.saving, sharing: sharing.preparing,
-                savedLabel: saver.notice ?? "已保存到相册",
-                save: {
-                    guard let image else { return }
-                    let cached = originalData
-                    saver.save(displayed: image) {
-                        if let cached { return cached }
-                        return try? await loader.imageData(
-                            sessionID: sessionID, attachment: attachment)
-                    }
-                }, share: {
-                    let cached = originalData
-                    sharing.prepare(name: attachment.name) {
-                        if let cached { return cached }
-                        return try await loader.imageData(sessionID:sessionID, attachment:attachment)
-                    }
-                })
-            if let saveNotice {
-                Text(saveNotice)
-                    .font(.caption2)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-            if originalTooLarge {
-                Text("原图较大，保存时会重新下载")
-                    .font(.caption2)
-                    .padding(.horizontal,8).padding(.vertical,4)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-        }
-    }
-
-    nonisolated private static func thumbnail(_ data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.doubleValue > 0, height.doubleValue > 0,
-              width.doubleValue * height.doubleValue <= 100_000_000 else { return nil }
-        let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-                                      kCGImageSourceCreateThumbnailWithTransform:true,
-                                      kCGImageSourceThumbnailMaxPixelSize:1600,
-                                      kCGImageSourceShouldCacheImmediately:true]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return nil }
-        return UIImage(cgImage:image)
+        HistoryAttachmentPreview(
+            path: attachment.path,
+            baseURL: loader.policy.baseURL,
+            sessionID: sessionID,
+            authorization: loader.policy.authorization,
+            isActive: isActive,
+            retainsOriginal: true,
+            accessibilityLabel: attachment.name)
     }
 }
 
