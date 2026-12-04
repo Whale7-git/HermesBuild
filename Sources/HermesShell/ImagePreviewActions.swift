@@ -174,10 +174,6 @@ final class ImageOriginalActions: ObservableObject {
         }
     }
 
-    func clearShare() {
-        file = nil
-    }
-
     func cancelWork() {
         generation &+= 1
         task?.cancel()
@@ -208,12 +204,7 @@ final class ImageOriginalActions: ObservableObject {
         task = Task { [weak self] in
             do {
                 let completion = try await work()
-                guard let self, token == self.generation else {
-                    if case .shared(let staged) = completion {
-                        withExtendedLifetime(staged.lifetime) {}
-                    }
-                    return
-                }
+                guard let self, token == self.generation else { return }
                 switch completion {
                 case .saved(let original):
                     saved = true

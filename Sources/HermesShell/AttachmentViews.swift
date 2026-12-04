@@ -179,49 +179,34 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     func importFiles(_ result: Result<[URL], Error>) {
-        guard !isImporting, !draftRecoveryUnreadable else { return }
         let urls: [URL]
         do { urls = try result.get() }
         catch {
             if (error as NSError).code != NSUserCancelledError { errorMessage = error.localizedDescription }
             return
         }
-        guard !urls.isEmpty else { return }
-        guard urls.count + batch.items.count <= batch.maxCount else {
-            errorMessage = "最多添加 \(batch.maxCount) 个附件"; return
-        }
-        let generation = importGeneration
-        let sessionID = batch.sessionID
-        isImporting = true
+        guard let session = beginImport(count: urls.count) else { return }
         importTask = Task { [weak self] in
             for url in urls {
                 do {
                     let data = try await Task.detached(priority: .userInitiated) { try AttachmentFileImport.read(url) }.value
                     try Task.checkCancellation()
-                    guard let self, self.importGeneration == generation, self.batch.sessionID == sessionID else { return }
+                    guard let self, self.importGeneration == session.generation,
+                          self.batch.sessionID == session.sessionID else { return }
                     let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                     try self.addDraft(name: url.lastPathComponent, mime: mime, data: data)
                 } catch is CancellationError { break }
                 catch {
-                    guard let self, self.importGeneration == generation else { return }
+                    guard let self, self.importGeneration == session.generation else { return }
                     self.errorMessage = error.localizedDescription
                 }
             }
-            guard let self, self.importGeneration == generation else { return }
-            self.isImporting = false
-            self.importTask = nil
+            self?.finishImport(generation: session.generation)
         }
     }
 
     func importPhotos(_ items: [PhotosPickerItem]) {
-        guard !isImporting, !draftRecoveryUnreadable else { return }
-        guard !items.isEmpty else { return }
-        guard items.count + batch.items.count <= batch.maxCount else {
-            errorMessage = "最多添加 \(batch.maxCount) 个附件"; return
-        }
-        let generation = importGeneration
-        let sessionID = batch.sessionID
-        isImporting = true
+        guard let session = beginImport(count: items.count) else { return }
         importTask = Task { [weak self] in
             for item in items {
                 do {
@@ -250,7 +235,8 @@ private struct AttachmentPickerFile: Transferable {
                     }
                     guard !data.isEmpty else { continue }
                     try Task.checkCancellation()
-                    guard let self, self.importGeneration == generation, self.batch.sessionID == sessionID else { return }
+                    guard let self, self.importGeneration == session.generation,
+                          self.batch.sessionID == session.sessionID else { return }
                     let type = item.supportedContentTypes.first
                     let mime = type?.preferredMIMEType ?? "application/octet-stream"
                     let ext = type?.preferredFilenameExtension ?? "bin"
@@ -258,14 +244,28 @@ private struct AttachmentPickerFile: Transferable {
                     try self.addDraft(name: name, mime: mime, data: data)
                 } catch is CancellationError { break }
                 catch {
-                    guard let self, self.importGeneration == generation else { return }
+                    guard let self, self.importGeneration == session.generation else { return }
                     self.errorMessage = error.localizedDescription
                 }
             }
-            guard let self, self.importGeneration == generation else { return }
-            self.isImporting = false
-            self.importTask = nil
+            self?.finishImport(generation: session.generation)
         }
+    }
+
+    private func beginImport(count: Int) -> (generation: UUID, sessionID: String)? {
+        guard !isImporting, !draftRecoveryUnreadable, count > 0 else { return nil }
+        guard count + batch.items.count <= batch.maxCount else {
+            errorMessage = "最多添加 \(batch.maxCount) 个附件"
+            return nil
+        }
+        isImporting = true
+        return (importGeneration, batch.sessionID)
+    }
+
+    private func finishImport(generation: UUID) {
+        guard importGeneration == generation else { return }
+        isImporting = false
+        importTask = nil
     }
 
     func importCameraImage(_ data: Data?) {

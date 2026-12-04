@@ -610,7 +610,7 @@ struct HistoryAttachmentPreview: View {
         }
         .sheet(item: $imageActions.file) { file in
             ShareSheet(items: [file.url], lifetime: file.lifetime) {
-                imageActions.clearShare()
+                imageActions.file = nil
             }
         }
         .alert(imageActions.errorTitle ?? "图片操作失败",
