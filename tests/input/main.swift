@@ -117,6 +117,15 @@ for (loading, stopping) in [(true, false), (false, true), (true, true)] {
     expect(hint.contains("保存排队") && !hint.contains("不能发送"),
            "independent stop or history loading never misrepresents local admission")
 }
+expect(ChatComposerFeedbackPolicy.blockingNotice(
+    readOnly: false, explicitMessage: nil, loading: true) == nil,
+    "history loading never adds a global input blocker")
+expect(ChatComposerFeedbackPolicy.blockingNotice(
+    readOnly: true, explicitMessage: "草稿暂时无法读取", loading: false) == "草稿暂时无法读取",
+    "an explicit local-storage failure stays beside the composer")
+expect(ChatComposerFeedbackPolicy.blockingNotice(
+    readOnly: true, explicitMessage: nil, loading: false)?.contains("本地存储") == true,
+    "a genuine admission restriction explains the storage or permission boundary")
 expect(ChatComposerFeedbackPolicy.stopHint(stopping: true, canStop: false).contains("确认回复结束"),
        "stop acknowledgement must not be described as completed")
 expect(ChatComposerFeedbackPolicy.stopHint(stopping: false, canStop: false).contains("连接"),

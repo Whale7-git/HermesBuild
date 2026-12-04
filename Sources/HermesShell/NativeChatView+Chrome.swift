@@ -163,22 +163,8 @@ extension NativeChatView {
                     Text(currentTitle).font(.headline.weight(.semibold)).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
-                if let activity = headerActivity {
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text(activity).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .center).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(currentTitle).accessibilityHint("查看会话状态和消息队列")
-    }
-
-    private var headerActivity: String? {
-        if model.stopping { return "正在停止…" }
-        if model.submitting { return "正在发送…" }
-        if model.running { return "正在回复…" }
-        if model.loading || model.syncing { return "正在同步…" }
-        return nil
     }
 
     var currentTitle: String { app.sessions.first { $0.sessionId == sessionID }?.displayTitle ?? title }
