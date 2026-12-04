@@ -384,8 +384,6 @@ private struct AttachmentPickerFile: Transferable {
 struct AttachmentComposerBar: View {
     @ObservedObject var model: AttachmentComposerModel
     var isLocked = false
-    var showsPicker = true
-    var showsItems = true
     var launchPicker = 0
     var onLaunchPickerReset: () -> Void = {}
     var launchPickerIntent: HomeAttachmentIntent?
@@ -407,28 +405,26 @@ struct AttachmentComposerBar: View {
     }
     var body: some View {
         VStack(alignment:.leading, spacing:8) {
-            if showsPicker {
-                HStack {
-                    Menu {
-                        Button { choosingPhotos = true } label: { Label("从相册选择", systemImage: "photo.on.rectangle") }
-                        if CameraPicker.isAvailable {
-                            Button { openCamera() } label: { Label("拍照", systemImage: "camera") }
-                        }
-                        Button { choosingFiles = true } label: { Label("选择文件", systemImage: "folder") }
-                    } label: {
-                        Image(systemName: "paperclip")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(model.batch.items.isEmpty ? Color.secondary : AppTheme.accent)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
+            HStack {
+                Menu {
+                    Button { choosingPhotos = true } label: { Label("从相册选择", systemImage: "photo.on.rectangle") }
+                    if CameraPicker.isAvailable {
+                        Button { openCamera() } label: { Label("拍照", systemImage: "camera") }
                     }
-                    .accessibilityLabel("添加附件")
-                    .accessibilityHint("选择照片、拍照或文件")
-                    .disabled(isLocked || model.draftRecoveryUnreadable || model.isImporting || model.batch.items.count >= model.batch.maxCount)
+                    Button { choosingFiles = true } label: { Label("选择文件", systemImage: "folder") }
+                } label: {
+                    Image(systemName: "paperclip")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(model.batch.items.isEmpty ? Color.secondary : AppTheme.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
+                .accessibilityLabel("添加附件")
+                .accessibilityHint("选择照片、拍照或文件")
+                .disabled(isLocked || model.draftRecoveryUnreadable || model.isImporting || model.batch.items.count >= model.batch.maxCount)
             }
-            if showsItems, model.isImporting { ProgressView("正在读取附件…").font(.caption) }
-            if showsItems, !model.batch.items.isEmpty {
+            if model.isImporting { ProgressView("正在读取附件…").font(.caption) }
+            if !model.batch.items.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(alignment:.top, spacing:8) {
                         ForEach(model.batch.items) { draft in
@@ -452,7 +448,7 @@ struct AttachmentComposerBar: View {
                     }
                 }
             }
-            if showsItems, let error = model.errorMessage {
+            if let error = model.errorMessage {
                 HStack(alignment:.top) {
                     Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     Spacer(minLength:4)
@@ -461,7 +457,7 @@ struct AttachmentComposerBar: View {
                     }
                 }
             }
-            if showsItems, model.lastPersistenceResult?.failure != nil && !model.draftRecoveryUnreadable {
+            if model.lastPersistenceResult?.failure != nil && !model.draftRecoveryUnreadable {
                 HStack {
                     Text("附件草稿尚未保存")
                         .font(.caption)
@@ -473,7 +469,7 @@ struct AttachmentComposerBar: View {
                 }
                 .padding(.vertical, 4)
             }
-            if showsItems, model.draftRecoveryUnreadable {
+            if model.draftRecoveryUnreadable {
                 HStack {
                     Button("重试恢复") { model.retryDraftRecovery() }
                     Spacer()

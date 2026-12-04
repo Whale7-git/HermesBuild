@@ -49,7 +49,7 @@ extension NativeChatView {
             onChooseModel: {
                 guard !preparingAttachmentSend else { return }
                 composerFocused = false
-                showModelPicker = true
+                showPanel(.models)
             },
             readOnly: !model.canAcceptMessage,
             loading: model.loading,
@@ -97,20 +97,10 @@ extension NativeChatView {
                 }
             },
             onStop: { Task { await model.stop() } },
-            onAttach: {
-                pendingHomeAttachmentIntent = nil
-                showAttachInfo = true
-            },
             attachments: AnyView(
                 AttachmentComposerBar(model: attachments,
                     isLocked: !model.canAcceptMessage || preparingAttachmentSend,
-                    showsPicker: false)
-                    .padding(.top, 8)
-            ),
-            attachmentMenu: AnyView(
-                AttachmentComposerBar(model: attachments,
-                    isLocked: !model.canAcceptMessage || preparingAttachmentSend,
-                    showsItems: false, launchPicker: attachmentPickerTrigger,
+                    launchPicker: attachmentPickerTrigger,
                     onLaunchPickerReset: { attachmentPickerTrigger = 0 },
                     launchPickerIntent: pendingHomeAttachmentIntent,
                     onLaunchPickerPresented: { intent in
@@ -127,6 +117,7 @@ extension NativeChatView {
                         pendingHomeAttachmentIntent = nil
                         consumedHomeAttachmentIntent = intent.id
                     })
+                    .padding(.top, 8)
             ),
             readOnlyMessage: composerStatusMessage,
             quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing
@@ -138,10 +129,10 @@ extension NativeChatView {
             contextPressure: ChatContextPressure(usage: model.transcript.usage),
             onShowContextUsage: {
                 composerFocused = false
-                showUsage = true
+                showPanel(.usage)
             },
             onInsertCompressCommand: {
-                showUsage = false
+                closePanel()
             }
         )
     }

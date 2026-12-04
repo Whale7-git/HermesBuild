@@ -8,7 +8,7 @@ struct ChatListSnapshot: Equatable {
     var states: [String: ChatCellState]
     var actionsEnabled: Bool
     var capabilities: BackendCapabilities = .gateway
-    var status: ChatStatusSnapshot
+    var status: SessionPresentationState
     var olderOffset: Int
     var loadingOlder: Bool
     var canLoadOlder: Bool
@@ -464,7 +464,7 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
             if seen.insert(item.id).inserted { newIDs.append(item.id) } else { duplicated = true }
         }
         let leading = snapshot.olderOffset > 0 ? [Self.historyID] : []
-        let trailing = snapshot.status.isVisible ? [Self.footerID] : []
+        let trailing = snapshot.status.showsTranscriptFooter ? [Self.footerID] : []
         let delta = applyOrder(newIDs, leading: leading, trailing: trailing)
         if delta.structureChanged {
             committed = committed.filter { indexByID[$0] != nil }
@@ -517,7 +517,7 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
                 preparation.enqueue(item.id)
             }
         }
-        if snapshot.status.isVisible,
+        if snapshot.status.showsTranscriptFooter,
            heights[Self.footerID] == nil || previous?.status != snapshot.status || environmentChanged {
             costs[Self.footerID] = 65_536 + snapshot.status.reasoning.utf8.count * 8
             enqueueMeasurement(Self.footerID)
@@ -549,7 +549,7 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
               itemIDs.indices.contains(index),
               itemIDs[index] == id,
               (snapshot.olderOffset > 0) == !orderLeading.isEmpty,
-              snapshot.status.isVisible == !orderTrailing.isEmpty,
+              snapshot.status.showsTranscriptFooter == !orderTrailing.isEmpty,
               previous.states == snapshot.states,
               previous.actionsEnabled == snapshot.actionsEnabled,
               previous.capabilities == snapshot.capabilities,

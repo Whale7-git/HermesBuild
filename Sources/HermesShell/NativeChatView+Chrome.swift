@@ -82,7 +82,7 @@ extension NativeChatView {
             Menu {
                 Button("切换模型", systemImage: "square.stack.3d.up") {
                     composerFocused = false
-                    showModelPicker = true
+                    showPanel(.models)
                 }
                 Divider()
                 Button("会话资料", systemImage: "info.circle") { showPanel(.info) }
@@ -91,19 +91,19 @@ extension NativeChatView {
                 Button {
                     composerFocused = false
                     if showFind { closeFind() }
-                    showAttachments = true
+                    showPanel(.attachments(0))
                 } label: { Label("会话附件", systemImage: "photo.on.rectangle.angled") }
                 Button {
                     beginFind()
                 } label: { Label("在当前会话查找", systemImage: "magnifyingglass") }
                 Button {
                     composerFocused = false
-                    showMessageNavigation = true
+                    showPanel(.navigation)
                 } label: {
                     Label("消息导航", systemImage: "list.bullet.rectangle")
                 }
                 .disabled(model.transcript.messages.allSatisfy { $0.role != "user" })
-                Button { showUsage = true } label: {
+                Button { showPanel(.usage) } label: {
                     Label("上下文与用量", systemImage: "chart.bar")
                 }
                 if initialReadingPosition?.following == false {
@@ -157,7 +157,7 @@ extension NativeChatView {
                 Divider()
                 Button {
                     composerFocused = false
-                    showQueueManager = true
+                    showPanel(.queue)
                 } label: {
                     Label(recoveryMenuTitle, systemImage: "lifepreserver")
                 }
@@ -190,7 +190,8 @@ extension NativeChatView {
     }
 
     private var titleSwitchButton: some View {
-        Button {
+        let presentation = model.presentationState
+        return Button {
             showPanel(.task)
         } label: {
         VStack(spacing: 2) {
@@ -201,19 +202,19 @@ extension NativeChatView {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 5) {
-                if model.presentationState.showsProgress {
+                if presentation.showsProgress {
                     ProgressView().controlSize(.mini)
-                } else if model.presentationState.showsWarning {
+                } else if presentation.showsWarning {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AppTheme.warning)
                 } else {
                     Circle()
-                        .fill(model.activity == .ready ? AppTheme.success : Color.secondary)
+                        .fill(presentation.isReady ? AppTheme.success : Color.secondary)
                         .frame(width: 5, height: 5)
                 }
-                if model.activity != .ready || model.presentationState.showsWarning {
-                    Text(statusLine)
+                if !presentation.isReady || presentation.showsWarning {
+                    Text(presentation.title)
                         .font(.footnote)
                         .foregroundStyle(.primary)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
@@ -230,7 +231,7 @@ extension NativeChatView {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(currentTitle)
-        .accessibilityValue(model.activity == .ready && !model.presentationState.showsWarning ? "" : statusLine)
+        .accessibilityValue(presentation.isReady && !presentation.showsWarning ? "" : presentation.title)
         .accessibilityHint("查看任务与消息队列")
     }
 
@@ -251,7 +252,6 @@ extension NativeChatView {
         app.sessions.first { $0.sessionId == sessionID }?.pinned == true
     }
 
-    private var statusLine: String { model.presentationState.title }
     var activeFindRowID: String? {
         showFind && findHits.indices.contains(findIndex) ? findHits[findIndex].rowID : nil
     }

@@ -1,67 +1,34 @@
 import SwiftUI
 
 extension NativeChatView {
-    var panelBinding: Binding<ChatPanel?> {
-        Binding(get: { activePanel }, set: { next in
-            if next == nil && activePanel != nil { panelDismissing = true }
-            activePanel = next
-        })
-    }
-    var showDrawer: Bool {
-        get { activePanel?.id == "drawer" }
-        nonmutating set { setPanel(.drawer, shown: newValue) }
-    }
-    var showModelPicker: Bool {
-        get { activePanel?.id == "models" }
-        nonmutating set { setPanel(.models, shown: newValue) }
-    }
-    var showAttachments: Bool {
-        get { if case .attachments = activePanel { return true }; return false }
-        nonmutating set { setPanel(.attachments(0), shown: newValue) }
-    }
-    var showUsage: Bool {
-        get { activePanel?.id == "usage" }
-        nonmutating set { setPanel(.usage, shown: newValue) }
-    }
-    var showQueueManager: Bool {
-        get { activePanel?.id == "queue" }
-        nonmutating set { setPanel(.queue, shown: newValue) }
-    }
     var showMessageNavigation: Bool {
-        get { activePanel?.id == "navigation" }
-        nonmutating set { setPanel(.navigation, shown: newValue) }
-    }
-    var readingMessage: ChatMessage? {
-        get { if case .reader(let message) = activePanel { return message }; return nil }
+        get { navigation.panel?.id == "navigation" }
         nonmutating set {
-            if let message = newValue { showPanel(.reader(message)) }
-            else if case .reader(let message) = activePanel { setPanel(.reader(message), shown: false) }
+            if newValue {
+                showPanel(.navigation)
+            } else if navigation.panel?.id == "navigation" {
+                closePanel()
+            }
         }
     }
 
     func showPanel(_ panel: ChatPanel) {
         composerFocused = false
-        if panelDismissing { pendingPanel = panel; return }
-        guard activePanel?.id != panel.id else { return }
-        if activePanel == nil { activePanel = panel }
-        else { pendingPanel = panel; panelDismissing = true; activePanel = nil }
+        navigation.show(panel)
     }
 
-    private func setPanel(_ panel: ChatPanel, shown: Bool) {
-        if shown { showPanel(panel) }
-        else if activePanel?.id == panel.id { panelDismissing = true; activePanel = nil }
+    func closePanel() {
+        navigation.dismiss()
     }
 
     func dismissPanel(then action: ChatPanelAction) {
-        afterPanelAction = action
-        pendingPanel = nil
-        if activePanel != nil { panelDismissing = true; activePanel = nil }
-        else if !panelDismissing { panelDidDismiss() }
+        if let immediate = navigation.dismiss(then: action) {
+            performPanelAction(immediate)
+        }
     }
 
     func panelDidDismiss() {
-        panelDismissing = false
-        guard visible else { pendingPanel = nil; afterPanelAction = nil; return }
+        guard visible else { navigation.reset(); return }
         if let target = attachmentTarget {
             attachmentTarget = nil
             if items.contains(where: { $0.id == target }) {
@@ -76,14 +43,13 @@ extension NativeChatView {
                 }
             } else { showToast("原消息当前不可定位，请刷新历史后重试") }
         }
-        if let next = pendingPanel {
-            pendingPanel = nil
-            activePanel = next
-            return
-        }
         export.sharingFile = nil
-        guard let action = afterPanelAction else { return }
-        afterPanelAction = nil
+        if let action = navigation.panelDidDismiss() {
+            performPanelAction(action)
+        }
+    }
+
+    private func performPanelAction(_ action: ChatPanelAction) {
         switch action {
         case .settings: app.showSettings = true
         case .newSession: Task { await app.createSession() }
@@ -130,22 +96,6 @@ extension NativeChatView {
     @ViewBuilder
     func panelContent(_ panel: ChatPanel) -> some View {
         switch panel {
-        case .drawer:
-            SessionListPane(
-                mode: .drawer,
-                selectedID: sessionID,
-                onSelect: { session in
-                    dismissPanel(then: .select(session))
-                },
-                onNew: {
-                    dismissPanel(then: .newSession)
-                },
-                onSettings: { dismissPanel(then: .settings) },
-                onClose: { showDrawer = false }
-            )
-            .environmentObject(app)
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(28)
         case .models:
             Group {
                 if let catalog = app.modelCatalog {
@@ -164,7 +114,7 @@ extension NativeChatView {
                                 guard changed, !Task.isCancelled, app.activeChangeToken == token,
                                       app.currentSessionID == sessionID else { return }
                                 model.setConfirmedModel(option.model, provider: option.providerID)
-                                if !model.api.supportsReasoningEffort { showModelPicker = false }
+                                if !model.api.supportsReasoningEffort { closePanel() }
                             }
                         },
                         onReload: { await app.loadModels(force: true) },
@@ -185,7 +135,7 @@ extension NativeChatView {
                         }
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
-                                Button("关闭") { showModelPicker = false }
+                                Button("关闭") { closePanel() }
                             }
                         }
                     }
@@ -221,7 +171,7 @@ extension NativeChatView {
                 authorization: objects.gateway.attachmentPreviewAuthorization,
                 ratios: imageRatios, onLocate: { attachmentTarget = $0 }, initialFilter: filter)
         case .share(let file):
-            ShareSheet(items: [file.url], lifetime: file.lifetime) { setPanel(.share(file), shown: false) }
+            ShareSheet(items: [file.url], lifetime: file.lifetime) { closePanel() }
         case .task:
             ChatTaskPanel(model: model, onQueue: { showPanel(.queue) },
                           onLocateTool: { dismissPanel(then: .locateTool($0)) })

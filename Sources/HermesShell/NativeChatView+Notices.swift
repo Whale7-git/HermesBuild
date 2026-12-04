@@ -305,20 +305,22 @@ extension NativeChatView {
     private var noticeAction: ChatNoticeAction {
         if model.stopping { return .verifyStatus }
         if model.canConfirmPendingEndedLocally { return .details }
+        let presentation = model.presentationState
         return ChatNoticeAction.choose(
             hasPendingSend: model.hasPendingSend,
-            uncertain: model.uncertain || model.activity == .needsVerification,
+            uncertain: model.uncertain || presentation.needsVerification,
             persistenceIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed ||
                 model.outboxStorageNeedsAttention,
             recoveryDegraded: model.runRecoveryNoticeShown)
     }
 
     var noticeBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: model.error != nil ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
+        let presentation = model.presentationState
+        return HStack(spacing: 8) {
+            Image(systemName: presentation.hasError ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(AppTheme.warning)
-            Text(noticeBarText)
+            Text(presentation.noticeText)
                 .font(.caption)
                 .foregroundStyle(.primary)
                 .lineLimit(2)
@@ -359,7 +361,7 @@ extension NativeChatView {
     private func performNoticeAction(_ action: ChatNoticeAction) {
         if action == .details {
             composerFocused = false
-            showQueueManager = true
+            showPanel(.queue)
             return
         }
         guard !noticeChecking else { return }
@@ -406,36 +408,6 @@ extension NativeChatView {
         }
     }
 
-    private var noticeBarText: String {
-        if model.queuePersistenceFailed, model.localPersistenceIssue == nil {
-            return "消息队列未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
-        }
-        if let issue = model.localPersistenceIssue {
-            let name: String
-            switch issue.kind {
-            case .draft: name = "草稿"
-            case .queue: name = "消息队列"
-            case .historyCache: name = "历史缓存"
-            case .runRecovery: name = "任务恢复信息"
-            }
-            return "\(name)未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
-        }
-        if model.outboxStorageNeedsAttention {
-            return model.outboxStorageIssueText + " 点详情查看处理方式。"
-        }
-        if model.runRecoveryNoticeShown,
-           model.error == nil, model.cachedHistoryDate == nil,
-           !model.hasPendingSend, !model.uncertain {
-            return "这次回复的恢复信息未能完整保存；不会重复发送，重启 App 后可能需要重新同步。"
-        }
-        if model.authenticationRequired { return model.activity.title }
-        if model.cachedHistoryDate != nil && model.error != nil {
-            return "同步失败 · 已显示本地历史"
-        }
-        if model.hasPendingSend { return model.notice ?? "暂未确认送达 · 已保留文字和附件" }
-        if model.uncertain { return model.notice ?? "回复状态尚未确认，不会重复发送" }
-        return model.error ?? model.activity.title
-    }
     @ViewBuilder
     var toastView: some View {
         if let toast {

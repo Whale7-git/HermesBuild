@@ -2,13 +2,12 @@ import Combine
 import SwiftUI
 
 enum ChatPanel: Identifiable {
-    case drawer, models, usage, queue, navigation, task, info
+    case models, usage, queue, navigation, task, info
     case attachments(Int)
     case reader(ChatMessage)
     case share(SharedTemporaryFile)
     var id: String {
         switch self {
-        case .drawer: return "drawer"
         case .models: return "models"
         case .usage: return "usage"
         case .queue: return "queue"
@@ -25,6 +24,88 @@ enum ChatPanel: Identifiable {
 enum ChatPanelAction {
     case settings, newSession, find, select(SessionSummary), locateTool(String), export(fullHistory: Bool)
     case locateMessage(String), latestMessage
+}
+
+@MainActor
+final class ChatNavigationModel: ObservableObject {
+    @Published private(set) var panel: ChatPanel?
+    private var isDismissing = false
+    private var pending: ChatPanel?
+    private var actionAfterDismissal: ChatPanelAction?
+
+    var binding: Binding<ChatPanel?> {
+        Binding(get: { self.panel }, set: { self.dismissIfPresented($0) })
+    }
+
+    func show(_ next: ChatPanel) {
+        if isDismissing {
+            pending = next
+            actionAfterDismissal = nil
+            return
+        }
+        guard panel?.id != next.id else { return }
+        if panel == nil {
+            panel = next
+        } else {
+            pending = next
+            dismissPresented()
+        }
+    }
+
+    func dismiss(then action: ChatPanelAction) -> ChatPanelAction? {
+        pending = nil
+        if panel != nil {
+            actionAfterDismissal = action
+            dismissPresented()
+            return nil
+        }
+        if isDismissing {
+            actionAfterDismissal = action
+            return nil
+        }
+        actionAfterDismissal = nil
+        return action
+    }
+
+    func dismiss() {
+        pending = nil
+        actionAfterDismissal = nil
+        if panel != nil {
+            dismissPresented()
+        }
+    }
+
+    func reset() {
+        panel = nil
+        pending = nil
+        actionAfterDismissal = nil
+        isDismissing = false
+    }
+
+    private func dismissIfPresented(_ next: ChatPanel?) {
+        guard let next else {
+            if panel != nil { dismissPresented() }
+            return
+        }
+        show(next)
+    }
+
+    private func dismissPresented() {
+        isDismissing = true
+        panel = nil
+    }
+
+    func panelDidDismiss() -> ChatPanelAction? {
+        isDismissing = false
+        if let next = pending {
+            pending = nil
+            panel = next
+            return nil
+        }
+        guard let action = actionAfterDismissal else { return nil }
+        actionAfterDismissal = nil
+        return action
+    }
 }
 
 struct ChatTaskPanel: View {
@@ -45,12 +126,13 @@ struct ChatTaskPanel: View {
         let counts = toolSnapshot.counts
         let matching = matchingTools
         let visible = matching.prefix(visibleToolLimit)
+        let presentation = model.presentationState
         NavigationStack {
             List {
                 Section("当前会话") {
-                    Label(model.presentationState.title,
-                          systemImage: model.presentationState.showsProgress ? "waveform"
-                          : (model.presentationState.showsWarning ? "exclamationmark.circle" : "bubble.left"))
+                    Label(presentation.title,
+                          systemImage: presentation.showsProgress ? "waveform"
+                          : (presentation.showsWarning ? "exclamationmark.circle" : "bubble.left"))
                     if model.pendingApproval != nil {
                         Label("需要你确认后继续；请回聊天页处理审批。", systemImage: "hand.raised")
                             .foregroundStyle(AppTheme.warning)
@@ -61,10 +143,10 @@ struct ChatTaskPanel: View {
                             .foregroundStyle(AppTheme.warning)
                         Button("返回聊天补充信息") { dismiss() }
                     }
-                    if model.presentationState.hasError, let error = model.error {
+                    if presentation.hasError, let error = model.error {
                         Text(error).font(.footnote).foregroundStyle(AppTheme.warning).textSelection(.enabled)
                     }
-                    if let notice = model.presentationState.notice {
+                    if let notice = presentation.notice {
                         Text(notice).font(.footnote).foregroundStyle(.secondary)
                     }
                 }

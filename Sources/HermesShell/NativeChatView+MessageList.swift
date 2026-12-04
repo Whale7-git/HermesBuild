@@ -11,7 +11,7 @@ extension NativeChatView {
                     items: items, itemsStamp: timeline.itemsStamp, states: cellStates,
                     actionsEnabled: model.canSend && !app.sessionActionBusy,
                     capabilities: objects.gateway.capabilities,
-                    status: statusSnapshot, olderOffset: model.olderOffset,
+                    status: model.presentationState, olderOffset: model.olderOffset,
                     loadingOlder: isLoadingOlder,
                     canLoadOlder: model.canLoadOlderHistory && !isLoadingOlder,
                     olderLimitReached: model.olderLimitReached,
@@ -54,9 +54,9 @@ extension NativeChatView {
                                     messages: model.transcript.messages)) else { return }
                             let anchor = ChatTimeline.replyAnchor(
                                 for: message.id, messages: model.transcript.messages)
-                            readingMessage = model.transcript.messages.first {
+                            showPanel(.reader(model.transcript.messages.first {
                                 $0.id == anchor
-                            } ?? message
+                            } ?? message))
                         },
                         onCopy: { text, label in copy(text, label: label) },
                         state: cellStateBinding(for: item.id),
@@ -86,7 +86,7 @@ extension NativeChatView {
                     .environment(\.colorScheme, colorScheme))
                 },
                 footer: {
-                    AnyView(ChatStatusFooter(state: statusSnapshot)
+                    AnyView(ChatStatusFooter(state: model.presentationState)
                     .tint(AppTheme.accent)
                     .environment(\.colorScheme, colorScheme))
                 },

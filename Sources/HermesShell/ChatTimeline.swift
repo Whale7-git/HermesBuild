@@ -677,10 +677,6 @@ enum ChatPresentation {
     static let groupSpacing: Double = 8
     static let groupWindow: TimeInterval = 600
     static func showsCopy(for row: ChatRow) -> Bool { row.showsCopy }
-    static func showsTimeLabel(for row: ChatRow) -> Bool {
-        if case .message(let message) = row.kind { return message.timestamp != nil }
-        return false
-    }
     static func topSpacing(for row: ChatRow) -> Double {
         if case .tools = row.kind { return 2 }
         if case .process = row.kind { return 2 }

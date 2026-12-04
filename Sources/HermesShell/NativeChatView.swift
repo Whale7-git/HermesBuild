@@ -103,17 +103,13 @@ struct NativeChatView: View {
     @State var noticeBarDismissed = false
     @State var noticeChecking = false
     @State var visible = false
-    @State var showAttachInfo = false
     @State var attachmentPickerTrigger = 0
     @State var consumedHomeAttachmentIntent: UUID?
     @State var pendingHomeAttachmentIntent: HomeAttachmentIntent?
     @State var attachmentTarget: String?
     @State var attachmentHighlight: String?
     @State var attachmentHighlightTask: Task<Void, Never>?
-    @State var activePanel: ChatPanel?
-    @State var pendingPanel: ChatPanel?
-    @State var panelDismissing = false
-    @State var afterPanelAction: ChatPanelAction?
+    @StateObject var navigation = ChatNavigationModel()
     @State private var readerPositionStore: ChatReaderPositionStore
     @State var showRename = false
     @State var renameDraft = ""
@@ -168,12 +164,6 @@ struct NativeChatView: View {
         return current?.isEmpty == false ? current! : "默认模型"
     }
 
-    var statusSnapshot: ChatStatusSnapshot {
-        let presentation = model.presentationState
-        return ChatStatusSnapshot(reasoning: model.reasoning, running: presentation.showsProgress,
-            notice: presentation.notice, activityTitle: presentation.title, activityInChrome: true)
-    }
-
     private func recordTaskSignals() {
         guard objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
         app.recordRuntimeSignals(model, key: objects.runtimeKey)
@@ -192,15 +182,10 @@ struct NativeChatView: View {
         }
         .background(AppTheme.canvas)
         .overlay(alignment: .top) { toastView }
-        .sheet(item: panelBinding, onDismiss: panelDidDismiss) { panel in
+        .sheet(item: navigation.binding, onDismiss: panelDidDismiss) { panel in
             panelContent(panel)
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(AppTheme.radiusSheet)
-        }
-        .alert("附件", isPresented: $showAttachInfo) {
-            Button("知道了", role: .cancel) {}
-        } message: {
-            Text("相册选图和文件上传通过输入栏左侧的「＋」按钮；聊天里的附件点开可预览、保存或分享。")
         }
         .alert("重命名会话", isPresented: $showRename) {
             TextField("会话标题", text: $renameDraft)
@@ -330,8 +315,7 @@ struct NativeChatView: View {
         .onChange(of: preparingAttachmentSend) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: model.canAcceptMessage) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: model.draftRecoveryUnreadable) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: activePanel?.id) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: showAttachInfo) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: navigation.panel?.id) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: showRename) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onChange(of: attachments.isImporting) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onDisappear {
@@ -352,7 +336,7 @@ struct NativeChatView: View {
                 app.acknowledgeHomeAttachmentIntent(intent.id)
                 pendingHomeAttachmentIntent = nil
             }
-            pendingPanel = nil; afterPanelAction = nil; activePanel = nil
+            navigation.reset()
             attachmentHighlightTask?.cancel()
             attachmentHighlight = nil
             cancelExport()
@@ -368,7 +352,7 @@ struct NativeChatView: View {
                           sessionID: sessionID) else { return }
         if HomeAttachmentIntentPolicy.shouldOpen(intent,
                 available: objects.registry.owns(objects.runtimeKey, presentation: objects.presentation),
-                presenting: activePanel != nil || showAttachInfo || showRename,
+                presenting: navigation.panel != nil || showRename,
                 readOnly: !model.canAcceptMessage || preparingAttachmentSend,
                 recovering: model.draftRecoveryUnreadable, importing: attachments.isImporting) {
             pendingHomeAttachmentIntent = intent

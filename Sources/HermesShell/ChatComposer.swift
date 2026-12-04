@@ -28,9 +28,7 @@ struct ChatComposer: View {
     var hasAttachmentItems = false
     let onSend: (String) -> Void
     let onStop: () -> Void
-    let onAttach: () -> Void
     var attachments: AnyView? = nil
-    var attachmentMenu: AnyView? = nil
     var readOnlyMessage: String? = nil
     var quietReadOnlyNotice = false
     @Binding var sendMode: ChatSendMode
@@ -67,7 +65,7 @@ struct ChatComposer: View {
          preparingSubmission: Bool = false,
          hasReadyAttachments: Bool = false, hasAttachmentItems: Bool = false,
          onSend: @escaping (String) -> Void, onStop: @escaping () -> Void,
-         onAttach: @escaping () -> Void, attachments: AnyView? = nil, attachmentMenu: AnyView? = nil,
+         attachments: AnyView? = nil,
          readOnlyMessage: String? = nil,
          quietReadOnlyNotice: Bool = false,
          sendMode: Binding<ChatSendMode>,
@@ -94,9 +92,7 @@ struct ChatComposer: View {
         self.hasAttachmentItems = hasAttachmentItems
         self.onSend = onSend
         self.onStop = onStop
-        self.onAttach = onAttach
         self.attachments = attachments
-        self.attachmentMenu = attachmentMenu
         self.readOnlyMessage = readOnlyMessage
         self.quietReadOnlyNotice = quietReadOnlyNotice
         _sendMode = sendMode
@@ -249,7 +245,7 @@ struct ChatComposer: View {
 
     private var inputCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if showsAttachments, let attachments {
+            if !readOnly || showsAttachments, let attachments {
                 attachments
                     .font(.footnote)
                     .padding(.horizontal, 12)
@@ -326,18 +322,6 @@ struct ChatComposer: View {
                 HStack(alignment: .center,
                        spacing: dynamicTypeSize.isAccessibilitySize ? 5 : 12) {
                     if !readOnly {
-                        Group {
-                            if let attachmentMenu { attachmentMenu }
-                            else {
-                                Button(action: onAttach) {
-                                    Image(systemName: "plus")
-                                        .font(.body.weight(.medium))
-                                        .frame(width: 42, height: 42)
-                                }
-                                .accessibilityLabel("添加附件")
-                            }
-                        }
-                        .frame(width: 44, height: 44)
                         if running { sendModePicker }
                         Spacer(minLength: 0)
                         Button(action: onChooseModel) {
