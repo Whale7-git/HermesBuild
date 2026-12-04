@@ -2,17 +2,21 @@ import Foundation
 
 extension ChatQueuedTurn {
     var localMessageID: String { "local-outbox-" + id }
-    var isUnsubmittedAdmission: Bool { admission.isAdmitted && isWaiting && submittedAt == nil && steerRunID == nil }
+    var isUnsubmittedAdmission: Bool { state == .queued }
 }
+
+/// Compatibility view for recovery code that still reasons about one POST.
 struct OutboxPendingSend: Codable, Equatable {
     struct ReplyCandidate: Equatable {
         let user: ChatMessage
         let reply: ChatMessage
     }
+
     struct EndConfirmation: Equatable {
         let pending: OutboxPendingSend
         let candidate: ReplyCandidate?
     }
+
     let id: String
     let text: String
     let attachments: [ChatAttachmentPayload]
@@ -25,46 +29,89 @@ struct OutboxPendingSend: Codable, Equatable {
     var queuedTurnID: String? = nil
     var submissionKey: String? = nil
     var reasoningEffort: String? = nil
-    func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult { resolution(in: [snapshot]) }
-    func deliveryEvidence(in pages: [ChatSnapshot]) -> PendingReconcileResult {
-        DeliveryReconciliationPolicy.resolve(text: text, attachments: attachments, historyEnd: historyEnd, knownIDs: knownIDs, pages: pages)
+
+    func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult {
+        resolution(in: [snapshot])
     }
-    func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult { submissionKey == nil ? deliveryEvidence(in: pages) : .failed }
+
+    func deliveryEvidence(in pages: [ChatSnapshot]) -> PendingReconcileResult {
+        DeliveryReconciliationPolicy.resolve(
+            text: text,
+            attachments: attachments,
+            historyEnd: historyEnd,
+            knownIDs: knownIDs,
+            pages: pages)
+    }
+
+    func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult {
+        submissionKey == nil ? deliveryEvidence(in: pages) : .failed
+    }
+
     func replyCandidateForConfirmation(in head: ChatSnapshot) -> ReplyCandidate? {
-        guard historyEnd == nil, submissionKey != nil, attachments.isEmpty, !head.readOnly, head.activeRunEvidence == .absent else { return nil }
+        guard historyEnd == nil, submissionKey != nil, attachments.isEmpty,
+              !head.readOnly, head.activeRunEvidence == .absent
+        else { return nil }
         let rows = head.messages
         let anchor = rows.lastIndex { $0.sourceIndex != nil && knownIDs.contains($0.id) }
         let matching = rows.indices.filter { index in
             let row = rows[index]
-            let newer = anchor.map { $0 < index } ?? (row.timestamp.map { $0.isFinite && $0 >= floor(createdAt) } == true)
-            return newer && row.role == "user" && row.sourceIndex != nil && row.displayKind != "internal_notification" && !knownIDs.contains(row.id) && row.attachmentPaths.isEmpty
+            let newer = anchor.map { $0 < index }
+                ?? (row.timestamp.map { $0.isFinite && $0 >= floor(createdAt) } == true)
+            return newer
+                && row.role == "user"
+                && row.sourceIndex != nil
+                && row.displayKind != "internal_notification"
+                && !knownIDs.contains(row.id)
+                && row.attachmentPaths.isEmpty
                 && row.content.trimmingCharacters(in: .whitespacesAndNewlines) == text
         }
-        guard matching.count == 1, let index = matching.first, let reply = rows.dropFirst(index + 1).prefix(while: { $0.role != "user" }).last, reply.role == "assistant",
-            reply.sourceIndex != nil, !knownIDs.contains(reply.id), ChatRenderableText.hasVisibleContent(reply.content)
+        guard matching.count == 1,
+              let index = matching.first,
+              let reply = rows.dropFirst(index + 1).prefix(while: { $0.role != "user" }).last,
+              reply.role == "assistant",
+              reply.sourceIndex != nil,
+              !knownIDs.contains(reply.id),
+              ChatRenderableText.hasVisibleContent(reply.content)
         else { return nil }
         return ReplyCandidate(user: rows[index], reply: reply)
     }
 }
+
 extension OutboxPendingSend {
     init?(queuedTurn: ChatQueuedTurn) {
-        guard queuedTurn.delivery == .waiting || queuedTurn.delivery == .submitting || queuedTurn.delivery == .uncertain, queuedTurn.steerRunID == nil,
-            let createdAt = queuedTurn.submittedAt, createdAt.isFinite, createdAt > 0, queuedTurn.knownIDs.count <= ChatQueuedTurn.maximumKnownIDs
+        guard queuedTurn.state == .sending || queuedTurn.state == .unknown || queuedTurn.state == .failed,
+              queuedTurn.steerRunID == nil,
+              let createdAt = queuedTurn.submittedAt,
+              createdAt.isFinite,
+              createdAt > 0,
+              queuedTurn.knownIDs.count <= ChatQueuedTurn.maximumKnownIDs
         else { return nil }
         self.init(
-            id: queuedTurn.admittedAt == nil ? "local-recovered-" + queuedTurn.id : queuedTurn.localMessageID, text: queuedTurn.text, attachments: queuedTurn.attachments,
-            composerText: queuedTurn.composerText, historyEnd: queuedTurn.historyEnd, knownIDs: queuedTurn.knownIDs, createdAt: createdAt, origin: queuedTurn.origin,
-            queuedTurnID: queuedTurn.id, submissionKey: queuedTurn.submissionKey, reasoningEffort: queuedTurn.admittedReasoningEffort)
+            id: queuedTurn.localMessageID,
+            text: queuedTurn.text,
+            attachments: queuedTurn.attachments,
+            composerText: queuedTurn.composerText,
+            historyEnd: queuedTurn.historyEnd,
+            knownIDs: queuedTurn.knownIDs,
+            createdAt: createdAt,
+            origin: queuedTurn.origin,
+            hiddenFromTranscript: nil,
+            queuedTurnID: queuedTurn.id,
+            submissionKey: queuedTurn.submissionKey,
+            reasoningEffort: queuedTurn.admittedReasoningEffort)
     }
 }
+
 enum OutboxDeliveryDisposition: Equatable, Sendable {
     case none, reconciling, awaitingDecision, acceptedUnretired, absent
+
     var unresolved: Bool {
         switch self {
         case .reconciling, .awaitingDecision, .acceptedUnretired: true
         case .none, .absent: false
         }
     }
+
     var label: String {
         switch self {
         case .none: "none"
@@ -75,41 +122,64 @@ enum OutboxDeliveryDisposition: Equatable, Sendable {
         }
     }
 }
+
 enum OutboxStorageHealth: Equatable, Sendable {
     case ok
     case degraded(reason: String)
+
     var label: String { self == .ok ? "ok" : "degraded" }
 }
+
 struct OutboxTimelineOverlay {
     private var cachedStructure: UUID?
     private var cachedEntries: [ChatQueuedTurn] = []
     private var cachedAcceptedReceipt: ActiveTurnRecovery?
     private var cachedRows: [ChatMessage] = []
+
     mutating func rows(outbox: OutboxPresentation, transcript: ChatTranscript) -> [ChatMessage] {
         let structure = transcript.transcriptStructureID
         let accepted = outbox.acceptedReceipt
-        if let structure, structure == cachedStructure, outbox.entries == cachedEntries, accepted == cachedAcceptedReceipt { return cachedRows }
+        if let structure,
+           structure == cachedStructure,
+           outbox.entries == cachedEntries,
+           accepted == cachedAcceptedReceipt
+        {
+            return cachedRows
+        }
         cachedStructure = structure
         cachedEntries = outbox.entries
         cachedAcceptedReceipt = accepted
         cachedRows = outbox.displayMessages(excluding: transcript.messages)
         return cachedRows
     }
-    mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] { rows(outbox: OutboxPresentation(outbox), transcript: transcript) }
+
+    mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] {
+        rows(outbox: OutboxPresentation(outbox), transcript: transcript)
+    }
 }
+
+/// Durable, FIFO Outbox. The array is the complete user-message ledger: a POST
+/// updates its row from `sending` to `sent`, while a failed or unknown row is
+/// retained as evidence and never selected again without an explicit repair.
 struct MessageOutbox: Equatable {
     struct Admission {
         let turn: ChatQueuedTurn
         let entries: [ChatQueuedTurn]
     }
+
     enum QueueMutation: Equatable {
         case rejected(QueueMutationRejection)
         case replacement([ChatQueuedTurn])
     }
-    enum QueueMutationRejection: Equatable { case missing, protected, invalid, conflicting }
+
+    enum QueueMutationRejection: Equatable {
+        case missing, protected, invalid, conflicting
+    }
+
     private(set) var entries: [ChatQueuedTurn] = []
     var disposition: OutboxDeliveryDisposition = .none
     var submissionInFlight = false
+    var dispatchInFlight = false
     var editingTurnID: String?
     var userPaused = false
     var recoveryPaused = false
@@ -120,106 +190,176 @@ struct MessageOutbox: Equatable {
     private(set) var staleStageTurnIDs: Set<String> = []
     private(set) var unresolvedStageFiles: Set<String> = []
     private(set) var stageInspectionFailed = false
-    var stageCleanupFailed: Bool { stageInspectionFailed || !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty }
-    var stageCleanupBlocksNetworkMutation: Bool { stageInspectionFailed || !unresolvedStageFiles.isEmpty }
+    private var compatibilityPending: OutboxPendingSend?
+    var acceptedReceipt: ActiveTurnRecovery?
+
+    var stageCleanupFailed: Bool {
+        stageInspectionFailed || !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty
+    }
+    var stageCleanupBlocksNetworkMutation: Bool {
+        stageInspectionFailed || !unresolvedStageFiles.isEmpty
+    }
+    var storageNeedsAttention: Bool {
+        storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed
+    }
+    var blocksLocalNetworkMutation: Bool {
+        storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupBlocksNetworkMutation
+    }
+    var hasUnresolvedDelivery: Bool {
+        disposition == .acceptedUnretired || disposition == .reconciling
+    }
+    var blocksNetworkMutation: Bool {
+        hasUnresolvedDelivery || blocksLocalNetworkMutation
+    }
     func automaticDispatchPaused(pausePersistenceFailed: Bool, deferringRunRecovery: Bool = false) -> Bool {
         userPaused || pausePersistenceFailed || (recoveryPaused && !deferringRunRecovery)
     }
-    var hasUnresolvedDelivery: Bool { disposition.unresolved }
-    var blocksNetworkMutation: Bool { hasUnresolvedDelivery || blocksLocalNetworkMutation }
-    var blocksLocalNetworkMutation: Bool { storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupBlocksNetworkMutation }
-    var storageNeedsAttention: Bool { storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed }
+
     func preparingAdmission(
-        id: String, text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin, activeRunID: String?, historyEnd: Int?, knownIDs: Set<String>,
-        submissionKey: String?, reasoningEffort: String?, steerRunID: String?, stagedAttachments: [OutboxAttachmentReference]
+        id: String,
+        text: String,
+        attachments: [ChatAttachmentPayload],
+        composerText: String,
+        origin: ChatSendOrigin,
+        activeRunID: String?,
+        historyEnd: Int?,
+        knownIDs: Set<String>,
+        submissionKey: String?,
+        reasoningEffort: String?,
+        steerRunID: String?,
+        stagedAttachments: [OutboxAttachmentReference]
     ) -> Admission? {
-        guard entries.count < ChatQueuedTurn.maximumCount, !entries.contains(where: { $0.id == id }) else { return nil }
-        let turn = ChatQueuedTurn(
-            id: id, text: text, attachments: attachments, composerText: composerText, origin: origin, automaticAfterStreamID: activeRunID,
-            delivery: steerRunID == nil ? .waiting : .submitting, historyEnd: historyEnd, knownIDs: knownIDs, submissionKey: steerRunID == nil ? submissionKey : nil,
-            admittedAt: Date().timeIntervalSince1970, admittedReasoningEffort: reasoningEffort, steerRunID: steerRunID, stagedAttachments: stagedAttachments)
+        guard entries.count < ChatQueuedTurn.maximumCount,
+              !entries.contains(where: { $0.id == id })
+        else { return nil }
+        let now = Date().timeIntervalSince1970
+        var turn = ChatQueuedTurn(
+            id: id,
+            text: text,
+            attachments: attachments,
+            composerText: composerText,
+            origin: origin,
+            automaticAfterStreamID: nil,
+            delivery: steerRunID == nil ? .waiting : .submitting,
+            historyEnd: historyEnd,
+            knownIDs: knownIDs,
+            submittedAt: steerRunID == nil ? nil : now,
+            submissionKey: submissionKey ?? RunSubmissionIdentity.make(),
+            admittedAt: now,
+            admittedReasoningEffort: reasoningEffort,
+            steerRunID: steerRunID,
+            stagedAttachments: stagedAttachments)
+        turn.state = steerRunID == nil ? .queued : .sending
         return Admission(turn: turn, entries: entries + [turn])
     }
+
     mutating func restore(_ snapshot: [ChatQueuedTurn]) {
-        entries = ChatQueueOrdering.prioritize(
-            snapshot.map { original in
-                var turn = original
-                if turn.delivery == .submitting || (turn.delivery == .waiting && turn.submittedAt != nil) {
-                    turn.delivery = .uncertain
-                    turn.automaticAfterStreamID = nil
-                }
-                return turn
-            })
+        entries = snapshot.map { original in
+            var turn = original
+            if turn.state == .sending { turn.state = .unknown }
+            turn.admittedAt = turn.admittedAt ?? turn.submittedAt ?? Date().timeIntervalSince1970
+            if turn.state == .queued { turn.submissionKey = turn.submissionKey ?? RunSubmissionIdentity.make() }
+            turn.automaticAfterStreamID = nil
+            return turn
+        }
     }
-    var requiresRecoveryPauseAfterRestore: Bool { entries.contains { !$0.isUnsubmittedAdmission && $0.delivery != .accepted } }
+
+    var requiresRecoveryPauseAfterRestore: Bool { false }
+
     mutating func failClosedAfterPersistenceFailure(id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        entries[index].delivery = .uncertain
-        entries[index].automaticAfterStreamID = nil
+        entries[index].state = .unknown
     }
+
     func indexOfSteerableTurn(_ id: String) -> Int? {
-        entries.firstIndex { $0.id == id && $0.isUnsubmittedAdmission && $0.origin == .userInput && $0.attachments.isEmpty && $0.stagedAttachments.isEmpty && !$0.text.isEmpty }
+        entries.firstIndex {
+            $0.id == id
+                && $0.state == .queued
+                && $0.origin == .userInput
+                && $0.attachments.isEmpty
+                && $0.stagedAttachments.isEmpty
+                && !$0.text.isEmpty
+        }
     }
+
     func removingQueuedTurn(id: String) -> QueueMutation {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return .rejected(.missing) }
-        guard entries[index].delivery != .submitting, entries[index].delivery != .accepted, acceptedReceipt?.queuedTurnID != id else { return .rejected(.protected) }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return .rejected(.missing)
+        }
+        guard entries[index].state != .sending,
+              entries[index].state != .sent,
+              acceptedReceipt?.queuedTurnID != id
+        else { return .rejected(.protected) }
         var next = entries
         next.remove(at: index)
         return .replacement(next)
     }
+
     func editingQueuedTurn(id: String, composerText: String, attachmentOnlyText: String) -> QueueMutation {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return .rejected(.missing) }
-        guard let edited = entries[index].edited(composerText: composerText, attachmentOnlyText: attachmentOnlyText) else { return .rejected(.invalid) }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return .rejected(.missing)
+        }
+        guard let edited = entries[index].edited(composerText: composerText, attachmentOnlyText: attachmentOnlyText) else {
+            return .rejected(.invalid)
+        }
         var next = entries
         next[index] = edited
         return .replacement(next)
     }
+
     func updatingQueuedTurn(id: String, text: String) -> QueueMutation {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .rejected(.invalid) }
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return .rejected(.missing) }
-        switch entries[index].delivery {
-        case .submitting, .accepted: return .rejected(.protected)
-        case .uncertain: return .rejected(.conflicting)
-        case .waiting: break
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
+            return .rejected(.missing)
+        }
+        switch entries[index].state {
+        case .sending, .sent:
+            return .rejected(.protected)
+        case .unknown:
+            return .rejected(.conflicting)
+        case .failed, .queued:
+            break
         }
         var next = entries
         next[index].text = trimmed
         next[index].composerText = trimmed
         next[index].origin = .userInput
-        next[index].delivery = .waiting
+        next[index].state = .queued
         next[index].automaticAfterStreamID = nil
         next[index].historyEnd = nil
         next[index].knownIDs = []
         next[index].submittedAt = nil
-        next[index].submissionKey = nil
+        next[index].submissionKey = RunSubmissionIdentity.make()
+        next[index].keyedReplayAttempts = nil
         return .replacement(next)
     }
+
     func movingQueuedTurn(id: String, before targetID: String) -> QueueMutation {
         guard id != targetID else { return .rejected(.invalid) }
-        guard !entries.contains(where: { $0.delivery == .submitting }) else { return .rejected(.protected) }
-        guard let source = entries.firstIndex(where: { $0.id == id && $0.delivery != .accepted }), let target = entries.firstIndex(where: { $0.id == targetID }) else {
-            return .rejected(.missing)
+        guard !entries.contains(where: { $0.state == .sending || $0.state == .sent }) else {
+            return .rejected(.protected)
         }
+        guard let source = entries.firstIndex(where: { $0.id == id && $0.state != .sent }),
+              let target = entries.firstIndex(where: { $0.id == targetID })
+        else { return .rejected(.missing) }
         var next = entries
         let turn = next.remove(at: source)
         next.insert(turn, at: source < target ? target - 1 : target)
-        return .replacement(ChatQueueOrdering.prioritize(next))
+        return .replacement(next)
     }
+
     func replacingQueuedTurns(_ turns: [ChatQueuedTurn]) -> QueueMutation {
-        guard turns.count <= ChatQueuedTurn.maximumCount, Set(turns.map(\.id)).count == turns.count else { return .rejected(.invalid) }
-        var protected = Set(entries.filter { $0.delivery == .submitting || $0.delivery == .accepted }.map(\.id))
-        let receiptOwned = acceptedReceipt?.queuedTurnID.flatMap { id in entries.first { $0.id == id } }
-        if let receiptOwned {
-            protected.insert(receiptOwned.id)
-            if turns.contains(where: { $0.id == receiptOwned.id && $0 != receiptOwned }) { return .rejected(.conflicting) }
+        guard turns.count <= ChatQueuedTurn.maximumCount,
+              Set(turns.map(\.id)).count == turns.count
+        else { return .rejected(.invalid) }
+        let protectedRows = entries.filter { $0.state == .sending || $0.state == .sent }
+        guard protectedRows.allSatisfy({ original in turns.contains(where: { $0 == original }) }) else {
+            return .rejected(.protected)
         }
-        guard protected.isSubset(of: Set(turns.map(\.id))) else { return .rejected(.protected) }
-        guard turns.filter({ $0.delivery == .submitting }) == entries.filter({ $0.delivery == .submitting }),
-            turns.filter({ $0.delivery == .accepted }) == entries.filter({ $0.delivery == .accepted })
-        else { return .rejected(.conflicting) }
-        return .replacement(ChatQueueOrdering.prioritize(turns))
+        return .replacement(turns)
     }
+
     mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
         let result = Self.persist(next, to: store)
         saveFailed = !result.succeeded
@@ -232,180 +372,296 @@ struct MessageOutbox: Equatable {
         let released = previousStages.subtracting(nextStages)
         entries = next
         guard let store else {
-            if !released.isEmpty { staleStageTurnIDs.formUnion(released) }
+            staleStageTurnIDs.formUnion(released)
             return .ok
         }
         guard store.supportsProtectedOutboxAttachments else { return .ok }
         _ = reconcileAttachmentStages(sessionID: store.sessionID, to: store, releasedTurnIDs: released)
         return .ok
     }
-    var pendingSend: OutboxPendingSend?
-    private(set) var pendingSendIsPersisted = false
-    var acceptedReceipt: ActiveTurnRecovery?
-    mutating func commitPending(_ pending: OutboxPendingSend, in store: ChatDraftStore?) -> LocalStoreWriteResult {
-        guard let data = try? JSONEncoder().encode(pending) else { return .failed(.encoding) }
-        let result = store?.savePending(data) ?? .ok
-        if result.succeeded {
-            pendingSend = pending
-            pendingSendIsPersisted = true
-        }
-        return result
+
+    var pendingSend: OutboxPendingSend? {
+        entries.first(where: { $0.state == .sending }).flatMap(OutboxPendingSend.init(queuedTurn:))
+            ?? compatibilityPending
     }
-    mutating func persistPending(in store: ChatDraftStore?) -> LocalStoreWriteResult { pendingSend.map { commitPending($0, in: store) } ?? .ok }
+
     mutating func restorePending(_ pending: OutboxPendingSend?) {
-        pendingSend = pending
-        pendingSendIsPersisted = pending != nil
+        compatibilityPending = pending
     }
-    mutating func restoreAccepted(_ receipt: ActiveTurnRecovery?) { acceptedReceipt = receipt }
+
+    mutating func restoreAccepted(_ receipt: ActiveTurnRecovery?) {
+        acceptedReceipt = receipt
+    }
+
     mutating func clearPending(expectedID: String, in store: ChatDraftStore?) -> LocalStoreWriteResult {
-        guard pendingSend?.id == expectedID else { return .failed(.corruptFile) }
-        let result = pendingSendIsPersisted ? (store?.savePending(nil) ?? .ok) : .ok
-        guard result.succeeded else {
-            markStorageFailure(result, pauseForRecovery: true)
-            return result
+        guard let pending = pendingSend, pending.id == expectedID else {
+            return .failed(.corruptFile)
         }
-        pendingSend = nil
-        pendingSendIsPersisted = false
-        return .ok
-    }
-    func queueOwns(_ pending: OutboxPendingSend) -> Bool {
-        guard let id = pending.queuedTurnID, let row = entries.first(where: { $0.id == id }) else { return false }
-        return (row.delivery == .submitting || row.delivery == .uncertain) && row.submittedAt == pending.createdAt && row.submissionKey == pending.submissionKey
-            && row.text == pending.text && row.attachments == pending.attachments
-    }
-    mutating func replaceAccepted(_ receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> LocalStoreWriteResult {
-        guard let data = try? JSONEncoder().encode(receipt) else { return .failed(.encoding) }
-        let result = store?.saveActiveRun(data) ?? .ok
-        if result.succeeded { acceptedReceipt = receipt }
+        if compatibilityPending?.id == expectedID { compatibilityPending = nil }
+        let result = store?.savePending(nil) ?? .ok
+        if !result.succeeded {
+            markStorageFailure(result, pauseForRecovery: true)
+        }
         return result
     }
+
+    mutating func replaceAccepted(_ receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        var next = entries
+        if let index = indexOfRecord(for: receipt) {
+            next[index].state = .sent
+            next[index].acceptedRunID = receipt.runID
+            next[index].historyEnd = receipt.historyEnd ?? next[index].historyEnd
+            next[index].knownIDs = receipt.knownIDs
+            next[index].terminalStatus = receipt.terminalStatus
+            next[index].terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
+            next[index].commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
+        } else {
+            next.append(record(for: receipt))
+        }
+        let result = commit(next, to: store)
+        guard result.succeeded else { return result }
+        acceptedReceipt = receipt
+        let pending = store?.savePending(nil) ?? .ok
+        guard pending.succeeded else {
+            markStorageFailure(pending, pauseForRecovery: false)
+            return pending
+        }
+        let active = store?.saveActiveRun(nil) ?? .ok
+        if !active.succeeded {
+            markStorageFailure(active, pauseForRecovery: false)
+        }
+        return active
+    }
+
     mutating func clearAccepted(expected receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
-        let result = store?.saveActiveRun(nil) ?? .ok
+        var next = entries
+        if let index = indexOfRecord(for: receipt) { next.remove(at: index) }
+        let result = commit(next, to: store)
         guard result.succeeded else {
             markStorageFailure(result, pauseForRecovery: false)
             return result
         }
         acceptedReceipt = nil
-        return result
+        let legacy = store?.saveActiveRun(nil) ?? .ok
+        if !legacy.succeeded { markStorageFailure(legacy, pauseForRecovery: false) }
+        return legacy
     }
+
     func acceptedReceipt(
-        runID: String, historyEnd: Int?, knownIDs: Set<String>, text: String, attachments: [ChatAttachmentPayload], pendingSend: OutboxPendingSend, command: ChatSlashCommand.Match?
+        runID: String,
+        historyEnd: Int?,
+        knownIDs: Set<String>,
+        text: String,
+        attachments: [ChatAttachmentPayload],
+        pendingSend: OutboxPendingSend,
+        command: ChatSlashCommand.Match?
     ) -> ActiveTurnRecovery {
         var receipt = ActiveTurnRecovery(
-            runID: runID, historyEnd: historyEnd, knownIDs: knownIDs, text: text, attachmentPaths: Set(attachments.map(\.path)), pendingSendID: pendingSend.id,
-            queuedTurnID: pendingSend.queuedTurnID, submissionKey: pendingSend.submissionKey, submittedAt: pendingSend.createdAt)
+            runID: runID,
+            historyEnd: historyEnd,
+            knownIDs: knownIDs,
+            text: text,
+            attachmentPaths: Set(attachments.map(\.path)),
+            pendingSendID: pendingSend.id,
+            queuedTurnID: pendingSend.queuedTurnID,
+            submissionKey: pendingSend.submissionKey,
+            submittedAt: pendingSend.createdAt)
         if let command, attachments.isEmpty {
             switch command.kind {
-            case .compress, .reset: receipt.commandAllowsEmptyReply = true
-            case .other: break
+            case .compress, .reset:
+                receipt.commandAllowsEmptyReply = true
+            case .other:
+                break
             }
         }
         return receipt
     }
+
     mutating func acknowledgeDelivered(_ pending: OutboxPendingSend, in store: ChatDraftStore?) -> LocalStoreWriteResult {
-        guard let id = pending.queuedTurnID, let index = entries.firstIndex(where: { $0.id == id }) else { return .ok }
-        guard entries[index].needsReconcile, entries[index].submissionKey == pending.submissionKey else { return .failed(.corruptFile) }
+        guard let id = pending.queuedTurnID,
+              let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].state == .unknown,
+              entries[index].submissionKey == pending.submissionKey
+        else { return .ok }
         var next = entries
         next.remove(at: index)
         return commit(next, to: store)
     }
-    private mutating func markStorageFailure(_ result: LocalStoreWriteResult, pauseForRecovery: Bool = true) {
-        storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-        if pauseForRecovery { recoveryPaused = true }
-    }
-    mutating func settleAccepted(_ receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> (result: LocalStoreWriteResult, failedRecord: LocalDataRecord?) {
-        guard acceptedReceipt == receipt else { return (.failed(.corruptFile), .activeRun) }
-        if let pending = pendingSend, pending.id == receipt.pendingSendID, pending.submissionKey != receipt.submissionKey { return (.failed(.corruptFile), .pendingSend) }
-        if let id = receipt.queuedTurnID, let index = entries.firstIndex(where: { $0.id == id }) {
-            let row = entries[index]
-            guard row.submissionKey == receipt.submissionKey, row.needsReconcile || (row.delivery == .accepted && row.acceptedRunID == receipt.runID) else {
-                return (.failed(.corruptFile), .queuedTurns)
-            }
-            var next = entries
-            next.remove(at: index)
-            if index == 0, !next.isEmpty, next[0].delivery == .waiting { next[0].automaticAfterStreamID = receipt.runID }
-            let result = commit(next, to: store)
-            guard result.succeeded else { return (result, .queuedTurns) }
+
+    mutating func settleAccepted(
+        _ receipt: ActiveTurnRecovery,
+        in store: ChatDraftStore?
+    ) -> (result: LocalStoreWriteResult, failedRecord: LocalDataRecord?) {
+        guard acceptedReceipt == receipt || acceptedReceipt?.runID == receipt.runID else {
+            return (.failed(.corruptFile), .activeRun)
         }
-        if let pending = pendingSend, pending.id == receipt.pendingSendID { return (clearPending(expectedID: pending.id, in: store), .pendingSend) }
-        return (.ok, nil)
+        var next = entries
+        guard let index = indexOfRecord(for: receipt) else {
+            return (.ok, nil)
+        }
+        guard next[index].submissionKey == receipt.submissionKey else {
+            return (.failed(.corruptFile), .queuedTurns)
+        }
+        next[index].state = .sent
+        next[index].acceptedRunID = receipt.runID
+        next[index].terminalStatus = receipt.terminalStatus
+        next[index].terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
+        next[index].commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
+        let result = commit(next, to: store)
+        guard result.succeeded else { return (result, .queuedTurns) }
+        let legacy = store?.savePending(nil) ?? .ok
+        return (legacy, legacy.succeeded ? nil : .pendingSend)
     }
+
     func markingUncertain(id: String) -> [ChatQueuedTurn]? {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
         var next = entries
-        next[index].delivery = .uncertain
-        next[index].automaticAfterStreamID = nil
+        next[index].state = .unknown
         return next
     }
+
+    mutating func parkUnresolvedAcceptedRun(
+        id: String,
+        runID: String,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        guard let index = entries.firstIndex(where: {
+            $0.id == id && $0.acceptedRunID == runID
+        }) else { return .failed(.corruptFile) }
+        var next = entries
+        next[index].state = .unknown
+        let result = commit(next, to: store)
+        guard result.succeeded else { return result }
+        acceptedReceipt = nil
+        let active = store?.saveActiveRun(nil) ?? .ok
+        if !active.succeeded { markStorageFailure(active, pauseForRecovery: false) }
+        return active
+    }
+
     struct Submission {
         let entries: [ChatQueuedTurn]
         let turn: ChatQueuedTurn
     }
-    func preparingSubmission(id: String, historyEnd: Int?, knownIDs: Set<String>, carriesSubmissionKey: Bool, at date: Date = Date()) -> Submission? {
-        guard let index = entries.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }), entries[index].stagedAttachments.isEmpty, entries[index].steerRunID == nil else {
-            return nil
-        }
+
+    func preparingSubmission(
+        id: String,
+        historyEnd: Int?,
+        knownIDs: Set<String>,
+        carriesSubmissionKey: Bool,
+        at date: Date = Date()
+    ) -> Submission? {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.state == .queued }),
+              entries[index].stagedAttachments.isEmpty,
+              entries[index].steerRunID == nil
+        else { return nil }
         var next = entries
         next[index].historyEnd = historyEnd
         next[index].knownIDs = knownIDs
-        next[index].submittedAt = date.timeIntervalSince1970
-        next[index].submissionKey = carriesSubmissionKey ? (next[index].submissionKey ?? RunSubmissionIdentity.make()) : nil
-        next[index].delivery = .submitting
+        next[index].submittedAt = next[index].submittedAt ?? date.timeIntervalSince1970
+        next[index].submissionKey = next[index].submissionKey
+            ?? (carriesSubmissionKey ? RunSubmissionIdentity.make() : RunSubmissionIdentity.make())
+        next[index].keyedReplayAttempts = (next[index].keyedReplayAttempts ?? 0) + 1
+        next[index].state = .sending
         return Submission(entries: next, turn: next[index])
     }
+
+    func nextQueuedMessage() -> ChatQueuedTurn? {
+        entries
+            .filter { $0.state == .queued }
+            .sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
+            .first
+    }
+
     func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
         let admitted = entries.filter { $0.admittedAt != nil }
-        let inFlight = Set(admitted.filter { !$0.isWaiting }.map(\.localMessageID))
-        let existing = inFlight.isEmpty ? Set<String>() : Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
+        let inFlight = Set(admitted.filter { $0.state != .queued }.map(\.localMessageID))
+        let existing = inFlight.isEmpty
+            ? Set<String>()
+            : Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
         var result = admitted.compactMap { entry -> ChatMessage? in
             guard !existing.contains(entry.localMessageID) else { return nil }
             let delivery: ChatDeliveryState
-            switch entry.delivery {
-            case .waiting: delivery = .queued
-            case .submitting: delivery = .submitting
-            case .uncertain: delivery = .outboxUncertain
-            case .accepted: delivery = .accepted
+            switch entry.state {
+            case .queued: delivery = .queued
+            case .sending: delivery = .submitting
+            case .sent: delivery = .accepted
+            case .failed, .unknown: delivery = .outboxUncertain
             }
             return ChatMessage(
-                id: entry.localMessageID, role: "user", content: entry.stagedAttachments.isEmpty ? entry.text : entry.summary, timestamp: entry.admittedAt,
-                attachmentPaths: entry.attachments.map(\.path), displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message", delivery: delivery)
+                id: entry.localMessageID,
+                role: "user",
+                content: entry.stagedAttachments.isEmpty ? entry.text : entry.summary,
+                timestamp: entry.admittedAt,
+                attachmentPaths: entry.attachments.map(\.path),
+                displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
+                delivery: delivery)
         }
-        if let receipt = acceptedReceipt, let row = acceptedDisplayMessage(receipt, excluding: canonical), !canonical.contains(where: { $0.id == row.id }),
-            !result.contains(where: { $0.id == row.id })
+        if let receipt = acceptedReceipt,
+           let row = acceptedDisplayMessage(receipt, excluding: canonical),
+           !canonical.contains(where: { $0.id == row.id }),
+           !result.contains(where: { $0.id == row.id })
         {
             result.insert(row, at: 0)
         }
         return result
     }
+
     func acceptedDisplayMessage(_ receipt: ActiveTurnRecovery, excluding canonical: [ChatMessage]) -> ChatMessage? {
         let matches = canonical.filter { row in
-            guard row.role == "user", let index = row.sourceIndex, row.displayKind != "internal_notification", !receipt.knownIDs.contains(row.id), row.content == receipt.text,
-                Set(row.attachmentPaths) == receipt.attachmentPaths
+            guard row.role == "user",
+                  let index = row.sourceIndex,
+                  row.displayKind != "internal_notification",
+                  !receipt.knownIDs.contains(row.id),
+                  row.content == receipt.text,
+                  Set(row.attachmentPaths) == receipt.attachmentPaths
             else { return false }
             if let historyEnd = receipt.historyEnd { return index >= historyEnd }
-            guard let submittedAt = receipt.submittedAt, let timestamp = row.timestamp, timestamp.isFinite else { return false }
+            guard let submittedAt = receipt.submittedAt,
+                  let timestamp = row.timestamp,
+                  timestamp.isFinite
+            else { return false }
             return timestamp + 2 >= submittedAt
         }
         guard matches.count != 1 else { return nil }
-        let localID = receipt.pendingSendID ?? receipt.queuedTurnID.map { "local-outbox-" + $0 } ?? "accepted-" + receipt.runID
+        let localID = receipt.pendingSendID
+            ?? receipt.queuedTurnID.map { "local-outbox-" + $0 }
+            ?? "accepted-" + receipt.runID
         return ChatMessage(
-            id: localID, role: "user", content: receipt.text, timestamp: receipt.submittedAt, sourceIndex: nil, attachmentPaths: receipt.attachmentPaths.sorted(),
-            displayKind: receipt.commandAllowsEmptyReply == true ? "outbox_placeholder" : "outbox_message", delivery: .accepted)
+            id: localID,
+            role: "user",
+            content: receipt.text,
+            timestamp: receipt.submittedAt,
+            sourceIndex: nil,
+            attachmentPaths: receipt.attachmentPaths.sorted(),
+            displayKind: receipt.commandAllowsEmptyReply == true ? "outbox_placeholder" : "outbox_message",
+            delivery: .accepted)
     }
+
     static func persist(_ snapshot: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
-        guard let encoded = ChatSendQueueCodec.encode(snapshot) else { return .failed(.encoding) }
+        guard let encoded = ChatSendQueueCodec.encode(snapshot) else {
+            return .failed(.encoding)
+        }
         return store?.saveQueued(snapshot.isEmpty ? nil : encoded) ?? .ok
     }
+
     static func restore(from store: ChatDraftStore?) -> (entries: [ChatQueuedTurn]?, result: LocalStoreWriteResult) {
         guard let store else { return (nil, .ok) }
         let loaded = store.loadQueuedResult()
         guard loaded.result.succeeded else { return (nil, loaded.result) }
         guard let data = loaded.value else { return (nil, .ok) }
-        guard let snapshot = ChatSendQueueCodec.decode(data) else { return (nil, .failed(.corruptFile)) }
+        guard let snapshot = ChatSendQueueCodec.decode(data) else {
+            return (nil, .failed(.corruptFile))
+        }
         return (snapshot, .ok)
     }
-    @discardableResult mutating func reconcileAttachmentStages(sessionID: String, to store: ChatDraftStore, releasedTurnIDs: Set<String> = []) -> LocalStoreWriteResult {
+
+    @discardableResult
+    mutating func reconcileAttachmentStages(
+        sessionID: String,
+        to store: ChatDraftStore,
+        releasedTurnIDs: Set<String> = []
+    ) -> LocalStoreWriteResult {
         staleStageTurnIDs.formUnion(releasedTurnIDs)
         let loaded = store.loadOutboxAttachments()
         guard loaded.result.succeeded else {
@@ -415,21 +671,29 @@ struct MessageOutbox: Equatable {
         stageInspectionFailed = false
         unresolvedStageFiles = []
         for (fileName, bytes) in loaded.values.sorted(by: { $0.key < $1.key }) {
-            guard let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes), store.isOutboxAttachmentFile(fileName, turnID: stage.turnID),
-                (try? stage.validated(sessionID: sessionID)) != nil
+            guard let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
+                  store.isOutboxAttachmentFile(fileName, turnID: stage.turnID),
+                  (try? stage.validated(sessionID: sessionID)) != nil
             else {
                 unresolvedStageFiles.insert(fileName)
                 continue
             }
-            if let row = entries.first(where: { $0.id == stage.turnID }), row.stagedAttachments.map(\.id) == stage.batch.items.map(\.id) { continue }
+            if let row = entries.first(where: { $0.id == stage.turnID }),
+               row.stagedAttachments.map(\.id) == stage.batch.items.map(\.id)
+            {
+                continue
+            }
             let payloads = stage.batch.items.compactMap { item -> ChatAttachmentPayload? in
                 guard case .ready(let uploaded) = item.state else { return nil }
                 return ChatAttachmentPayload(uploaded: uploaded)
             }
             let fullyUploaded = payloads.count == stage.batch.items.count
-            let queueOwns = entries.contains { $0.id == stage.turnID && $0.stagedAttachments.isEmpty && $0.attachments == payloads }
+            let queueOwns = entries.contains {
+                $0.id == stage.turnID && $0.stagedAttachments.isEmpty && $0.attachments == payloads
+            }
             let pendingOwns = pendingSend?.queuedTurnID == stage.turnID && pendingSend?.attachments == payloads
-            let acceptedOwns = acceptedReceipt?.queuedTurnID == stage.turnID && acceptedReceipt?.attachmentPaths == Set(payloads.map(\.path))
+            let acceptedOwns = acceptedReceipt?.queuedTurnID == stage.turnID
+                && acceptedReceipt?.attachmentPaths == Set(payloads.map(\.path))
             if fullyUploaded && (queueOwns || pendingOwns || acceptedOwns) {
                 staleStageTurnIDs.insert(stage.turnID)
             } else if !releasedTurnIDs.contains(stage.turnID) {
@@ -439,34 +703,55 @@ struct MessageOutbox: Equatable {
         var result = LocalStoreWriteResult.ok
         for turnID in staleStageTurnIDs.sorted() {
             let deleted = store.saveOutboxAttachment(turnID: turnID, value: nil)
-            if deleted.succeeded { staleStageTurnIDs.remove(turnID) } else { result = deleted }
+            if deleted.succeeded {
+                staleStageTurnIDs.remove(turnID)
+            } else {
+                result = deleted
+            }
         }
         if !unresolvedStageFiles.isEmpty { return .failed(.corruptFile) }
         attachmentOwnershipUnverified = false
         return result
     }
-    mutating func markAttachmentOwnershipUnverified() { attachmentOwnershipUnverified = true }
+
+    mutating func markAttachmentOwnershipUnverified() {
+        attachmentOwnershipUnverified = true
+    }
+
     mutating func setStorageDegraded(reason: String, pauseForRecovery: Bool) {
         storageHealth = .degraded(reason: reason)
         if pauseForRecovery { recoveryPaused = true }
     }
-    mutating func restoreDurably(from store: ChatDraftStore?, userPaused: Bool) -> (
-        entries: [ChatQueuedTurn]?, result: LocalStoreWriteResult, pendingUnreadable: Bool, acceptedUnreadable: Bool, restoredPending: OutboxPendingSend?,
+
+    mutating func restoreDurably(
+        from store: ChatDraftStore?,
+        userPaused: Bool
+    ) -> (
+        entries: [ChatQueuedTurn]?,
+        result: LocalStoreWriteResult,
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        restoredPending: OutboxPendingSend?,
         restoredAccepted: ActiveTurnRecovery?
     ) {
         let queue = Self.restore(from: store)
-        if let turns = queue.entries { restore(turns) }
+        var migrated = false
+        if let turns = queue.entries {
+            restore(turns)
+            migrated = turns != entries
+        }
         var pendingUnreadable = false
         var acceptedUnreadable = false
         var restoredPending: OutboxPendingSend?
-        var restoredAccepted: ActiveTurnRecovery?
+
         if let store {
             let pending = store.loadPending()
             if pending.result.succeeded {
                 if let data = pending.value {
                     if let record = try? JSONDecoder().decode(OutboxPendingSend.self, from: data) {
-                        restorePending(record)
                         restoredPending = record
+                        if embed(record) { migrated = true }
+                        compatibilityPending = nil
                     } else {
                         pendingUnreadable = true
                     }
@@ -474,12 +759,13 @@ struct MessageOutbox: Equatable {
             } else {
                 pendingUnreadable = true
             }
+
             let accepted = store.loadActiveRun()
             if accepted.result.succeeded {
                 if let data = accepted.value {
                     if let record = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
-                        restoreAccepted(record)
-                        restoredAccepted = record
+                        acceptedReceipt = record
+                        if embed(record) { migrated = true }
                     } else {
                         acceptedUnreadable = true
                     }
@@ -488,21 +774,48 @@ struct MessageOutbox: Equatable {
                 acceptedUnreadable = true
             }
         }
+
+        if acceptedReceipt == nil,
+           let sent = entries.filter({ $0.state == .sent }).min(by: { $0.createdAt < $1.createdAt })
+        {
+            acceptedReceipt = receipt(for: sent)
+        }
+        if migrated, let store {
+            let result = Self.persist(entries, to: store)
+            if !result.succeeded {
+                saveFailed = true
+                storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            } else {
+                let pending = store.savePending(nil)
+                let active = store.saveActiveRun(nil)
+                if !pending.succeeded || !active.succeeded {
+                    saveFailed = true
+                    storageHealth = .degraded(
+                        reason: (pending.failure ?? active.failure)?.rawValue ?? "legacyRecoveryCleanup")
+                }
+            }
+        }
         self.userPaused = userPaused
         saveFailed = !queue.result.succeeded
-        let hasRestoredUncertainty = pendingUnreadable || acceptedUnreadable || restoredPending != nil || restoredAccepted != nil
-        if hasRestoredUncertainty { disposition = .awaitingDecision }
-        if requiresRecoveryPauseAfterRestore || hasRestoredUncertainty { recoveryPaused = true }
-        if pendingUnreadable || acceptedUnreadable { storageHealth = .degraded(reason: LocalStoreWriteFailure.corruptFile.rawValue) }
-        return (queue.entries, queue.result, pendingUnreadable, acceptedUnreadable, restoredPending, restoredAccepted)
+        disposition = .none
+        recoveryPaused = false
+        let restoredEntries: [ChatQueuedTurn]? = queue.entries == nil && entries.isEmpty ? nil : entries
+        return (restoredEntries, queue.result, pendingUnreadable, acceptedUnreadable, restoredPending, acceptedReceipt)
     }
+
     mutating func repairPersistence(in store: ChatDraftStore?) -> (
-        pending: LocalStoreWriteResult, queue: LocalStoreWriteResult, pendingUnreadable: Bool, acceptedUnreadable: Bool, pendingUnreadableFailure: LocalStoreWriteFailure?,
-        acceptedUnreadableFailure: LocalStoreWriteFailure?, needsAttention: Bool, repairedPendingFailure: LocalStoreWriteFailure?, repairedAcceptedFailure: LocalStoreWriteFailure?
+        pending: LocalStoreWriteResult,
+        queue: LocalStoreWriteResult,
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        pendingUnreadableFailure: LocalStoreWriteFailure?,
+        acceptedUnreadableFailure: LocalStoreWriteFailure?,
+        needsAttention: Bool,
+        repairedPendingFailure: LocalStoreWriteFailure?,
+        repairedAcceptedFailure: LocalStoreWriteFailure?
     ) {
-        let pendingResult = persistPending(in: store)
-        if !pendingResult.succeeded { return (pendingResult, .ok, false, false, nil, nil, false, nil, nil) }
-        let queueResult = commit(entries, to: store)
+        let queue = commit(entries, to: store)
+        let pending = store?.savePending(nil) ?? .ok
         var pendingUnreadable = false
         var acceptedUnreadable = false
         var pendingFailure: LocalStoreWriteFailure?
@@ -515,18 +828,30 @@ struct MessageOutbox: Equatable {
             acceptedUnreadable = !acceptedLoad.result.succeeded
             acceptedFailure = acceptedLoad.result.failure
         }
-        if pendingUnreadable {
-            disposition = .awaitingDecision
-            recoveryPaused = true
-        }
-        if acceptedUnreadable { recoveryPaused = true }
         return (
-            pendingResult, queueResult, pendingUnreadable, acceptedUnreadable, pendingFailure, acceptedFailure,
-            storageHealth != .ok || stageCleanupFailed || attachmentOwnershipUnverified, pendingUnreadable ? .corruptFile : nil, acceptedUnreadable ? .corruptFile : nil
-        )
+            pending,
+            queue,
+            pendingUnreadable,
+            acceptedUnreadable,
+            pendingFailure,
+            acceptedFailure,
+            storageHealth != .ok || stageCleanupFailed || attachmentOwnershipUnverified,
+            pendingUnreadable ? .corruptFile : nil,
+            acceptedUnreadable ? .corruptFile : nil)
     }
-    mutating func restoreUnreadableRecords(from store: ChatDraftStore, pendingUnreadable: Bool, acceptedUnreadable: Bool, queueUnreadable: Bool) -> (
-        pendingRestored: Bool, acceptedRestored: Bool, queueRestored: [ChatQueuedTurn]?, pendingStillUnreadable: Bool, acceptedStillUnreadable: Bool, queueStillUnreadable: Bool
+
+    mutating func restoreUnreadableRecords(
+        from store: ChatDraftStore,
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        queueUnreadable: Bool
+    ) -> (
+        pendingRestored: Bool,
+        acceptedRestored: Bool,
+        queueRestored: [ChatQueuedTurn]?,
+        pendingStillUnreadable: Bool,
+        acceptedStillUnreadable: Bool,
+        queueStillUnreadable: Bool
     ) {
         var pendingRestored = false
         var acceptedRestored = false
@@ -534,11 +859,13 @@ struct MessageOutbox: Equatable {
         var pendingStillUnreadable = pendingUnreadable
         var acceptedStillUnreadable = acceptedUnreadable
         var queueStillUnreadable = queueUnreadable
-        if pendingUnreadable, pendingSend == nil {
+        if pendingUnreadable, compatibilityPending == nil {
             let loaded = store.loadPending()
             if loaded.result.succeeded {
-                if let data = loaded.value, let record = try? JSONDecoder().decode(OutboxPendingSend.self, from: data) {
-                    restorePending(record)
+                if let data = loaded.value,
+                   let record = try? JSONDecoder().decode(OutboxPendingSend.self, from: data)
+                {
+                    compatibilityPending = record
                     pendingRestored = true
                 }
                 if loaded.value == nil || pendingRestored { pendingStillUnreadable = false }
@@ -547,8 +874,10 @@ struct MessageOutbox: Equatable {
         if acceptedUnreadable, acceptedReceipt == nil {
             let loaded = store.loadActiveRun()
             if loaded.result.succeeded {
-                if let data = loaded.value, let record = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
-                    restoreAccepted(record)
+                if let data = loaded.value,
+                   let record = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data)
+                {
+                    acceptedReceipt = record
                     acceptedRestored = true
                 }
                 if loaded.value == nil || acceptedRestored { acceptedStillUnreadable = false }
@@ -564,73 +893,236 @@ struct MessageOutbox: Equatable {
                 queueStillUnreadable = false
             }
         }
-        return (pendingRestored, acceptedRestored, queueRestored, pendingStillUnreadable, acceptedStillUnreadable, queueStillUnreadable)
+        return (
+            pendingRestored,
+            acceptedRestored,
+            queueRestored,
+            pendingStillUnreadable,
+            acceptedStillUnreadable,
+            queueStillUnreadable)
     }
-    mutating func settleUnreadableRecovery(pendingUnreadable: Bool, acceptedUnreadable: Bool, queueUnreadable: Bool) -> (
-        isBlocked: Bool, hasUncertainTurn: Bool, hasPendingSend: Bool, hasAcceptedReceipt: Bool
+
+    mutating func settleUnreadableRecovery(
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        queueUnreadable: Bool
+    ) -> (
+        isBlocked: Bool,
+        hasUncertainTurn: Bool,
+        hasPendingSend: Bool,
+        hasAcceptedReceipt: Bool
     ) {
-        let restoredUncertain = entries.contains { $0.delivery == .uncertain && $0.steerRunID == nil }
-        if pendingUnreadable || pendingSend != nil || restoredUncertain { disposition = .awaitingDecision }
-        if pendingUnreadable || acceptedUnreadable || queueUnreadable || pendingSend != nil || acceptedReceipt != nil { recoveryPaused = true }
-        return (pendingUnreadable || acceptedUnreadable || queueUnreadable, restoredUncertain, pendingSend != nil, acceptedReceipt != nil)
+        let blocked = pendingUnreadable || acceptedUnreadable || queueUnreadable
+        if !blocked { recoveryPaused = false }
+        return (
+            blocked,
+            entries.contains(where: { $0.state == .unknown }),
+            pendingSend != nil,
+            acceptedReceipt != nil)
     }
+
     mutating func preparePending(_ pending: OutboxPendingSend, in store: ChatDraftStore?) -> LocalStoreWriteResult {
-        pendingSend = pending
-        pendingSendIsPersisted = false
-        guard !queueOwns(pending) else { return .ok }
-        return persistPending(in: store)
+        compatibilityPending = pending
+        return .ok
+    }
+
+    private mutating func markStorageFailure(_ result: LocalStoreWriteResult, pauseForRecovery: Bool = true) {
+        storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+        if pauseForRecovery { recoveryPaused = true }
+    }
+
+    private func indexOfRecord(for receipt: ActiveTurnRecovery) -> Int? {
+        entries.firstIndex { row in
+            if let id = receipt.queuedTurnID, row.id == id { return true }
+            if let pendingID = receipt.pendingSendID, row.localMessageID == pendingID { return true }
+            return row.submissionKey == receipt.submissionKey
+        }
+    }
+
+    private func receipt(for row: ChatQueuedTurn) -> ActiveTurnRecovery? {
+        guard let run = row.acceptedRunID else { return nil }
+        return ActiveTurnRecovery(
+            runID: run,
+            historyEnd: row.historyEnd,
+            knownIDs: row.knownIDs,
+            text: row.text,
+            attachmentPaths: Set(row.attachments.map(\.path)),
+            terminalStatus: row.terminalStatus,
+            terminalAllowsEmptyReply: row.terminalAllowsEmptyReply,
+            commandAllowsEmptyReply: row.commandAllowsEmptyReply,
+            pendingSendID: row.localMessageID,
+            queuedTurnID: row.id,
+            submissionKey: row.submissionKey,
+            submittedAt: row.submittedAt)
+    }
+
+    private func record(for receipt: ActiveTurnRecovery) -> ChatQueuedTurn {
+        let id: String
+        if let queuedTurnID = receipt.queuedTurnID {
+            id = queuedTurnID
+        } else if let pendingID = receipt.pendingSendID, pendingID.hasPrefix("local-outbox-") {
+            id = String(pendingID.dropFirst("local-outbox-".count))
+        } else {
+            id = UUID().uuidString
+        }
+        var row = ChatQueuedTurn(
+            id: id,
+            text: receipt.text,
+            attachments: receipt.attachmentPaths.sorted().map(ChatAttachmentPayload.init(historyPath:)),
+            composerText: receipt.text,
+            origin: .userInput,
+            automaticAfterStreamID: nil,
+            delivery: .accepted,
+            historyEnd: receipt.historyEnd,
+            knownIDs: receipt.knownIDs,
+            submittedAt: receipt.submittedAt,
+            submissionKey: receipt.submissionKey ?? RunSubmissionIdentity.make(),
+            admittedAt: receipt.submittedAt,
+            acceptedRunID: receipt.runID)
+        row.state = .sent
+        row.terminalStatus = receipt.terminalStatus
+        row.terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
+        row.commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
+        return row
+    }
+
+    private mutating func embed(_ pending: OutboxPendingSend) -> Bool {
+        if let index = entries.firstIndex(where: {
+            $0.id == pending.queuedTurnID || $0.localMessageID == pending.id
+        }) {
+            guard entries[index].state != .sent else { return false }
+            entries[index].state = .unknown
+            entries[index].submittedAt = pending.createdAt
+            entries[index].submissionKey = pending.submissionKey
+            entries[index].historyEnd = pending.historyEnd
+            entries[index].knownIDs = pending.knownIDs
+            entries[index].admittedAt = entries[index].admittedAt ?? pending.createdAt
+            entries[index].admittedReasoningEffort = pending.reasoningEffort
+            return true
+        }
+        var row = ChatQueuedTurn(
+            id: pending.queuedTurnID ?? UUID().uuidString,
+            text: pending.text,
+            attachments: pending.attachments,
+            composerText: pending.composerText,
+            origin: pending.origin,
+            automaticAfterStreamID: nil,
+            delivery: .uncertain,
+            historyEnd: pending.historyEnd,
+            knownIDs: pending.knownIDs,
+            submittedAt: pending.createdAt,
+            submissionKey: pending.submissionKey,
+            admittedAt: pending.createdAt,
+            admittedReasoningEffort: pending.reasoningEffort)
+        row.state = .unknown
+        entries.append(row)
+        return true
+    }
+
+    private mutating func embed(_ receipt: ActiveTurnRecovery) -> Bool {
+        if let index = indexOfRecord(for: receipt) {
+            entries[index].state = .sent
+            entries[index].acceptedRunID = receipt.runID
+            entries[index].historyEnd = receipt.historyEnd ?? entries[index].historyEnd
+            entries[index].knownIDs = receipt.knownIDs
+            entries[index].terminalStatus = receipt.terminalStatus
+            entries[index].terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
+            entries[index].commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
+            return true
+        }
+        entries.append(record(for: receipt))
+        return true
     }
 }
-@dynamicMemberLookup struct OutboxPresentation: Equatable {
+
+@dynamicMemberLookup
+struct OutboxPresentation: Equatable {
     private let source: MessageOutbox
-    init(_ outbox: MessageOutbox) { source = outbox }
-    subscript<Value>(dynamicMember keyPath: KeyPath<MessageOutbox, Value>) -> Value { source[keyPath: keyPath] }
-    func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] { source.displayMessages(excluding: canonical) }
+
+    init(_ outbox: MessageOutbox) {
+        source = outbox
+    }
+
+    subscript<Value>(dynamicMember keyPath: KeyPath<MessageOutbox, Value>) -> Value {
+        source[keyPath: keyPath]
+    }
+
+    func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
+        source.displayMessages(excluding: canonical)
+    }
 }
+
 extension MessageOutbox {
     enum AttachmentAdmission {
         case staged([OutboxAttachmentReference])
         case invalid
         case writeFailed
     }
-    func stageAttachments(_ batch: PersistedAttachmentBatch, turnID: String, sessionID: String, to store: ChatDraftStore) -> AttachmentAdmission {
+
+    func stageAttachments(
+        _ batch: PersistedAttachmentBatch,
+        turnID: String,
+        sessionID: String,
+        to store: ChatDraftStore
+    ) -> AttachmentAdmission {
         let stage = OutboxAttachmentStage(turnID: turnID, batch: batch)
         let references = batch.items.map { OutboxAttachmentReference(id: $0.id, name: $0.name) }
         let owned = Set(entries.flatMap { $0.stagedAttachments.map(\.id) })
-        guard references.allSatisfy({ !owned.contains($0.id) }), (try? stage.validated(sessionID: sessionID)) != nil, let encoded = try? JSONEncoder().encode(stage) else {
-            return .invalid
+        guard references.allSatisfy({ !owned.contains($0.id) }),
+              (try? stage.validated(sessionID: sessionID)) != nil,
+              let encoded = try? JSONEncoder().encode(stage)
+        else { return .invalid }
+        guard store.saveOutboxAttachment(turnID: turnID, value: encoded).succeeded else {
+            return .writeFailed
         }
-        guard store.saveOutboxAttachment(turnID: turnID, value: encoded).succeeded else { return .writeFailed }
         return .staged(references)
     }
-    @MainActor final class AttachmentDelivery {
+
+    @MainActor
+    final class AttachmentDelivery {
         enum Result: Equatable {
             case prepared([ChatAttachmentPayload])
-            case unavailable, draftTransferFailed
-            case receiptWriteFailed, uploadFailed, cancelled
+            case unavailable
+            case draftTransferFailed
+            case receiptWriteFailed
+            case uploadFailed
+            case cancelled
         }
+
         private struct Receipt {
             let itemID: UUID
             let uploaded: UploadedAttachment
         }
+
         private var activeUpload: Task<ChatAttachmentPayload, Error>?
         private var cancelled = false
         private var unpersistedReceipts: [String: Receipt] = [:]
+
         func cancel() {
             cancelled = true
             activeUpload?.cancel()
         }
+
         func retainReceipts(for entries: [ChatQueuedTurn]) {
             let staged = Set(entries.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
             unpersistedReceipts = unpersistedReceipts.filter { staged.contains($0.key) }
         }
+
         func prepare(
-            _ turn: ChatQueuedTurn, in sessionID: String, store: ChatDraftStore, service: NativeChatService, isCurrent: @MainActor () -> Bool,
+            _ turn: ChatQueuedTurn,
+            in sessionID: String,
+            store: ChatDraftStore,
+            service: NativeChatService,
+            isCurrent: @MainActor () -> Bool,
             onDraftTransferred: @MainActor ([UUID]) -> Void
         ) async -> Result {
             cancelled = false
-            guard let stage = loadStage(for: turn, sessionID: sessionID, from: store) else { return .unavailable }
-            guard store.consumeOutboxAttachmentDraft(stage.batch).succeeded else { return .draftTransferFailed }
+            guard let stage = loadStage(for: turn, sessionID: sessionID, from: store) else {
+                return .unavailable
+            }
+            guard store.consumeOutboxAttachmentDraft(stage.batch).succeeded else {
+                return .draftTransferFailed
+            }
             onDraftTransferred(stage.batch.items.map(\.id))
             var prepared = stage
             defer { activeUpload = nil }
@@ -643,7 +1135,13 @@ extension MessageOutbox {
                     uploaded = receipt.uploaded
                 } else {
                     do {
-                        let task = Task { try await service.uploadOutboxAttachment(sessionID: sessionID, name: item.name, mime: item.mime, bytes: item.data) }
+                        let task = Task {
+                            try await service.uploadOutboxAttachment(
+                                sessionID: sessionID,
+                                name: item.name,
+                                mime: item.mime,
+                                bytes: item.data)
+                        }
                         activeUpload = task
                         let receipt = try await withTaskCancellationHandler {
                             try await task.value
@@ -651,20 +1149,42 @@ extension MessageOutbox {
                             task.cancel()
                         }
                         guard !cancelled, !Task.isCancelled, isCurrent() else { return .cancelled }
-                        guard !receipt.path.isEmpty, !receipt.name.isEmpty, !receipt.mime.isEmpty, receipt.size >= 0, receipt.size <= AttachmentMultipart.defaultMaxBytes else {
-                            return .uploadFailed
-                        }
-                        uploaded = UploadedAttachment(name: receipt.name, path: receipt.path, size: receipt.size, mime: receipt.mime, isImage: receipt.isImage)
-                    } catch { return cancelled || Task.isCancelled || !isCurrent() || error is CancellationError ? .cancelled : .uploadFailed }
+                        guard !receipt.path.isEmpty,
+                              !receipt.name.isEmpty,
+                              !receipt.mime.isEmpty,
+                              receipt.size >= 0,
+                              receipt.size <= AttachmentMultipart.defaultMaxBytes
+                        else { return .uploadFailed }
+                        uploaded = UploadedAttachment(
+                            name: receipt.name,
+                            path: receipt.path,
+                            size: receipt.size,
+                            mime: receipt.mime,
+                            isImage: receipt.isImage)
+                    } catch {
+                        return cancelled || Task.isCancelled || !isCurrent() || error is CancellationError
+                            ? .cancelled : .uploadFailed
+                    }
                 }
                 var items = prepared.batch.items
                 items[index] = PersistedAttachmentDraft(
-                    id: item.id, name: uploaded.name, mime: uploaded.mime, byteCount: max(item.byteCount, uploaded.size),
-                    data: uploaded.size == item.byteCount ? Data() : item.data, state: .ready(uploaded), reuploading: item.reuploading)
-                let next = OutboxAttachmentStage(turnID: turn.id, batch: PersistedAttachmentBatch(version: prepared.batch.version, sessionID: sessionID, items: items))
+                    id: item.id,
+                    name: uploaded.name,
+                    mime: uploaded.mime,
+                    byteCount: max(item.byteCount, uploaded.size),
+                    data: uploaded.size == item.byteCount ? Data() : item.data,
+                    state: .ready(uploaded),
+                    reuploading: item.reuploading)
+                let next = OutboxAttachmentStage(
+                    turnID: turn.id,
+                    batch: PersistedAttachmentBatch(
+                        version: prepared.batch.version,
+                        sessionID: sessionID,
+                        items: items))
                 unpersistedReceipts[turn.id] = Receipt(itemID: item.id, uploaded: uploaded)
-                guard (try? next.validated(sessionID: sessionID)) != nil, let encoded = try? JSONEncoder().encode(next),
-                    store.saveOutboxAttachment(turnID: turn.id, value: encoded).succeeded
+                guard (try? next.validated(sessionID: sessionID)) != nil,
+                      let encoded = try? JSONEncoder().encode(next),
+                      store.saveOutboxAttachment(turnID: turn.id, value: encoded).succeeded
                 else { return .receiptWriteFailed }
                 unpersistedReceipts.removeValue(forKey: turn.id)
                 prepared = next
@@ -676,10 +1196,19 @@ extension MessageOutbox {
             }
             return payloads.count == prepared.batch.items.count ? .prepared(payloads) : .unavailable
         }
-        private func loadStage(for turn: ChatQueuedTurn, sessionID: String, from store: ChatDraftStore) -> OutboxAttachmentStage? {
+
+        private func loadStage(
+            for turn: ChatQueuedTurn,
+            sessionID: String,
+            from store: ChatDraftStore
+        ) -> OutboxAttachmentStage? {
             let loaded = store.loadOutboxAttachment(turnID: turn.id)
-            guard loaded.result.succeeded, let bytes = loaded.value, let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes), stage.turnID == turn.id,
-                stage.batch.items.map(\.id) == turn.stagedAttachments.map(\.id), (try? stage.validated(sessionID: sessionID)) != nil
+            guard loaded.result.succeeded,
+                  let bytes = loaded.value,
+                  let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
+                  stage.turnID == turn.id,
+                  stage.batch.items.map(\.id) == turn.stagedAttachments.map(\.id),
+                  (try? stage.validated(sessionID: sessionID)) != nil
             else { return nil }
             return stage
         }
