@@ -93,6 +93,14 @@ final class GatewayRunStore {
         } else if !defaults.bool(forKey: migrationKey) {
             defaults.set(true, forKey: migrationKey)
         }
+        if protectedOutputScope != nil {
+            let protectedRecords = loadRecords()
+            if protectedRecords.values.contains(where: { rows in
+                rows.contains { $0.output?.isEmpty == false }
+            }), !persistRecords(protectedRecords) {
+                persistenceFailed = true
+            }
+        }
     }
 
     private var isValid: Bool {
