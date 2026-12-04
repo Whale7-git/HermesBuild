@@ -177,7 +177,7 @@ final class ChatScrollController: UIViewController, UIScrollViewDelegate, UIGest
     var needsMeasurement = false
     private var viewportDirty = false
     var animatedJump = false
-    var animatedJumpWatchdog: DispatchWorkItem?
+    nonisolated(unsafe) var animatedJumpWatchdog: DispatchWorkItem?
     static let animatedJumpTimeout: TimeInterval = 1.0
     var hasInteracted = false
     var requestedPage: Int?

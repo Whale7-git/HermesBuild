@@ -399,7 +399,6 @@ extension NativeChatModel {
         publishTask?.cancel()
         publishTask = nil
         revision &+= 1
-        let generation = revision
         submitting = true
         if case .settled = observedRun { observedRun = .none }
         lastFinalizedRecord = nil
