@@ -241,7 +241,7 @@ private extension GatewayEventMap {
     static func eventName(json: String?, sse: String?) -> String {
         let json = json?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let sse = sse?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch (json.flatMap { $0.isEmpty ? nil : $0 }, sse.flatMap { $0.isEmpty ? nil : $0 }) {
+        return switch (json.flatMap { $0.isEmpty ? nil : $0 }, sse.flatMap { $0.isEmpty ? nil : $0 }) {
         case let (json?, sse?): json == sse ? json : ""
         case let (json?, nil): json
         case let (nil, sse?): sse
