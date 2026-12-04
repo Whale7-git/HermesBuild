@@ -514,8 +514,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             }
             if unsupported { return nil }
             throw error
-        } catch {
-            throw error
         }
     }
 
