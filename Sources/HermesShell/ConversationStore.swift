@@ -749,7 +749,6 @@ extension ConversationStore {
         else if !earlierMessages.isEmpty { record.olderOffset = olderOffset }
         confirmedHistory = record
         confirmedEnd = end ?? snap.rawMessageEndIndex
-        if !archives.isEmpty { confirmedEnd = nil }
         historyFresh = fresh
         return record
     }

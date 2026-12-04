@@ -74,9 +74,10 @@ enum StorageLifecycle {
         ChatCellStateStore(instanceID: scope.instanceID,
             accountScope: scope.accountScope, sessionID: sessionID,
             defaults: defaults).remove()
-        let history = await ChatHistoryStore.remove(
+        let historyStore = ChatHistoryStore(
             instanceID: scope.instanceID, sessionID: sessionID,
-            accountScope: scope.accountScope, rootDirectory: historyRootDirectory)
+            accountScope: scope.accountScope)
+        let history = await historyStore.remove()
         return StorageCleanupReport(
             localFailure: draft.failure, history: history, defaultsSucceeded: true)
     }

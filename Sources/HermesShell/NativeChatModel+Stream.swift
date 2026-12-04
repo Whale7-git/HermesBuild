@@ -123,6 +123,43 @@ extension NativeChatModel {
         return true
     }
 
+    /// Repairs receipts created before a send boundary was persisted. A
+    /// unique user row and its following assistant row in canonical history
+    /// are enough to retire delivery bookkeeping without sending the request
+    /// again. Run status remains unverified; this only settles content.
+    private func settleKeyedReceiptFromExactHistory(
+        _ head: ChatSnapshot,
+        receipt: ActiveTurnRecovery,
+        pending: PendingSend
+    ) -> Bool {
+        guard receipt.historyEnd == nil,
+              receipt.pendingSendID == pending.id,
+              receipt.submissionKey == pending.submissionKey,
+              head.activeRunEvidence == .absent, !head.readOnly,
+              let candidate = pending.replyCandidateForConfirmation(in: head),
+              let userIndex = candidate.user.sourceIndex,
+              let replyIndex = candidate.reply.sourceIndex,
+              replyIndex > userIndex else { return false }
+
+        let repaired = ActiveTurnRecovery(
+            runID: receipt.runID, historyEnd: userIndex,
+            knownIDs: receipt.knownIDs, text: receipt.text,
+            attachmentPaths: receipt.attachmentPaths,
+            terminalStatus: receipt.terminalStatus,
+            terminalAllowsEmptyReply: receipt.terminalAllowsEmptyReply,
+            commandAllowsEmptyReply: receipt.commandAllowsEmptyReply,
+            pendingSendID: receipt.pendingSendID,
+            queuedTurnID: receipt.queuedTurnID,
+            submissionKey: receipt.submissionKey,
+            submittedAt: receipt.submittedAt)
+        guard replaceAcceptedReceipt(repaired).succeeded,
+              activeTurnRecovery == repaired,
+              let proof = repaired.historyContentSettlement(in: [head]) else { return false }
+        return finalizeArchivedRun(runID: repaired.runID, outcome: nil,
+            historySettlement: (pages: [head], proof: proof),
+            restoreAutomaticQueue: true)
+    }
+
     func load(silent: Bool = false, preserveLoadedOlder: Bool = false,
               allowWhileReconciling: Bool = false) async {
         guard !runtimeRetired else { return }
@@ -291,6 +328,11 @@ extension NativeChatModel {
                     if handleAuthenticationFailure(error) { return }
                     historyFresh = false
                 }
+            }
+            if api.separatesRunAndHistory, snap.activeRunEvidence == .absent,
+               let receipt = activeTurnRecovery, let pending = pendingSend,
+               settleKeyedReceiptFromExactHistory(snap, receipt: receipt, pending: pending) {
+                return
             }
             if !api.separatesRunAndHistory {
                 conversationStore.executionAuthorityVerified = true
