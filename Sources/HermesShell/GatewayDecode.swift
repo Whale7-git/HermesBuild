@@ -161,12 +161,7 @@ enum GatewayDecode {
                 continue
             }
 
-            guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
-                  let text = String(data: data, encoding: .utf8) else {
-                incomplete = true
-                continue
-            }
-            let mapped = GatewayEventMap.map(SSEFrame(event: "message", data: text, id: nil))
+            let mapped = GatewayEventMap.map(SSEFrame(event: "message", data: "", id: nil), body: body)
             guard mapped.count == 1 else {
                 incomplete = true
                 continue
@@ -327,6 +322,12 @@ enum GatewayDecode {
 }
 
 // MARK: - 宽松取值
+
+enum GatewayJSON {
+    static func object(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+}
 
 func gatewayRoot(_ data: Data, what: String) throws -> [String: Any] {
     guard let object = try? JSONSerialization.jsonObject(with: data) else {

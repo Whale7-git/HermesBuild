@@ -10,9 +10,11 @@ enum GatewayEventMap {
     }
 
     static func map(_ frame: SSEFrame) -> [SSEFrame] {
-        if let fast = fastTextFrames(frame) { return fast }
-        guard let body = object(from: frame.data) else { return [] }
-        return mapped(frame, body: body)
+        transportFrame(frame).mapped
+    }
+
+    static func map(_ frame: SSEFrame, body: [String: Any]) -> [SSEFrame] {
+        mapped(frame, body: body)
     }
 
     static func transportFrame(_ frame: SSEFrame) -> TransportFrame {
@@ -271,11 +273,6 @@ extension GatewayEventMap {
 
 private extension GatewayEventMap {
 
-    static func fastTextFrames(_ frame: SSEFrame) -> [SSEFrame]? {
-        guard let fields = FastJSONObject.scalarObject(frame.data) else { return nil }
-        return fastTextFrames(frame, fields: fields)
-    }
-
     static func fastTextFrames(_ frame: SSEFrame,
                                fields: [String: FastJSONObject.Value],
                                wirePayload: Bool = true) -> [SSEFrame]? {
@@ -323,10 +320,8 @@ private extension GatewayEventMap {
     }
 
     static func object(from data: String) -> [String: Any]? {
-        guard let raw = data.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: raw),
-              let object = root as? [String: Any] else { return nil }
-        return object
+        guard let raw = data.data(using: .utf8) else { return nil }
+        return GatewayJSON.object(raw)
     }
 
     static func text(_ value: Any?) -> String? {

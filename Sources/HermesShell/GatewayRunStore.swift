@@ -153,6 +153,26 @@ final class GatewayRunStore {
         return historySettled
     }
 
+    private func appendingRun(_ runID: String, to records: [String: [String]],
+                              sessionID: String) -> [String: [String]] {
+        var records = records
+        var runs = records[sessionID] ?? []
+        if !runs.contains(runID) { runs.append(runID) }
+        records[sessionID] = Array(runs.suffix(32))
+        return records
+    }
+
+    private func persistRunSets(_ records: [String: [String]], key: String,
+                                markFailure: Bool) -> Bool {
+        guard let defaults else { return true }
+        defaults.set(records, forKey: key)
+        guard (defaults.dictionary(forKey: key) as? [String: [String]] ?? [:]) == records else {
+            if markFailure { persistenceFailed = true }
+            return false
+        }
+        return true
+    }
+
     func wasHistorySettled(sessionID: String, runID: String) -> Bool {
         currentHistorySettled()[sessionID]?.contains(runID) == true
     }
@@ -220,27 +240,16 @@ final class GatewayRunStore {
               unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true,
               wasUserReleased(sessionID: sessionID, runID: runID) == false else { return false }
         let proofKey = historySettlementStorageKey(sessionID: sessionID, runID: runID)
-        if let proof, let existing = currentHistorySettlements()[proofKey], existing != proof {
-            return false
-        }
         if let proof {
             var proofs = currentHistorySettlements()
+            if let existing = proofs[proofKey], existing != proof { return false }
             proofs[proofKey] = proof
             guard persistHistorySettlements(proofs) else { persistenceFailed = true; return false }
         }
-        var records = currentHistorySettled()
-        var settled = records[sessionID] ?? []
-        if !settled.contains(runID) { settled.append(runID) }
-        records[sessionID] = Array(settled.suffix(32))
-        if let defaults {
-            defaults.set(records, forKey: historySettledKey)
-            guard (defaults.dictionary(forKey: historySettledKey) as? [String: [String]] ?? [:]) == records
-            else { persistenceFailed = true; return false }
-        } else { historySettled = records }
-        if unresolvedRunID(for: sessionID) == runID,
-           !clearUnresolved(runID: runID, sessionID: sessionID) { return false }
-        if self.runID(for: sessionID) == runID { finish(runID: runID) }
-        return !persistenceFailed
+        let records = appendingRun(runID, to: currentHistorySettled(), sessionID: sessionID)
+        if defaults == nil { historySettled = records }
+        guard persistRunSets(records, key: historySettledKey, markFailure: true) else { return false }
+        return finishTrackedRun(sessionID: sessionID, runID: runID)
     }
 
     func canReleaseMissingRun(sessionID: String, runID: String) -> Bool {
@@ -254,15 +263,13 @@ final class GatewayRunStore {
     @discardableResult
     func releaseMissingRun(sessionID: String, runID: String) -> Bool {
         guard canReleaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
-        var records = currentUserReleased()
-        var released = records[sessionID] ?? []
-        if !released.contains(runID) { released.append(runID) }
-        records[sessionID] = Array(released.suffix(32))
-        if let defaults {
-            defaults.set(records, forKey: userReleasedKey)
-            guard (defaults.dictionary(forKey: userReleasedKey) as? [String: [String]] ?? [:]) == records
-            else { return false }
-        } else { userReleased = records }
+        let records = appendingRun(runID, to: currentUserReleased(), sessionID: sessionID)
+        if defaults == nil { userReleased = records }
+        guard persistRunSets(records, key: userReleasedKey, markFailure: false) else { return false }
+        return finishTrackedRun(sessionID: sessionID, runID: runID)
+    }
+
+    private func finishTrackedRun(sessionID: String, runID: String) -> Bool {
         if unresolvedRunID(for: sessionID) == runID,
            !clearUnresolved(runID: runID, sessionID: sessionID) { return false }
         if self.runID(for: sessionID) == runID { finish(runID: runID) }
@@ -334,13 +341,7 @@ final class GatewayRunStore {
         guard isValid, unresolvedRunID(for: sessionID) == runID else { return false }
         var next = defaults?.dictionary(forKey: unresolvedKey) as? [String: String] ?? unresolved
         next.removeValue(forKey: sessionID)
-        if let defaults {
-            defaults.set(next, forKey: unresolvedKey)
-            guard (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:]) == next
-            else { persistenceFailed = true; return false }
-        }
-        unresolved = next
-        return true
+        return persistUnresolved(next)
     }
 
     @discardableResult
@@ -348,16 +349,23 @@ final class GatewayRunStore {
         guard isValid, current()[sessionID] == runID else { return false }
         var next = defaults?.dictionary(forKey: unresolvedKey) as? [String: String] ?? unresolved
         next[sessionID] = runID
-        if let defaults {
-            defaults.set(next, forKey: unresolvedKey)
-            guard (defaults.dictionary(forKey: unresolvedKey) as? [String: String]) == next
-            else { persistenceFailed = true; return false }
-        }
-        unresolved = next
+        guard persistUnresolved(next) else { return false }
         let remaining = current().filter { !($0.key == sessionID && $0.value == runID) }
         values = remaining
         persistenceFailed = !persist(remaining)
         return !persistenceFailed
+    }
+
+    private func persistUnresolved(_ next: [String: String]) -> Bool {
+        if let defaults {
+            defaults.set(next, forKey: unresolvedKey)
+            guard (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:]) == next else {
+                persistenceFailed = true
+                return false
+            }
+        }
+        unresolved = next
+        return true
     }
 
     func runIDs(for sessionIDs: [String]) -> [String: String] {
@@ -416,14 +424,17 @@ final class GatewayRunStore {
                           defaults: UserDefaults = .standard) {
         let prefix = "HermesNative.gatewayRuns.v1." + instanceID + "|"
         let generationPrefix = "HermesNative.gatewayRunGeneration.v1." + instanceID + "|"
+        func remove(account: String) {
+            defaults.removeObject(forKey: prefix + account)
+            defaults.removeObject(forKey: prefix + account + ".unresolved")
+            defaults.removeObject(forKey: prefix + account + ".terminals")
+            defaults.removeObject(forKey: prefix + account + ".userReleased")
+            defaults.removeObject(forKey: prefix + account + ".historySettled")
+            defaults.removeObject(forKey: prefix + account + ".historySettlements")
+            defaults.set(UUID().uuidString, forKey: generationPrefix + account)
+        }
         if let accountScope {
-            defaults.removeObject(forKey: prefix + accountScope)
-            defaults.removeObject(forKey: prefix + accountScope + ".unresolved")
-            defaults.removeObject(forKey: prefix + accountScope + ".terminals")
-            defaults.removeObject(forKey: prefix + accountScope + ".userReleased")
-            defaults.removeObject(forKey: prefix + accountScope + ".historySettled")
-            defaults.removeObject(forKey: prefix + accountScope + ".historySettlements")
-            defaults.set(UUID().uuidString, forKey: generationPrefix + accountScope)
+            remove(account: accountScope)
         } else {
             let keys = defaults.dictionaryRepresentation().keys
             let suffixes = [".historySettlements", ".historySettled", ".userReleased",
@@ -435,13 +446,7 @@ final class GatewayRunStore {
                 return account
             })
             for account in accounts {
-                defaults.removeObject(forKey: prefix + account)
-                defaults.removeObject(forKey: prefix + account + ".unresolved")
-                defaults.removeObject(forKey: prefix + account + ".terminals")
-                defaults.removeObject(forKey: prefix + account + ".userReleased")
-                defaults.removeObject(forKey: prefix + account + ".historySettled")
-                defaults.removeObject(forKey: prefix + account + ".historySettlements")
-                defaults.set(UUID().uuidString, forKey: generationPrefix + account)
+                remove(account: account)
             }
         }
     }

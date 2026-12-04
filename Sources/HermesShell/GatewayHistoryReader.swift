@@ -276,7 +276,7 @@ final class GatewayHistoryReader {
     }
 
     private func object(_ data: Data) throws -> [String: Any] {
-        guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let value = GatewayJSON.object(data) else {
             throw APIError.badResponse
         }
         return value
