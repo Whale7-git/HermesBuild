@@ -87,7 +87,22 @@ enum PendingReconcileResult: Equatable {
         get { conversationStore.historyFresh }
         set { conversationStore.historyFresh = newValue }
     }
-    var unresolvedExecutionOrDelivery: Bool { observedRun.isUnknown || outboxPresentation.hasUnresolvedDelivery || pendingControlsAreIncomplete }
+    private var hasKeyedSuccessorToUnknownRun: Bool {
+        guard case .unknown(let unknownRunID) = observedRun else {
+            return false
+        }
+        return queuedTurns.contains { turn in
+            guard let runID = turn.acceptedRunID,
+                  runID != unknownRunID,
+                  let key = turn.submissionKey else { return false }
+            return RunSubmissionIdentity.valid(key)
+        }
+    }
+    var unresolvedExecutionOrDelivery: Bool {
+        (observedRun.isUnknown && !hasKeyedSuccessorToUnknownRun)
+            || outboxPresentation.hasUnresolvedDelivery
+            || pendingControlsAreIncomplete
+    }
     var uncertain: Bool { unresolvedExecutionOrDelivery || (observedRun.isActive && !running) }
     @Published var suspended = false
     @Published var reconciling = false
