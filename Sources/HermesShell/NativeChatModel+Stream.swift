@@ -609,7 +609,6 @@ extension NativeChatModel {
         conversationStore.detachArchivedProjection(runID: runID)
         lastEventID = nil
         streamID = nil
-        buffer.lastEventID = nil
         buffer.terminal = true
         unavailableRunStatusID = nil
         reapedTransportRunID = nil
@@ -663,7 +662,6 @@ extension NativeChatModel {
               clearAcceptedTurnRecovery() else { return }
         streamID = nil
         lastEventID = nil
-        buffer.lastEventID = nil
         buffer.terminal = true
         unavailableRunStatusID = nil
         reapedTransportRunID = nil
@@ -1464,11 +1462,9 @@ extension NativeChatModel {
                             self.buffer.tools.insert(contentsOf: prefix.tools, at: 0)
                             self.trimLoadedMessages()
                         }
-                        self.lastEventID = self.buffer.lastEventID
                         if frame.event == "replay_truncated" {
                             self.cancelCheckpointEncoding()
                             self.lastEventID = nil
-                            self.buffer.lastEventID = nil
                             _ = self.draftStore?.saveCheckpoint(nil)
                             self.observedRun.observe(.unknown(runID: self.streamID ?? active))
                             self.pauseQueueForRunRecovery()

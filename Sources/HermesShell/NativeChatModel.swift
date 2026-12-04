@@ -553,7 +553,10 @@ final class NativeChatModel: ObservableObject {
     }
     var publishTask:Task<Void,Never>?
     var loadingOlder = false
-    var lastEventID: String?
+    var lastEventID: String? {
+        get { buffer.lastEventID }
+        set { buffer.lastEventID = newValue }
+    }
     var revision:UInt = 0
     var resumeRequested = false
 
