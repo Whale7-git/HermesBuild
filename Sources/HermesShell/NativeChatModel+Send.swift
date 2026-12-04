@@ -258,7 +258,8 @@ extension NativeChatModel {
             } else {
                 if let receipt = activeTurnRecovery,
                    receipt.terminalStatus == nil,
-                   let queuedTurnID = receipt.queuedTurnID,
+                   let queuedTurnID = receipt.queuedTurnID
+                       ?? queuedTurns.first(where: { $0.acceptedRunID == receipt.runID })?.id,
                    messageOutbox.parkUnresolvedAcceptedRun(
                        id: queuedTurnID,
                        runID: receipt.runID,
@@ -728,6 +729,10 @@ extension NativeChatModel {
         next[index].knownIDs = []
         next[index].keyedReplayAttempts = nil
         next[index].acceptedRunID = nil
+        next[index].steerRunID = nil
+        next[index].terminalStatus = nil
+        next[index].terminalAllowsEmptyReply = nil
+        next[index].commandAllowsEmptyReply = nil
         next[index].admittedAt = Date().timeIntervalSince1970
         next[index].admittedReasoningEffort = api.supportsReasoningEffort ? requestedReasoningEffort : nil
         next[index].submissionKey = RunSubmissionIdentity.make()

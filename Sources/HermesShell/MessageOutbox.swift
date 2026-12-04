@@ -332,6 +332,11 @@ struct MessageOutbox: Equatable {
         next[index].submittedAt = nil
         next[index].submissionKey = RunSubmissionIdentity.make()
         next[index].keyedReplayAttempts = nil
+        next[index].steerRunID = nil
+        next[index].acceptedRunID = nil
+        next[index].terminalStatus = nil
+        next[index].terminalAllowsEmptyReply = nil
+        next[index].commandAllowsEmptyReply = nil
         return .replacement(next)
     }
 
@@ -410,6 +415,8 @@ struct MessageOutbox: Equatable {
         if let index = indexOfRecord(for: receipt) {
             next[index].state = .sent
             next[index].acceptedRunID = receipt.runID
+            next[index].submissionKey = next[index].submissionKey ?? receipt.submissionKey
+            next[index].submittedAt = next[index].submittedAt ?? receipt.submittedAt
             next[index].historyEnd = receipt.historyEnd ?? next[index].historyEnd
             next[index].knownIDs = receipt.knownIDs
             next[index].terminalStatus = receipt.terminalStatus
@@ -1023,6 +1030,8 @@ struct MessageOutbox: Equatable {
         if let index = indexOfRecord(for: receipt) {
             entries[index].state = .sent
             entries[index].acceptedRunID = receipt.runID
+            entries[index].submissionKey = entries[index].submissionKey ?? receipt.submissionKey
+            entries[index].submittedAt = entries[index].submittedAt ?? receipt.submittedAt
             entries[index].historyEnd = receipt.historyEnd ?? entries[index].historyEnd
             entries[index].knownIDs = receipt.knownIDs
             entries[index].terminalStatus = receipt.terminalStatus
