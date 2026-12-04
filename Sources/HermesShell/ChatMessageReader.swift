@@ -215,6 +215,7 @@ struct ChatMessageReader: View {
 
 private enum ReaderScrollCommandValue { case top, bottom }
 
+@MainActor
 private final class ReaderScrollCommand {
     static let shared = ReaderScrollCommand()
     private var handler: ((ReaderScrollCommandValue) -> Void)?
