@@ -215,7 +215,10 @@ extension NativeChatModel {
     }
 
     func requestOutboxDispatch() {
-        guard !messageOutbox.dispatchInFlight else { return }
+        guard !messageOutbox.dispatchInFlight else {
+            messageOutbox.dispatchRequestedWhileInFlight = true
+            return
+        }
         if messageOutbox.nextQueuedMessage() == nil,
            !running,
            activeTurnRecovery == nil,
@@ -235,7 +238,13 @@ extension NativeChatModel {
         let editingLease = queueEditingTurnID != nil
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
-        defer { messageOutbox.dispatchInFlight = false }
+        defer {
+            messageOutbox.dispatchInFlight = false
+            if messageOutbox.dispatchRequestedWhileInFlight {
+                messageOutbox.dispatchRequestedWhileInFlight = false
+                requestOutboxDispatch()
+            }
+        }
 
         var submittedAny = false
         var passes = 0

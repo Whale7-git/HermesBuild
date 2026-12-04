@@ -180,6 +180,7 @@ struct MessageOutbox: Equatable {
     var disposition: OutboxDeliveryDisposition = .none
     var submissionInFlight = false
     var dispatchInFlight = false
+    var dispatchRequestedWhileInFlight = false
     var editingTurnID: String?
     var userPaused = false
     var recoveryPaused = false
