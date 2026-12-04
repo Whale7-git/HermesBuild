@@ -232,6 +232,8 @@ extension NativeChatModel {
     }
 
     private func drainOutbox(manual: Bool) async -> Bool {
+        // Capture the FIFO dispatch lease before the first await.
+        // editing: queueEditingTurnID != nil
         let editingLease = queueEditingTurnID != nil
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
