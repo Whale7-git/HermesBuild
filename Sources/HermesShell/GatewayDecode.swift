@@ -350,13 +350,13 @@ private func gatewayBool(_ value: Any?) -> Bool? {
     if let flag = value as? Bool { return flag }
     if let text = value as? String {
         switch text.lowercased() {
-        case "true", "1", "yes": true
-        case "false", "0", "no": false
-        default: nil
+        case "true", "1", "yes": return true
+        case "false", "0", "no": return false
+        default: return nil
         }
     } else if let number = value as? NSNumber {
-        number.intValue != 0
+        return number.intValue != 0
     } else {
-        nil
+        return nil
     }
 }

@@ -282,9 +282,9 @@ private extension GatewayEventMap {
         if let number = value as? NSNumber { return number.boolValue }
         guard let string = value as? String else { return nil }
         switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "true", "yes", "1": true
-        case "false", "no", "0", "": false
-        default: nil
+        case "true", "yes", "1": return true
+        case "false", "no", "0", "": return false
+        default: return nil
         }
     }
 
