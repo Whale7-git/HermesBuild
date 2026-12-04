@@ -864,9 +864,7 @@ extension NativeChatModel {
         historyFresh = true
         switch snap.activeRunEvidence {
         case .absent:
-            if activeTurnRecovery == nil, pendingSend == nil {
-                observedRun.observe(.none)
-            } else if activeTurnRecovery?.terminalStatus == nil {
+            if activeTurnRecovery?.terminalStatus == nil {
                 observedRun.observe(.none)
             }
         case .active(let runID):
