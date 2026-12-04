@@ -96,7 +96,7 @@ extension NativeChatModel {
         }
         let synchronized = conversationStore.synchronize(
             covered,
-            preserveLoadedOlder: preserveLoadedOlder,
+            preserve: preserveLoadedOlder,
             cursorPresent: lastEventID != nil, activeRunID: streamID,
             previousOffset: olderOffset, olderLimitReached: olderLimitReached,
             maxMessages: Self.maxLoadedMessages, confirmedEnd: proof.coveredTo)
@@ -163,8 +163,8 @@ extension NativeChatModel {
               activeTurnRecovery == repaired,
               let proof = repaired.historyContentSettlement(in: [head]) else { return false }
         guard finalizeArchivedRun(runID: repaired.runID, outcome: nil,
-            historySettlement: (pages: [head], proof: proof),
-            restoreAutomaticQueue: true) else { return false }
+            restoreAutomaticQueue: true,
+            historySettlement: (pages: [head], proof: proof)) else { return false }
         try? applySnapshot(head, preserveLoadedOlder: true)
         return true
     }
