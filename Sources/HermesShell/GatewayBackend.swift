@@ -31,10 +31,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private var notFoundProbes: [String: Int] = [:]
     private var nextRunProbeAt: [String: TimeInterval] = [:]
     private var runProbeTask: Task<Void, Never>?
-    private var cachedRunRecoveryCapabilities: RunRecoveryCapabilities?
-    private var cachedRunRecoveryCapabilitiesAt: TimeInterval?
     private static let maxFailedRunProbes = 5
-    private static let runRecoveryCapabilityCacheLifetime: TimeInterval = 300
     private static let liveRunStatuses: Set<String> = [
         "queued", "started", "running", "waiting_for_approval",
         "waiting_for_clarification", "stopping",
@@ -260,9 +257,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func verifiesServerFIFOAdmission() async -> Bool {
-        guard let capabilities = try? await admissionRunRecoveryCapabilities() else { return false }
-        return capabilities.unknownResolutionSupported && capabilities.idempotencySupported &&
-            capabilities.durableStatusRetentionSeconds != nil
+        carriesRunSubmissionIdentity && separatesRunAndHistory
     }
 
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
@@ -469,18 +464,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
-        try await loadRunRecoveryCapabilities(useCache: false)
-    }
-    private func admissionRunRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
-        try await loadRunRecoveryCapabilities(useCache: true)
+        try await loadRunRecoveryCapabilities()
     }
 
-    private func loadRunRecoveryCapabilities(useCache: Bool) async throws -> RunRecoveryCapabilities? {
-        let now = ProcessInfo.processInfo.systemUptime
-        if useCache, let cachedRunRecoveryCapabilitiesAt,
-           now - cachedRunRecoveryCapabilitiesAt < Self.runRecoveryCapabilityCacheLifetime {
-            return cachedRunRecoveryCapabilities
-        }
+    private func loadRunRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
         struct Endpoint: Decodable { let method: String; let path: String }
         struct Idempotency: Decodable {
             let supported: Bool
@@ -502,8 +489,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             let data = try await perform(requests.advertisedCapabilities())
             try Task.checkCancellation()
             guard let document = try? JSONDecoder().decode(Document.self, from: data) else {
-                cachedRunRecoveryCapabilities = nil
-                cachedRunRecoveryCapabilitiesAt = now
                 return nil
             }
             func route(_ name: String, _ method: String, _ path: String) -> Bool {
@@ -519,8 +504,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 durableStatusRetentionSeconds: retention,
                 unknownResolutionSupported: document.features.run_unknown_resolution == true &&
                     route("run_unknown_resolution", "POST", "/v1/runs/{run_id}/resolve-unknown"))
-            cachedRunRecoveryCapabilities = capabilities
-            cachedRunRecoveryCapabilitiesAt = now
             return capabilities
         } catch let error as APIError {
             let unsupported: Bool
@@ -529,13 +512,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             } else {
                 unsupported = false
             }
-            cachedRunRecoveryCapabilities = nil
-            cachedRunRecoveryCapabilitiesAt = unsupported ? now : nil
             if unsupported { return nil }
             throw error
         } catch {
-            cachedRunRecoveryCapabilities = nil
-            cachedRunRecoveryCapabilitiesAt = nil
             throw error
         }
     }
@@ -730,27 +709,17 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
-        let before: RunRecoveryCapabilities?
         if let replayingSince {
             guard attachments.allSatisfy({
                 !$0.path.contains(GatewayAttachmentPaths.webuiMarker)
             }) else { throw NativeChatServiceError.replayUnavailable }
-            before = try await runRecoveryCapabilities()
+            let capabilities = try await runRecoveryCapabilities()
             let age = Date().timeIntervalSince1970 - replayingSince
-            guard let before, before.idempotencySupported,
-                  let retention = before.durableStatusRetentionSeconds,
+            guard let capabilities, capabilities.idempotencySupported,
+                  let retention = capabilities.durableStatusRetentionSeconds,
                   age >= 0, age + 300 < Double(retention) else {
                 throw NativeChatServiceError.replayUnavailable
             }
-        } else if requireFIFO {
-            before = try? await admissionRunRecoveryCapabilities()
-        } else {
-            before = nil
-        }
-        if requireFIFO {
-            guard let before, before.unknownResolutionSupported,
-                  before.idempotencySupported,
-                  before.durableStatusRetentionSeconds != nil else { return nil }
         }
         guard isCurrent(), !Task.isCancelled else {
             if requireFIFO { return nil }

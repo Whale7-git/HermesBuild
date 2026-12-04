@@ -1022,6 +1022,8 @@ enum PendingReconcileResult: Equatable {
     init(sessionID: String, api: NativeChatService, draftStore: ChatDraftStore? = nil, historyStore: ChatHistoryStore? = nil, displayScope: String = "") {
         self.sessionID = sessionID
         self.api = api
+        self.serverFIFOAdmissionVerified =
+            api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
         self.draftStore = draftStore
         self.historyStore = historyStore
         self.displayScope = displayScope
