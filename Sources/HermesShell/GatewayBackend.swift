@@ -691,13 +691,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     func startNativeTurn(sessionID: String, text: String,
                          attachments: [ChatAttachmentPayload], reasoningEffort: String?,
                          submissionKey: String?) async throws -> String {
+        let key = submissionKey ?? RunSubmissionIdentity.make()
         let response = try await successfulResponse(requests.startRun(
             sessionID: sessionID, text: inputText(text: text, attachments: attachments),
             model: nil, provider: nil, reasoningEffort: reasoningEffort,
-            submissionKey: submissionKey ?? RunSubmissionIdentity.make()))
+            submissionKey: key))
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
         indexAcceptedRun(receipt.runID, sessionID: sessionID,
-                         submissionKey: submissionKey)
+                         submissionKey: key)
         return receipt.runID
     }
 

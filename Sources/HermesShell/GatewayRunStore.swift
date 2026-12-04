@@ -334,8 +334,14 @@ final class GatewayRunStore {
     }
 
     func remember(runID: String, sessionID: String, submissionKey: String? = nil) {
-        guard !runID.isEmpty else { return }
+        guard !runID.isEmpty,
+              !owns(runID: runID, outside: sessionID) else { return }
         _ = mutate(sessionID: sessionID) { rows, order in
+            guard !submissionKeyConflicts(
+                submissionKey,
+                runID: runID,
+                in: rows
+            ) else { return false }
             if let index = rows.firstIndex(where: { $0.runID == runID }) {
                 if let live = rows.last(where: { $0.isLive }),
                    live.runID != runID {
@@ -368,8 +374,14 @@ final class GatewayRunStore {
 
     func rememberQueued(runID: String, sessionID: String,
                         submissionKey: String? = nil) {
-        guard !runID.isEmpty else { return }
+        guard !runID.isEmpty,
+              !owns(runID: runID, outside: sessionID) else { return }
         _ = mutate(sessionID: sessionID) { rows, order in
+            guard !submissionKeyConflicts(
+                submissionKey,
+                runID: runID,
+                in: rows
+            ) else { return false }
             if let index = rows.firstIndex(where: { $0.runID == runID }) {
                 if let live = rows.last(where: { $0.isLive }),
                    live.runID != runID {
@@ -396,8 +408,14 @@ final class GatewayRunStore {
 
     func restoreAcceptedRunIdentity(sessionID: String, runID: String,
                                     submissionKey: String? = nil) {
-        guard !runID.isEmpty else { return }
+        guard !runID.isEmpty,
+              !owns(runID: runID, outside: sessionID) else { return }
         _ = mutate(sessionID: sessionID) { rows, order in
+            guard !submissionKeyConflicts(
+                submissionKey,
+                runID: runID,
+                in: rows
+            ) else { return false }
             if let index = rows.firstIndex(where: { $0.runID == runID }) {
                 guard !rows[index].released, !rows[index].historySettled else {
                     return false
@@ -431,6 +449,20 @@ final class GatewayRunStore {
         }
     }
 
+    private func submissionKeyConflicts(_ key: String?, runID: String,
+                                        in rows: [RunRecord]) -> Bool {
+        guard let key, !key.isEmpty else { return false }
+        return rows.contains {
+            $0.runID != runID && $0.submissionKey == key
+        }
+    }
+
+    private func owns(runID: String, outside sessionID: String) -> Bool {
+        loadRecords().contains { key, rows in
+            key != sessionID && rows.contains { $0.runID == runID }
+        }
+    }
+
     @discardableResult
     func markUnresolved(runID: String, sessionID: String) -> Bool {
         mutate(sessionID: sessionID) { rows, _ in
@@ -440,6 +472,9 @@ final class GatewayRunStore {
             }) else { return false }
             rows[index].unresolved = true
             rows[index].queued = false
+            if rows.contains(where: { $0.order > rows[index].order }) {
+                rows[index].superseded = true
+            }
             return true
         }
     }
