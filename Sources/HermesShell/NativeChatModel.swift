@@ -111,11 +111,20 @@ enum PendingReconcileResult: Equatable {
         set {
             guard newValue != conversationStore.readActivity else { return }
             #if canImport(SwiftUI)
+                conversationStore.readActivity = newValue
                 objectWillChange.send()
+                historyReadActivitySubject.send()
+            #else
+                conversationStore.readActivity = newValue
             #endif
-            conversationStore.readActivity = newValue
         }
     }
+    #if canImport(SwiftUI)
+        private let historyReadActivitySubject = PassthroughSubject<Void, Never>()
+        var historyReadActivityChanges: AnyPublisher<Void, Never> {
+            historyReadActivitySubject.eraseToAnyPublisher()
+        }
+    #endif
     var submitting: Bool {
         get { messageOutbox.submissionInFlight }
         set { messageOutbox.submissionInFlight = newValue }

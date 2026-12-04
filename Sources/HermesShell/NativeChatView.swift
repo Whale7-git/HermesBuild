@@ -3,39 +3,109 @@ import SwiftUI
 import UIKit
 
 @MainActor final class ChatSessionObjects: ObservableObject {
-    let model: NativeChatModel
+    struct Runtime {
+        let model: NativeChatModel
+        let timeline: ChatTimelineProjection
+    }
+
     let runtimeKey: ConversationRuntimeRegistry.Key
     let presentation: UUID
     let registry: ConversationRuntimeRegistry
-    let timeline: ChatTimelineProjection
     let queueEditor = QueueEditorPresentationState()
     let draftStore: ChatDraftStore
     let imageRatios: ImageRatioSnapshot
     let gateway: GatewayBackend
     let initialReadingPosition: ChatReadingPosition?
-    let initialDraft: String
-    let draftChanges: AnyPublisher<String, Never>
+    @Published private(set) var runtime: Runtime?
+    @Published private(set) var initialDraft = ""
+    @Published private(set) var draftChanges = Empty<String, Never>().eraseToAnyPublisher()
     private var subscriptions: Set<AnyCancellable> = []
+    private let sessionID: String
+    private let api: GatewayBackend
+    private let instanceID: String
+    private let accountScope: String
+    private let historyStore: ChatHistoryStore
 
     init(sessionID: String, api: GatewayBackend, instanceID: String, accountScope: String, readingStore: ChatReadingPositionStore, historyStore: ChatHistoryStore, registry: ConversationRuntimeRegistry) {
         self.registry = registry
         self.gateway = api
+        self.sessionID = sessionID
+        self.api = api
+        self.instanceID = instanceID
+        self.accountScope = accountScope
+        self.historyStore = historyStore
         let lease = UUID()
         self.presentation = lease
         let key = ConversationRuntimeRegistry.Key(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID)
         self.runtimeKey = key
         let scope = instanceID + "|" + accountScope
         let storage = SessionStorageBundle(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID, legacyBaseURL: api.gatewayBaseURL.absoluteString)
-        let model = registry.claim(key, presentation: lease) { NativeChatModel(sessionID: sessionID, api: api, draftStore: storage.draftStore, historyStore: historyStore, displayScope: scope) }
-        self.model = model
         self.draftStore = storage.draftStore
-        self.timeline = ChatTimelineProjection(model: model)
         self.imageRatios = ImageRatioStore.shared.snapshot(scope: scope, sessionID: sessionID)
         self.initialReadingPosition = readingStore.load()
-        self.initialDraft = model.draftRecoveryUnreadable ? "" : storage.draftStore.load()
-        self.draftChanges = model.$draft.prepend(model.draft).eraseToAnyPublisher()
-        model.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
-        timeline.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
+    }
+
+    @discardableResult
+    func attachRuntimeIfNeeded() -> Runtime? {
+        if let runtime { return runtime }
+        let scope = instanceID + "|" + accountScope
+        let model = registry.claim(runtimeKey, presentation: presentation) {
+            NativeChatModel(sessionID: sessionID, api: api, draftStore: draftStore,
+                historyStore: historyStore, displayScope: scope)
+        }
+        let timeline = ChatTimelineProjection(model: model)
+        initialDraft = model.draftRecoveryUnreadable ? "" : draftStore.load()
+        draftChanges = model.$draft.prepend(model.draft).eraseToAnyPublisher()
+        bindUIChanges(to: model, timeline: timeline)
+        let next = Runtime(model: model, timeline: timeline)
+        runtime = next
+        return next
+    }
+
+    private func bindUIChanges(to model: NativeChatModel,
+                               timeline: ChatTimelineProjection) {
+        let changes: [AnyPublisher<Void, Never>] = [
+            model.$transcript.map(\.usage).removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+            model.$streamActivity.map { _ in () }.eraseToAnyPublisher(),
+            model.$authenticationRequired.map { _ in () }.eraseToAnyPublisher(),
+            model.$completedReplies.map { _ in () }.eraseToAnyPublisher(),
+            model.$readOnly.map { _ in () }.eraseToAnyPublisher(),
+            model.$observedRun.map { _ in () }.eraseToAnyPublisher(),
+            model.$suspended.map { _ in () }.eraseToAnyPublisher(),
+            model.$reconciling.map { _ in () }.eraseToAnyPublisher(),
+            model.historyReadActivityChanges,
+            model.$olderOffset.map { _ in () }.eraseToAnyPublisher(),
+            model.$olderLimitReached.map { _ in () }.eraseToAnyPublisher(),
+            model.$error.map { _ in () }.eraseToAnyPublisher(),
+            model.$notice.map { _ in () }.eraseToAnyPublisher(),
+            model.$pendingAbsent.map { _ in () }.eraseToAnyPublisher(),
+            model.$incompletePendingControlsRunID.map { _ in () }.eraseToAnyPublisher(),
+            model.$pendingApprovals.map { _ in () }.eraseToAnyPublisher(),
+            model.$approving.map { _ in () }.eraseToAnyPublisher(),
+            model.$pendingClarifies.map { _ in () }.eraseToAnyPublisher(),
+            model.$clarifying.map { _ in () }.eraseToAnyPublisher(),
+            model.$settledAttachmentPaths.map { _ in () }.eraseToAnyPublisher(),
+            model.$draftRecoveryUnreadable.map { _ in () }.eraseToAnyPublisher(),
+            model.$streamID.map { _ in () }.eraseToAnyPublisher(),
+            model.$sessionModel.map { _ in () }.eraseToAnyPublisher(),
+            model.$sessionProvider.map { _ in () }.eraseToAnyPublisher(),
+            model.$requestedReasoningEffort.map { _ in () }.eraseToAnyPublisher(),
+            model.$reasoning.map { _ in () }.eraseToAnyPublisher(),
+            model.$sendMode.map { _ in () }.eraseToAnyPublisher(),
+            model.$messageOutbox.map { _ in () }.eraseToAnyPublisher(),
+            model.$latestAdmittedMessageID.map { _ in () }.eraseToAnyPublisher(),
+            model.$localRecordIssues.map { _ in () }.eraseToAnyPublisher(),
+            model.$sendingWhileRunning.map { _ in () }.eraseToAnyPublisher(),
+            model.$pendingRecoveryUnreadable.map { _ in () }.eraseToAnyPublisher(),
+            model.$queueRecoveryUnreadable.map { _ in () }.eraseToAnyPublisher(),
+            model.$settledLocalAttachmentIDs.map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.Merge(
+            Publishers.MergeMany(changes),
+            timeline.objectWillChange.map { _ in () }.eraseToAnyPublisher()
+        )
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &subscriptions)
     }
 }
 
@@ -121,8 +191,18 @@ struct NativeChatView: View {
         _objects = StateObject(wrappedValue: ChatSessionObjects(sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope, readingStore: readingStore, historyStore: historyStore, registry: registry))
     }
 
-    var model: NativeChatModel { objects.model }
-    var timeline: ChatTimelineProjection { objects.timeline }
+    var model: NativeChatModel {
+        guard let model = objects.runtime?.model else {
+            preconditionFailure("NativeChatView accessed its runtime before presentation attachment")
+        }
+        return model
+    }
+    var timeline: ChatTimelineProjection {
+        guard let timeline = objects.runtime?.timeline else {
+            preconditionFailure("NativeChatView accessed its timeline before presentation attachment")
+        }
+        return timeline
+    }
 
     var items: [ChatRowItem] { timeline.items }
 
@@ -341,6 +421,21 @@ struct NativeChatView: View {
     }
 
     var body: some View {
+        Group {
+            if objects.runtime == nil {
+                ProgressView("正在打开会话…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AppTheme.canvas)
+                    .accessibilityLabel("正在打开会话")
+            } else {
+                attachedContent
+            }
+        }.task(id: objects.runtimeKey) {
+            objects.attachRuntimeIfNeeded()
+        }
+    }
+
+    var attachedContent: some View {
         observationContent.onChange(of: app.activeChangeToken) { _, _ in
             retirePagination()
             scheduleFind(.cancelled, jump: false)
