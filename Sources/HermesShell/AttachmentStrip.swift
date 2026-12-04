@@ -139,6 +139,29 @@ private struct AttachmentInteractionHost: ViewModifier {
     }
 }
 
+private struct AttachmentLifetimeKeeper: UIViewRepresentable {
+    let lifetime: AttachmentPresentationLifetime
+
+    func makeUIView(context: Context) -> LifetimeView {
+        LifetimeView(lifetime: lifetime)
+    }
+
+    func updateUIView(_ uiView: LifetimeView, context: Context) {}
+
+    final class LifetimeView: UIView {
+        let lifetime: AttachmentPresentationLifetime
+
+        init(lifetime: AttachmentPresentationLifetime) {
+            self.lifetime = lifetime
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+    }
+}
+
 struct AttachmentStrip: View {
     let paths: [String]
     let name: String
