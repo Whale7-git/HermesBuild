@@ -232,7 +232,7 @@ extension NativeChatModel {
     }
 
     private func drainOutbox(manual: Bool) async -> Bool {
-        let editingLease = (editing: queueEditingTurnID != nil)
+        let editingLease = queueEditingTurnID != nil
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
         defer { messageOutbox.dispatchInFlight = false }
@@ -246,7 +246,7 @@ extension NativeChatModel {
                   !suspended,
                   !stopping,
                   attachmentPreparationID == nil,
-                  !editingLease.editing,
+                  !editingLease,
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
@@ -506,6 +506,7 @@ extension NativeChatModel {
             }
             return true
         } catch {
+            let failure = error
             submitting = false
             if runtimeRetired {
                 markUnknown(id: queued.id)
@@ -515,26 +516,26 @@ extension NativeChatModel {
                 markUnknown(id: queued.id)
                 return false
             }
-            if api.definitivelyRefusedSubmission(after: error) {
+            if api.definitivelyRefusedSubmission(after: failure) {
                 markFailed(id: queued.id)
                 submissionDisposition = .none
                 pendingAbsent = false
                 setDelivery(.unconfirmed, for: pending.id)
-                error = HermesErrorPresentation.userMessage(for: error)
+                error = HermesErrorPresentation.userMessage(for: failure)
                 notice = "服务端未接收这条消息，原文已保留在发送队列。"
-                recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(error))")
-                _ = handleAuthenticationFailure(error)
+                recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(failure))")
+                _ = handleAuthenticationFailure(failure)
                 flush()
                 return false
             }
 
             markUnknown(id: queued.id)
             submissionDisposition = .none
-            error = HermesErrorPresentation.userMessage(for: error)
+            error = HermesErrorPresentation.userMessage(for: failure)
             setDelivery(.unconfirmed, for: pending.id)
             notice = "暂时无法确认消息是否送达，原文已保留；后续消息会继续使用自己的提交标识。"
-            recordRuntimeLog(.error, "send", "post unknown category=\(Self.runtimeErrorCategory(error))")
-            _ = handleAuthenticationFailure(error)
+            recordRuntimeLog(.error, "send", "post unknown category=\(Self.runtimeErrorCategory(failure))")
+            _ = handleAuthenticationFailure(failure)
             flush()
             return false
         }
