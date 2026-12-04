@@ -410,7 +410,7 @@ struct NativeMarkdownView: View, Equatable {
         self.findQuery = findQuery; self.activeFindOrdinal = activeFindOrdinal
         _document = StateObject(wrappedValue: ChatMarkdownDocument(source: text, finished: cacheable))
     }
-    static func == (left: Self, right: Self) -> Bool {
+    nonisolated static func == (left: Self, right: Self) -> Bool {
         left.text == right.text && left.cacheable == right.cacheable
             && left.findQuery == right.findQuery && left.activeFindOrdinal == right.activeFindOrdinal
     }

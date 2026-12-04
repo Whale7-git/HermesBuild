@@ -72,16 +72,18 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
     // MARK: - 前台策略
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let sessionID = info[Self.sessionIDKey] as? String, !sessionID.isEmpty,
               let instanceID = info[Self.instanceIDKey] as? String, !instanceID.isEmpty,
               let accountScope = info[Self.accountScopeKey] as? String, !accountScope.isEmpty else { return }
-        NotificationNavigation.shared.open(sessionID: sessionID, instanceID: instanceID, accountScope: accountScope)
+        await MainActor.run {
+            NotificationNavigation.shared.open(sessionID: sessionID, instanceID: instanceID, accountScope: accountScope)
+        }
     }
 
     // MARK: - 文案
