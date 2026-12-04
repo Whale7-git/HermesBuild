@@ -577,7 +577,7 @@ final class NativeChatModel: ObservableObject {
                         runID: streamID, revision: revision, suspended: suspended)
     }
     @Published var sendMode: ChatSendMode = .queue
-    @Published private(set) var messageOutbox = MessageOutbox()
+    @Published var messageOutbox = MessageOutbox()
     var outboxPresentation: OutboxPresentation { OutboxPresentation(messageOutbox) }
     var conversationPresentation: ConversationPresentation { ConversationPresentation(&conversationStore) }
     @Published private(set) var latestAdmittedMessageID: String?
