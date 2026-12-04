@@ -3,62 +3,54 @@ import Foundation
 import Combine
 #endif
 
-extension SessionSearchHit {
-    init(session: SessionSummary, matchType: String?, preview: String?) {
-        self.init(session: session, matchTypeValue: matchType, previewValue: preview)
-    }
-
-    private init(session: SessionSummary, matchTypeValue: String?, previewValue: String?) {
-        self.session = session
-        self.matchType = matchTypeValue
-        self.preview = previewValue
-    }
-}
-
 struct SessionSearchHit: Identifiable, Decodable {
     let session: SessionSummary
     let matchType: String?
     let preview: String?
     var id: String { session.sessionId }
     private enum CodingKeys: String, CodingKey { case matchType = "match_type", preview = "match_preview" }
+}
+
+extension SessionSearchHit {
     init(from decoder: Decoder) throws {
         session = try SessionSummary(from: decoder)
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        matchType = try c.decodeIfPresent(String.self, forKey: .matchType)
-        preview = try c.decodeIfPresent(String.self, forKey: .preview)
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        matchType = try fields.decodeIfPresent(String.self, forKey: .matchType)
+        preview = try fields.decodeIfPresent(String.self, forKey: .preview)
     }
 }
 
 enum SessionDiscoveryError: LocalizedError {
-    case invalidResponse
-    case invalidRequest
-    case unsupported
+    case invalidResponse, invalidRequest, unsupported
+
     var errorDescription: String? {
         switch self {
-        case .invalidResponse: return "服务器会话响应不完整，请刷新重试。"
-        case .invalidRequest: return "搜索条件无效，请刷新后重试。"
-        case .unsupported: return "当前后端不支持搜索与归档。"
+        case .invalidResponse: "服务器会话响应不完整，请刷新重试。"
+        case .invalidRequest: "搜索条件无效，请刷新后重试。"
+        case .unsupported: "当前后端不支持搜索与归档。"
         }
     }
 }
 
 struct SessionSearchResponse {
     let hits: [SessionSearchHit]
+}
 
-    init(hits: [SessionSearchHit]) {
-        self.hits = hits
-    }
+extension SessionSearchResponse {
     init(data: Data) throws {
         struct Envelope: Decodable { let sessions: [SessionSearchHit]; let count: Int }
         let value = try JSONDecoder().decode(Envelope.self, from: data)
         guard value.count == value.sessions.count,
-              value.sessions.allSatisfy({ !$0.id.isEmpty }) else { throw SessionDiscoveryError.invalidResponse }
+              value.sessions.allSatisfy({ !$0.id.isEmpty }) else {
+            throw SessionDiscoveryError.invalidResponse
+        }
         var seen = Set<String>()
         hits = value.sessions.filter { seen.insert($0.id).inserted }
     }
 }
 
-@MainActor final class SessionSearchModel: ObservableObject {
+@MainActor
+final class SessionSearchModel: ObservableObject {
     @Published private(set) var hits: [SessionSearchHit] = []
     @Published private(set) var loading = false
     @Published private(set) var errorText: String?
@@ -68,7 +60,9 @@ struct SessionSearchResponse {
     private var activeQuery = ""
     private let debounce: () async throws -> Void
 
-    init(debounce: @escaping () async throws -> Void = { try await Task.sleep(nanoseconds: 350_000_000) }) {
+    init(debounce: @escaping () async throws -> Void = {
+        try await Task.sleep(nanoseconds: 350_000_000)
+    }) {
         self.debounce = debounce
     }
 
@@ -85,26 +79,30 @@ struct SessionSearchResponse {
     @discardableResult
     func update(query: String, scope: String, service: SessionDiscoveryService,
                 debounced: Bool = true, preserveResults: Bool = true) -> Task<Void, Never>? {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let retained = preserveResults && !q.isEmpty && self.scope == scope
-            && Self.refines(q, activeQuery) ? hits : []
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let retained = preserveResults && !query.isEmpty && self.scope == scope &&
+            Self.refines(query, activeQuery) ? hits : []
         cancel()
         self.scope = scope
         hits = retained
-        guard !q.isEmpty else { return nil }
-        activeQuery = q
+        guard !query.isEmpty else { return nil }
+        activeQuery = query
         let ticket = generation
         loading = true
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.generation == ticket { self.loading = false; self.task = nil }
+                if self.generation == ticket {
+                    self.loading = false
+                    self.task = nil
+                }
             }
             do {
                 if debounced { try await self.debounce() }
                 try Task.checkCancellation()
-                let result = try await service.searchSessions(query: q)
-                guard self.generation == ticket, self.scope == scope, !Task.isCancelled else { return }
+                let result = try await service.searchSessions(query: query)
+                guard self.generation == ticket, self.scope == scope,
+                      !Task.isCancelled else { return }
                 self.hits = result.hits
             } catch {
                 guard self.generation == ticket, !Task.isCancelled else { return }
@@ -115,18 +113,22 @@ struct SessionSearchResponse {
     }
 
     private static func refines(_ candidate: String, _ previous: String) -> Bool {
-        guard !previous.isEmpty else { return false }
-        return candidate.hasPrefix(previous) || previous.hasPrefix(candidate)
+        !previous.isEmpty && (candidate.hasPrefix(previous) || previous.hasPrefix(candidate))
     }
 
     func refresh(query: String, scope: String, service: SessionDiscoveryService) async {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if self.scope == scope, activeQuery == q, let task { await task.value; return }
-        await update(query: query, scope: scope, service: service, debounced: false, preserveResults: true)?.value
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if self.scope == scope, activeQuery == query, let task {
+            await task.value
+            return
+        }
+        await update(query: query, scope: scope, service: service,
+                     debounced: false, preserveResults: true)?.value
     }
 }
 
-@MainActor final class SessionArchiveModel: ObservableObject {
+@MainActor
+final class SessionArchiveModel: ObservableObject {
     @Published private(set) var sessions: [SessionSummary] = []
     @Published private(set) var loading = false
     @Published private(set) var errorText: String?
@@ -151,9 +153,13 @@ struct SessionSearchResponse {
     }
 
     func reload(scope: String, service: SessionDiscoveryService) async {
-        if self.scope == scope, let reloadTask { await reloadTask.value; return }
-        if self.scope != scope { reset() }
-        else {
+        if self.scope == scope, let reloadTask {
+            await reloadTask.value
+            return
+        }
+        if self.scope != scope {
+            reset()
+        } else {
             generation = UUID()
             reloadTask?.cancel()
             reloadTask = nil
@@ -163,10 +169,7 @@ struct SessionSearchResponse {
         }
         self.scope = scope
         let ticket = generation
-        let task = Task { [weak self] in
-            guard let self else { return }
-            await self.loadMore(service: service)
-        }
+        let task = Task { [weak self] in await self?.loadMore(service: service) }
         reloadTask = task
         await task.value
         if generation == ticket { reloadTask = nil }
@@ -181,11 +184,12 @@ struct SessionSearchResponse {
         do {
             let page = try await service.archivedSessions(offset: offset, limit: pageSize)
             guard generation == ticket, !Task.isCancelled else { return }
-            guard page.offset == offset, page.limit == pageSize else { throw SessionDiscoveryError.invalidResponse }
+            guard page.offset == offset, page.limit == pageSize else {
+                throw SessionDiscoveryError.invalidResponse
+            }
             var seen = offset == 0 ? Set<String>() : Set(sessions.map(\.sessionId))
             let rows = page.sessions.filter { seen.insert($0.sessionId).inserted }
-            if offset == 0 { sessions = rows }
-            else { sessions.append(contentsOf: rows) }
+            if offset == 0 { sessions = rows } else { sessions.append(contentsOf: rows) }
             total = page.total
             nextOffset = page.nextOffset
         } catch {
@@ -195,27 +199,18 @@ struct SessionSearchResponse {
     }
 }
 
-extension ArchivedSessionPage {
-    init(sessions: [SessionSummary], total: Int, offset: Int, limit: Int) {
-        self.init(sessions: sessions, totalValue: total, offsetValue: offset, limitValue: limit)
-    }
-
-    private init(sessions: [SessionSummary], totalValue: Int, offsetValue: Int, limitValue: Int) {
-        self.sessions = sessions
-        self.total = totalValue
-        self.offset = offsetValue
-        self.limit = limitValue
-        let next = offsetValue + sessions.count
-        self.nextOffset = next < totalValue ? next : nil
-    }
-}
-
 struct ArchivedSessionPage {
     let sessions: [SessionSummary]
     let total: Int
     let offset: Int
     let limit: Int
-    let nextOffset: Int?
+    var nextOffset: Int? {
+        let next = offset + sessions.count
+        return next < total ? next : nil
+    }
+}
+
+extension ArchivedSessionPage {
     init(data: Data) throws {
         struct Envelope: Decodable {
             let sessions: [SessionSummary]
@@ -227,13 +222,16 @@ struct ArchivedSessionPage {
         let rows = value.sessions.filter { $0.archived == true }
         guard value.archived_count >= 0, value.archived_offset >= 0,
               value.archived_limit > 0, rows.count <= value.archived_limit,
-              rows.allSatisfy({ !$0.sessionId.isEmpty }) else { throw SessionDiscoveryError.invalidResponse }
+              rows.allSatisfy({ !$0.sessionId.isEmpty }) else {
+            throw SessionDiscoveryError.invalidResponse
+        }
+        let next = value.archived_offset + rows.count
+        guard !rows.isEmpty || next >= value.archived_count else {
+            throw SessionDiscoveryError.invalidResponse
+        }
         sessions = rows
         total = value.archived_count
         offset = value.archived_offset
         limit = value.archived_limit
-        let next = offset + rows.count
-        guard !rows.isEmpty || next >= total else { throw SessionDiscoveryError.invalidResponse }
-        nextOffset = next < total ? next : nil
     }
 }

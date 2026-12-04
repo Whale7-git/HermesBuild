@@ -4,9 +4,7 @@ import Combine
 #endif
 
 enum UnifiedBrowserScrollEvent {
-    case interacting
-    case decelerating
-    case idle
+    case interacting, decelerating, idle
 }
 
 struct UnifiedBrowserScrollOwnership {
@@ -52,16 +50,13 @@ enum UnifiedBrowserScrollPolicy {
         return available.contains(id)
     }
 
-    static func reconcile(anchor: String?, index: Int, available: [String],
-                          resolved: Bool,
+    static func reconcile(anchor: String?, index: Int, available: [String], resolved: Bool,
                           failedSources: Set<UnifiedSessionIdentity> = [],
                           retainedSourceIDs: Set<String> = []) -> String? {
         guard let anchor else { return nil }
         if available.contains(anchor) { return anchor }
         guard resolved, !onFailedSource(anchor, failures: failedSources),
-              !retainedSourceIDs.contains(anchor) else {
-            return anchor
-        }
+              !retainedSourceIDs.contains(anchor) else { return anchor }
         guard !available.isEmpty else { return nil }
         return available[min(max(0, index), available.count - 1)]
     }
@@ -78,8 +73,8 @@ struct UnifiedSessionIdentity: Hashable {
     }
 
     func matches(instanceID: UUID, endpointIdentity: String, accountScope: String) -> Bool {
-        self.instanceID == instanceID && self.endpointIdentity == endpointIdentity
-            && self.accountScope == accountScope
+        self.instanceID == instanceID && self.endpointIdentity == endpointIdentity &&
+            self.accountScope == accountScope
     }
 }
 
@@ -91,8 +86,7 @@ struct UnifiedSessionRecord: Identifiable {
     let matchedFullBody: Bool
 
     var id: String {
-        let sessionID = session.sessionId
-        return identity.recordIDPrefix + "\(sessionID.utf8.count):\(sessionID)"
+        identity.recordIDPrefix + "\(session.sessionId.utf8.count):\(session.sessionId)"
     }
 }
 
@@ -110,12 +104,7 @@ final class UnifiedSessionModel: ObservableObject {
     @Published private(set) var records: [UnifiedSessionRecord] = []
     @Published private(set) var failures: [UnifiedSessionIdentity: String] = [:]
     @Published private(set) var loading: Set<UnifiedSessionIdentity> = []
-
-    private let hostTimeoutNanoseconds: UInt64
-
-    init(hostTimeoutNanoseconds: UInt64 = 20_000_000_000) {
-        self.hostTimeoutNanoseconds = max(1_000_000, hostTimeoutNanoseconds)
-    }
+    @Published private(set) var hasResolvedSnapshot = false
 
     private struct RequestKey: Equatable {
         let identities: [UnifiedSessionIdentity]
@@ -125,201 +114,6 @@ final class UnifiedSessionModel: ObservableObject {
     private struct CacheKey: Hashable {
         let identity: UnifiedSessionIdentity
         let query: String
-    }
-
-    private var cachedKey: RequestKey?
-    private var lastSuccess: [CacheKey: Date] = [:]
-    private var cachedResults: [CacheKey: [UnifiedSessionRecord]] = [:]
-    private let cacheLifetime: TimeInterval = 300
-    private let maxCachedQueries = 8
-    @Published private(set) var hasResolvedSnapshot = false
-
-    private var generation = UUID()
-    private var requestKey: RequestKey?
-    private var task: Task<Void, Never>?
-    private var pendingSources: [UnifiedSessionSource] = []
-    private var scheduledIdentities: Set<UnifiedSessionIdentity> = []
-    private var retries: [UnifiedSessionIdentity: Task<Void, Never>] = [:]
-    private var lastLists: [UnifiedSessionIdentity: [SessionSummary]] = [:]
-    private var sections: [UnifiedSessionIdentity: [UnifiedSessionRecord]] = [:]
-
-    func cancel() {
-        generation = UUID()
-        task?.cancel()
-        retries.values.forEach { $0.cancel() }
-        task = nil
-        pendingSources = []
-        scheduledIdentities = []
-        retries.removeAll()
-        requestKey = nil
-        loading = []
-    }
-
-    @discardableResult
-    func refreshIfNeeded(sources: [UnifiedSessionSource], query: String,
-                         now: Date = Date(), maxAge: TimeInterval? = nil) -> Task<Void, Never>? {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = RequestKey(identities: sources.map(\.identity), query: term)
-        if cachedKey != key {
-            cancel()
-            sections = [:]
-            cachedKey = key
-            let live = Set(key.identities)
-            lastSuccess = lastSuccess.filter { live.contains($0.key.identity) }
-            cachedResults = cachedResults.filter { live.contains($0.key.identity) }
-            for source in sources {
-                let cacheKey = CacheKey(identity: source.identity, query: term)
-                if let cached = cachedResults[cacheKey] {
-                    sections[source.identity] = cached
-                } else if let rows = lastLists[source.identity] ?? source.cached {
-                    sections[source.identity] = Self.localRows(source,
-                                                               messages: rows, query: term)
-                    if term.isEmpty, let date = source.cachedAt,
-                       lastSuccess[cacheKey] == nil {
-                        lastSuccess[cacheKey] = date
-                    }
-                }
-            }
-            publish()
-        }
-        hasResolvedSnapshot = sources.contains { source in
-            lastSuccess[CacheKey(identity: source.identity, query: term)] != nil
-        }
-        let stale = Set(sources.filter { source in
-            guard let at = lastSuccess[CacheKey(identity: source.identity, query: term)],
-                  now.timeIntervalSince(at) >= 0 &&
-                  now.timeIntervalSince(at) < min(cacheLifetime, maxAge ?? cacheLifetime) else { return true }
-            return false
-        }.map(\.identity))
-        if stale.isEmpty { return nil }
-        return start(sources: sources, query: term, only: stale)
-    }
-
-    @discardableResult
-    func start(sources: [UnifiedSessionSource], query: String,
-               only: Set<UnifiedSessionIdentity>? = nil) -> Task<Void, Never> {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = RequestKey(identities: sources.map(\.identity), query: term)
-        let targets = sources.filter { only?.contains($0.identity) ?? true }
-        if requestKey == key, let task {
-            let additions = targets.filter { !scheduledIdentities.contains($0.identity) }
-            if !additions.isEmpty {
-                pendingSources.append(contentsOf: additions)
-                scheduledIdentities.formUnion(additions.map(\.identity))
-                loading.formUnion(additions.map(\.identity))
-                for source in additions { failures.removeValue(forKey: source.identity) }
-            }
-            return task
-        }
-        let sameQueryAndScope = cachedKey == key
-        cancel()
-        requestKey = key
-        cachedKey = key
-        let ticket = generation
-        let live = Set(key.identities)
-        lastLists = lastLists.filter { live.contains($0.key) }
-        lastSuccess = lastSuccess.filter { live.contains($0.key.identity) }
-        cachedResults = cachedResults.filter { live.contains($0.key.identity) }
-        if only == nil { failures = [:] }
-        else { for target in targets { failures.removeValue(forKey: target.identity) } }
-        if !sameQueryAndScope {
-            sections = [:]
-            for source in sources {
-                if let remembered = lastLists[source.identity] ?? source.cached {
-                    sections[source.identity] = Self.localRows(source,
-                                                               messages: remembered, query: term)
-                }
-            }
-            publish()
-        }
-        loading = Set(targets.map(\.identity))
-        scheduledIdentities = Set(targets.map(\.identity))
-        pendingSources = targets
-        let running = Task { [weak self] in
-            guard let self else { return }
-            await withTaskGroup(of: Outcome.self) { group in
-                for _ in 0..<min(3, self.pendingSources.count) {
-                    let source = self.pendingSources.removeFirst()
-                    group.addTask { @MainActor in
-                        await Self.loadOutcome(source, query: term, timeout: self.hostTimeoutNanoseconds)
-                    }
-                }
-                while let result = await group.next() {
-                    guard !Task.isCancelled, self.generation == ticket else {
-                        group.cancelAll()
-                        break
-                    }
-                    self.accept(result, query: term)
-                    if !self.pendingSources.isEmpty {
-                        let source = self.pendingSources.removeFirst()
-                        group.addTask { @MainActor in
-                            await Self.loadOutcome(source, query: term, timeout: self.hostTimeoutNanoseconds)
-                        }
-                    }
-                }
-            }
-            if self.generation == ticket {
-                self.task = nil
-                self.pendingSources = []
-                self.scheduledIdentities = []
-            }
-        }
-        task = running
-        return running
-    }
-
-    func lastSuccessfulListRefresh(for identity: UnifiedSessionIdentity) -> Date? {
-        lastSuccess[CacheKey(identity: identity, query: "")]
-    }
-
-    func waitForRefresh() async { await task?.value }
-
-    func adoptActiveList(identity: UnifiedSessionIdentity, instanceName: String,
-                         rows: [SessionSummary], refreshedAt: Date?) {
-        guard cachedKey?.query == "",
-              cachedKey?.identities.contains(identity) == true,
-              !loading.contains(identity) else { return }
-        let previous = lastLists[identity]
-        if let refreshedAt {
-            let key = CacheKey(identity: identity, query: "")
-            if lastSuccess[key].map({ $0 < refreshedAt }) ?? true {
-                lastSuccess[key] = refreshedAt
-            }
-        }
-        guard previous != rows else { return }
-        lastLists[identity] = rows
-        let local = rows.filter { $0.archived != true }.map { summary in
-            UnifiedSessionRecord(identity: identity, instanceName: instanceName,
-                                 session: summary, excerpt: summary.preview,
-                                 matchedFullBody: false)
-        }
-        sections[identity] = local
-        cachedResults[CacheKey(identity: identity, query: "")] = local
-        hasResolvedSnapshot = true
-        publish()
-    }
-
-    func retry(source: UnifiedSessionSource, query: String) async {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let key = cachedKey, key.query == term,
-              key.identities.contains(source.identity) else { return }
-        if loading.contains(source.identity) {
-            if let retry = retries[source.identity] { await retry.value }
-            else { await task?.value }
-            return
-        }
-        let ticket = generation
-        loading.insert(source.identity)
-        failures.removeValue(forKey: source.identity)
-        let timeout = hostTimeoutNanoseconds
-        let run = Task { [weak self] in
-            let result = await Self.loadOutcome(source, query: term, timeout: timeout)
-            guard let self, self.generation == ticket, !Task.isCancelled else { return }
-            self.accept(result, query: term)
-        }
-        retries[source.identity] = run
-        await run.value
-        if generation == ticket { retries.removeValue(forKey: source.identity) }
     }
 
     private struct Outcome {
@@ -346,21 +140,205 @@ final class UnifiedSessionModel: ObservableObject {
         func finish(_ outcome: Outcome) {
             guard resolved == nil else { return }
             resolved = outcome
-            let request = request
-            let timer = timer
-            self.request = nil
-            self.timer = nil
-            request?.cancel()
-            timer?.cancel()
+            let pendingRequest = request
+            let pendingTimer = timer
+            request = nil
+            timer = nil
+            pendingRequest?.cancel()
+            pendingTimer?.cancel()
             let pending = continuation
             continuation = nil
             pending?.resume(returning: outcome)
         }
+    }
 
-        func cancel() {
-            finish(Outcome(identity: identity, records: nil, list: nil,
-                           error: CancellationError().localizedDescription))
+    private let hostTimeoutNanoseconds: UInt64
+    private let cacheLifetime: TimeInterval = 300
+    private let maxCachedQueries = 8
+    private var cachedKey: RequestKey?
+    private var lastSuccess: [CacheKey: Date] = [:]
+    private var cachedResults: [CacheKey: [UnifiedSessionRecord]] = [:]
+    private var generation = UUID()
+    private var requestKey: RequestKey?
+    private var task: Task<Void, Never>?
+    private var pendingSources: [UnifiedSessionSource] = []
+    private var scheduledIdentities: Set<UnifiedSessionIdentity> = []
+    private var retries: [UnifiedSessionIdentity: Task<Void, Never>] = [:]
+    private var lastLists: [UnifiedSessionIdentity: [SessionSummary]] = [:]
+    private var sections: [UnifiedSessionIdentity: [UnifiedSessionRecord]] = [:]
+
+    init(hostTimeoutNanoseconds: UInt64 = 20_000_000_000) {
+        self.hostTimeoutNanoseconds = max(1_000_000, hostTimeoutNanoseconds)
+    }
+
+    func cancel() {
+        generation = UUID()
+        task?.cancel()
+        retries.values.forEach { $0.cancel() }
+        task = nil
+        pendingSources = []
+        scheduledIdentities = []
+        retries.removeAll()
+        requestKey = nil
+        loading = []
+    }
+
+    @discardableResult
+    func refreshIfNeeded(sources: [UnifiedSessionSource], query: String,
+                         now: Date = Date(), maxAge: TimeInterval? = nil) -> Task<Void, Never>? {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = RequestKey(identities: sources.map(\.identity), query: query)
+        if cachedKey != key {
+            cancel()
+            sections = [:]
+            cachedKey = key
+            pruneCaches(to: Set(key.identities), lists: false)
+            for source in sources {
+                let cacheKey = CacheKey(identity: source.identity, query: query)
+                if let cached = cachedResults[cacheKey] {
+                    sections[source.identity] = cached
+                } else if let rows = lastLists[source.identity] ?? source.cached {
+                    sections[source.identity] = Self.localRows(source, messages: rows, query: query)
+                    if query.isEmpty, let at = source.cachedAt, lastSuccess[cacheKey] == nil {
+                        lastSuccess[cacheKey] = at
+                    }
+                }
+            }
+            publish()
         }
+        hasResolvedSnapshot = sources.contains {
+            lastSuccess[CacheKey(identity: $0.identity, query: query)] != nil
+        }
+        let stale = Set(sources.filter { source in
+            guard let at = lastSuccess[CacheKey(identity: source.identity, query: query)],
+                  now.timeIntervalSince(at) >= 0,
+                  now.timeIntervalSince(at) < min(cacheLifetime, maxAge ?? cacheLifetime)
+            else { return true }
+            return false
+        }.map(\.identity))
+        return stale.isEmpty ? nil : start(sources: sources, query: query, only: stale)
+    }
+
+    @discardableResult
+    func start(sources: [UnifiedSessionSource], query: String,
+               only: Set<UnifiedSessionIdentity>? = nil) -> Task<Void, Never> {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = RequestKey(identities: sources.map(\.identity), query: query)
+        let targets = sources.filter { only?.contains($0.identity) ?? true }
+        if requestKey == key, let task {
+            let additions = targets.filter { !scheduledIdentities.contains($0.identity) }
+            if !additions.isEmpty {
+                pendingSources.append(contentsOf: additions)
+                scheduledIdentities.formUnion(additions.map(\.identity))
+                loading.formUnion(additions.map(\.identity))
+                additions.forEach { failures.removeValue(forKey: $0.identity) }
+            }
+            return task
+        }
+
+        let sameScope = cachedKey == key
+        cancel()
+        requestKey = key
+        cachedKey = key
+        let ticket = generation
+        pruneCaches(to: Set(key.identities), lists: true)
+        if only == nil { failures = [:] }
+        else { targets.forEach { failures.removeValue(forKey: $0.identity) } }
+        if !sameScope {
+            sections = [:]
+            for source in sources {
+                if let rows = lastLists[source.identity] ?? source.cached {
+                    sections[source.identity] = Self.localRows(source, messages: rows, query: query)
+                }
+            }
+            publish()
+        }
+        loading = Set(targets.map(\.identity))
+        scheduledIdentities = Set(targets.map(\.identity))
+        pendingSources = targets
+        let running = Task { [weak self] in
+            guard let self else { return }
+            await withTaskGroup(of: Outcome.self) { group in
+                for _ in 0..<min(3, self.pendingSources.count) {
+                    let source = self.pendingSources.removeFirst()
+                    group.addTask { @MainActor in
+                        await Self.loadOutcome(source, query: query,
+                                               timeout: self.hostTimeoutNanoseconds)
+                    }
+                }
+                while let result = await group.next() {
+                    guard !Task.isCancelled, self.generation == ticket else {
+                        group.cancelAll()
+                        break
+                    }
+                    self.accept(result, query: query)
+                    if !self.pendingSources.isEmpty {
+                        let source = self.pendingSources.removeFirst()
+                        group.addTask { @MainActor in
+                            await Self.loadOutcome(source, query: query,
+                                                   timeout: self.hostTimeoutNanoseconds)
+                        }
+                    }
+                }
+            }
+            if self.generation == ticket {
+                self.task = nil
+                self.pendingSources = []
+                self.scheduledIdentities = []
+            }
+        }
+        task = running
+        return running
+    }
+
+    func lastSuccessfulListRefresh(for identity: UnifiedSessionIdentity) -> Date? {
+        lastSuccess[CacheKey(identity: identity, query: "")]
+    }
+
+    func waitForRefresh() async { await task?.value }
+
+    func adoptActiveList(identity: UnifiedSessionIdentity, instanceName: String,
+                         rows: [SessionSummary], refreshedAt: Date?) {
+        guard cachedKey?.query == "", cachedKey?.identities.contains(identity) == true,
+              !loading.contains(identity) else { return }
+        let previous = lastLists[identity]
+        if let refreshedAt {
+            let key = CacheKey(identity: identity, query: "")
+            if lastSuccess[key].map({ $0 < refreshedAt }) ?? true { lastSuccess[key] = refreshedAt }
+        }
+        guard previous != rows else { return }
+        lastLists[identity] = rows
+        let local = rows.map {
+            UnifiedSessionRecord(identity: identity, instanceName: instanceName,
+                session: $0, excerpt: $0.preview, matchedFullBody: false)
+        }
+        sections[identity] = local
+        cachedResults[CacheKey(identity: identity, query: "")] = local
+        hasResolvedSnapshot = true
+        publish()
+    }
+
+    func retry(source: UnifiedSessionSource, query: String) async {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let key = cachedKey, key.query == query,
+              key.identities.contains(source.identity) else { return }
+        if loading.contains(source.identity) {
+            if let retry = retries[source.identity] { await retry.value }
+            else { await task?.value }
+            return
+        }
+        let ticket = generation
+        loading.insert(source.identity)
+        failures.removeValue(forKey: source.identity)
+        let timeout = hostTimeoutNanoseconds
+        let run = Task { [weak self] in
+            let result = await Self.loadOutcome(source, query: query, timeout: timeout)
+            guard let self, self.generation == ticket, !Task.isCancelled else { return }
+            self.accept(result, query: query)
+        }
+        retries[source.identity] = run
+        await run.value
+        if generation == ticket { retries.removeValue(forKey: source.identity) }
     }
 
     private static func loadOutcome(_ source: UnifiedSessionSource,
@@ -373,36 +351,37 @@ final class UnifiedSessionModel: ObservableObject {
                     do {
                         try Task.checkCancellation()
                         if !query.isEmpty, let search = source.searchFullBody {
-                            let hits = try await search(query)
-                            let rows = hits.map { hit in
+                            let rows = try await search(query).map {
                                 UnifiedSessionRecord(identity: source.identity,
-                                    instanceName: source.instanceName,
-                                    session: hit.session,
-                                    excerpt: hit.preview ?? hit.session.preview,
-                                    matchedFullBody: hit.matchType == "content")
+                                    instanceName: source.instanceName, session: $0.session,
+                                    excerpt: $0.preview ?? $0.session.preview,
+                                    matchedFullBody: $0.matchType == "content")
                             }
                             gate.finish(Outcome(identity: source.identity,
                                 records: rows, list: nil, error: nil))
                         } else {
                             let messages = try await source.load()
                             gate.finish(Outcome(identity: source.identity,
-                                records: Self.localRows(source, messages: messages, query: query),
+                                records: makeRecords(source.identity, source.instanceName,
+                                    rows: messages, query: query, fullBody: false),
                                 list: messages, error: nil))
                         }
                     } catch {
-                        gate.finish(Outcome(identity: source.identity,
-                            records: nil, list: nil, error: "会话加载失败，请检查连接后重试。"))
+                        gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
+                            error: "会话加载失败，请检查连接后重试。"))
                     }
                 }
                 gate.timer = Task { @MainActor in
-                    do { try await Task.sleep(nanoseconds: timeout) }
-                    catch { return }
-                    gate.finish(Outcome(identity: source.identity, records: nil,
-                        list: nil, error: "会话加载超时，请重试。"))
+                    do { try await Task.sleep(nanoseconds: timeout) } catch { return }
+                    gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
+                        error: "会话加载超时，请重试。"))
                 }
             }
         } onCancel: {
-            Task { @MainActor in gate.cancel() }
+            Task { @MainActor in
+                gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
+                    error: CancellationError().localizedDescription))
+            }
         }
     }
 
@@ -411,9 +390,9 @@ final class UnifiedSessionModel: ObservableObject {
         if let rows = outcome.records {
             sections[outcome.identity] = rows
             if let list = outcome.list { lastLists[outcome.identity] = list }
-            let cacheKey = CacheKey(identity: outcome.identity, query: query)
-            lastSuccess[cacheKey] = Date()
-            cachedResults[cacheKey] = rows
+            let key = CacheKey(identity: outcome.identity, query: query)
+            lastSuccess[key] = Date()
+            cachedResults[key] = rows
             trimCachedQueries()
             hasResolvedSnapshot = true
             failures.removeValue(forKey: outcome.identity)
@@ -421,6 +400,12 @@ final class UnifiedSessionModel: ObservableObject {
             failures[outcome.identity] = outcome.error ?? "连接失败"
         }
         publish()
+    }
+
+    private func pruneCaches(to live: Set<UnifiedSessionIdentity>, lists: Bool) {
+        if lists { lastLists = lastLists.filter { live.contains($0.key) } }
+        lastSuccess = lastSuccess.filter { live.contains($0.key.identity) }
+        cachedResults = cachedResults.filter { live.contains($0.key.identity) }
     }
 
     private func trimCachedQueries() {
@@ -434,21 +419,28 @@ final class UnifiedSessionModel: ObservableObject {
 
     private static func localRows(_ source: UnifiedSessionSource, messages: [SessionSummary],
                                   query: String) -> [UnifiedSessionRecord] {
-        messages.filter { session in
+        makeRecords(source.identity, source.instanceName, rows: messages,
+                    query: query, fullBody: false)
+    }
+
+    private static func makeRecords(_ identity: UnifiedSessionIdentity, _ instanceName: String,
+                                    rows: [SessionSummary], query: String,
+                                    fullBody: Bool) -> [UnifiedSessionRecord] {
+        rows.filter { session in
             guard session.archived != true else { return false }
-            return query.isEmpty || session.displayTitle.localizedStandardContains(query)
-                || (session.preview?.localizedStandardContains(query) ?? false)
-        }.map { session in
-            UnifiedSessionRecord(identity: source.identity, instanceName: source.instanceName,
-                                 session: session, excerpt: session.preview, matchedFullBody: false)
+            return query.isEmpty || session.displayTitle.localizedStandardContains(query) ||
+                (session.preview?.localizedStandardContains(query) ?? false)
+        }.map {
+            UnifiedSessionRecord(identity: identity, instanceName: instanceName,
+                session: $0, excerpt: $0.preview, matchedFullBody: fullBody)
         }
     }
 
     private func publish() {
         records = sections.values.flatMap { $0 }.sorted { lhs, rhs in
-            let lt = lhs.session.updatedDate?.timeIntervalSince1970 ?? 0
-            let rt = rhs.session.updatedDate?.timeIntervalSince1970 ?? 0
-            if lt != rt { return lt > rt }
+            let left = lhs.session.updatedDate?.timeIntervalSince1970 ?? 0
+            let right = rhs.session.updatedDate?.timeIntervalSince1970 ?? 0
+            if left != right { return left > right }
             if lhs.instanceName != rhs.instanceName { return lhs.instanceName < rhs.instanceName }
             return lhs.id < rhs.id
         }
