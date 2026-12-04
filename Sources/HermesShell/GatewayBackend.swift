@@ -810,7 +810,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     private func indexAcceptedRun(_ runID: String, sessionID: String,
                                   submissionKey: String? = nil) {
-        runStore.restoreAcceptedRunIdentity(
+        runStore.remember(
             sessionID: sessionID,
             runID: runID,
             submissionKey: submissionKey

@@ -373,6 +373,8 @@ final class GatewayRunStore {
                 if mode == .foreground {
                     rows[index].unresolved = false
                     rows[index].superseded = false
+                    rows[index].terminal = nil
+                    rows[index].output = nil
                     supersedeOlderUnresolved(rows: &rows, keeping: runID)
                 }
                 if let submissionKey {
