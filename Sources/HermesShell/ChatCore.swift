@@ -592,9 +592,11 @@ struct ChatSnapshot: Sendable {
             guard role == "assistant" || role == "user" else { return nil }
             let text = contentText(row["content"])
             let paths = AttachmentHistory.paths(content: row["content"], attachments: row["attachments"])
-            guard ChatRenderableText.hasVisibleContent(text) || !paths.isEmpty else { return nil }
+            let visibleText = role == "user" && !paths.isEmpty
+                ? AttachmentHistory.textWithoutGatewayFileLines(text) : text
+            guard ChatRenderableText.hasVisibleContent(visibleText) || !paths.isEmpty else { return nil }
             let messageID = stableMessageID(row, sessionID: id, index: offset + index)
-            return ChatMessage(id: messageID, role: role, content: text, timestamp: doubleValue(row["timestamp"]),
+            return ChatMessage(id: messageID, role: role, content: visibleText, timestamp: doubleValue(row["timestamp"]),
                                sourceIndex: offset + index, attachmentPaths: paths,
                                displayKind: row["display_kind"] as? String)
         }

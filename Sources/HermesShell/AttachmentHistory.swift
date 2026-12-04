@@ -30,10 +30,21 @@ struct ChatAttachmentPayload: Equatable, Codable {
 }
 
 enum AttachmentHistory {
+    private static let gatewayFileLine = try? NSRegularExpression(
+        pattern: #"(?m)^\[file:\s*[^\]\n]*\(([^)\n]+)\)\]\s*(?:\r?\n)?"#)
     private static let attachmentPatterns: [NSRegularExpression] = [
         #"MEDIA:([^\s\)\]]+)"#,
-        #"!\[[^\]\n]*\]\(<?([^\s\)<>]+)>?(?:\s+\"[^\"]*\")?\)"#
+        #"!\[[^\]\n]*\]\(<?([^\s\)<>]+)>?(?:\s+\"[^\"]*\")?\)"#,
+        #"(?m)^\[file:\s*[^\]\n]*\(([^)\n]+)\)\]\s*$"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    static func textWithoutGatewayFileLines(_ text: String) -> String {
+        guard let gatewayFileLine else { return text }
+        let range = NSRange(text.startIndex..., in: text)
+        return gatewayFileLine
+            .stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private static func extractableSource(_ text: String) -> String {
         var fence: Character?
