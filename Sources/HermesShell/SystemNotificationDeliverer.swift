@@ -6,6 +6,7 @@ import UserNotifications
 
 enum TaskNotificationAuthorization: String, Equatable, Sendable { case notDetermined, denied, authorized, provisional }
 
+@MainActor
 protocol TaskNotificationDelivering: AnyObject {
     func deliver(_ notification: TaskNotification, sound: Bool) async
     func authorizationStatus() async -> TaskNotificationAuthorization
@@ -53,8 +54,8 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
         center.removePendingNotificationRequests(withIdentifiers: [identifier]); center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
-    static let sessionIDKey = "sessionID", instanceIDKey = "instanceID"
-    static let accountScopeKey = "accountScope"
+    nonisolated static let sessionIDKey = "sessionID", instanceIDKey = "instanceID"
+    nonisolated static let accountScopeKey = "accountScope"
 
     func authorizationStatus() async -> TaskNotificationAuthorization {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
