@@ -390,11 +390,13 @@ final class GatewayRunStore {
                    live.runID != runID {
                     return false
                 }
-                guard !rows[index].released, !rows[index].historySettled else {
+                guard !rows[index].unresolved,
+                      !rows[index].superseded,
+                      !rows[index].released,
+                      !rows[index].historySettled else {
                     return false
                 }
                 rows[index].queued = !rows[index].isLive
-                rows[index].unresolved = false
                 if let submissionKey { rows[index].submissionKey = submissionKey }
                 return true
             }
