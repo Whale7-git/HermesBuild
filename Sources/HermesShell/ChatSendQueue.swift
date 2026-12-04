@@ -155,6 +155,11 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         next.submittedAt = nil
         next.submissionKey = RunSubmissionIdentity.make()
         next.keyedReplayAttempts = nil
+        next.steerRunID = nil
+        next.acceptedRunID = nil
+        next.terminalStatus = nil
+        next.terminalAllowsEmptyReply = nil
+        next.commandAllowsEmptyReply = nil
         return next
     }
 
