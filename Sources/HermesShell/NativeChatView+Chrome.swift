@@ -2,54 +2,41 @@ import SwiftUI
 import UIKit
 
 extension NativeChatView {
-    @ViewBuilder
-    var findBar: some View {
+    @ViewBuilder var findBar: some View {
         if showFind {
-            ChatFindBar(query: $findQuery, count: findHits.count, index: findIndex,
-                searching: finding,
-                snippet: findHits.indices.contains(findIndex) ? findHits[findIndex].snippet : nil,
-                hasMoreMatches: findHasMoreMatches, queryTooLong: findQueryTooLong,
-                canLoadOlder: model.canLoadOlderHistory && !isLoadingOlder,
-                loadingOlder: isLoadingOlder, olderLimitReached: model.olderLimitReached,
-                canReturnToOrigin: findOrigin != nil, onStep: stepFind,
-                onLoadOlder: { loadOlderForFind() }, onReturnToOrigin: returnToFindOrigin,
+            ChatFindBar(
+                query: $findQuery, count: findHits.count, index: findIndex, searching: finding, snippet: findHits.indices.contains(findIndex) ? findHits[findIndex].snippet : nil, hasMoreMatches: findHasMoreMatches, queryTooLong: findQueryTooLong,
+                canLoadOlder: model.canLoadOlderHistory && !isLoadingOlder, loadingOlder: isLoadingOlder, olderLimitReached: model.olderLimitReached, canReturnToOrigin: findOrigin != nil, onStep: stepFind, onLoadOlder: { loadOlderForFind() }, onReturnToOrigin: returnToFindOrigin,
                 onClose: closeFind)
         }
     }
 
-    @ViewBuilder
-    var readingPositionBar: some View {
+    @ViewBuilder var readingPositionBar: some View {
         if let hint = resumeHint {
             HStack(spacing: 8) {
                 Image(systemName: "bookmark.fill").font(.caption).foregroundStyle(AppTheme.accent)
-                Text("上次读到 · \(hint.preview)")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.tail)
+                Text("上次读到 · \(hint.preview)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
                 Button("回到那里") {
                     resumeHint = nil
                     restoreCancelled = false
                     Task { await restoreReadingPosition(resumePosition) }
-                }
-                .font(.caption.weight(.medium))
-                .frame(minWidth: 44, minHeight: 44)
+                }.font(.caption.weight(.medium)).frame(minWidth: 44, minHeight: 44)
                 Button {
                     resumeHint = nil
                 } label: {
                     Image(systemName: "xmark").font(.caption2)
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityLabel("不再提示上次阅读位置")
-            }
-            .padding(.horizontal, 12)
-            .accessibilityElement(children: .contain)
+                }.frame(minWidth: 44, minHeight: 44).accessibilityLabel("不再提示上次阅读位置")
+            }.padding(.horizontal, 12).accessibilityElement(children: .contain)
         }
         if restoringReading {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("正在恢复上次阅读位置…").font(.caption).foregroundStyle(.secondary)
-                Button("取消") { restoreCancelled = true; restoringReading = false }
-                    .font(.caption).frame(minWidth: 44, minHeight: 44)
+                Button("取消") {
+                    restoreCancelled = true
+                    restoringReading = false
+                }.font(.caption).frame(minWidth: 44, minHeight: 44)
             }
         }
     }
@@ -63,49 +50,37 @@ extension NativeChatView {
                 onOpenSidebar()
             } label: {
                 ChromeIcon(symbol: "line.3.horizontal")
-            }
-            .accessibilityLabel("打开会话侧栏")
+            }.accessibilityLabel("打开会话侧栏")
 
-            titleSwitchButton
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
+            titleSwitchButton.frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
 
             Button {
                 composerFocused = false
                 app.closeSession()
             } label: {
-                if app.creating { ProgressView().frame(width: 44, height: 44) }
-                else { ChromeIcon(symbol: "square.and.pencil") }
-            }
-            .disabled(app.creating)
-            .accessibilityLabel("新建对话")
+                if app.creating { ProgressView().frame(width: 44, height: 44) } else { ChromeIcon(symbol: "square.and.pencil") }
+            }.disabled(app.creating).accessibilityLabel("新建对话")
 
             Menu {
-                Button("切换模型", systemImage: "square.stack.3d.up") {
-                    composerFocused = false
-                    showModelPicker = true
-                }
+                panelMenuButton("切换模型", symbol: "square.stack.3d.up", panel: .models)
                 Divider()
-                Button("会话资料", systemImage: "info.circle") { showPanel(.info) }
+                panelMenuButton("会话资料", symbol: "info.circle", panel: .info)
                 Divider()
-                Button("任务与消息队列", systemImage: "waveform") { showPanel(.task) }
+                panelMenuButton("任务与消息队列", symbol: "waveform", panel: .task)
                 Button {
                     composerFocused = false
                     if showFind { closeFind() }
-                    showAttachments = true
-                } label: { Label("会话附件", systemImage: "photo.on.rectangle.angled") }
+                    showPanel(.attachments(0))
+                } label: {
+                    Label("会话附件", systemImage: "photo.on.rectangle.angled")
+                }
                 Button {
                     beginFind()
-                } label: { Label("在当前会话查找", systemImage: "magnifyingglass") }
-                Button {
-                    composerFocused = false
-                    showMessageNavigation = true
                 } label: {
-                    Label("消息导航", systemImage: "list.bullet.rectangle")
+                    Label("在当前会话查找", systemImage: "magnifyingglass")
                 }
-                .disabled(model.transcript.messages.allSatisfy { $0.role != "user" })
-                Button { showUsage = true } label: {
-                    Label("上下文与用量", systemImage: "chart.bar")
-                }
+                panelMenuButton("消息导航", symbol: "list.bullet.rectangle", panel: .navigation).disabled(model.transcript.messages.allSatisfy { $0.role != "user" })
+                panelMenuButton("上下文与用量", symbol: "chart.bar", panel: .usage)
                 if initialReadingPosition?.following == false {
                     Button("恢复上次阅读位置", systemImage: "bookmark") {
                         restoreCancelled = false
@@ -116,58 +91,45 @@ extension NativeChatView {
                     Button {
                         renameDraft = currentTitle
                         showRename = true
-                    } label: { Label("重命名会话", systemImage: "pencil") }
-                    .disabled(app.sessionActionBusy)
+                    } label: {
+                        Label("重命名会话", systemImage: "pencil")
+                    }.disabled(app.sessionActionBusy)
                     Button {
                         Task {
                             await app.togglePin(sessionID: sessionID)
                             if let failure = app.sessionActionError { showToast("置顶失败：\(failure)") }
                         }
                     } label: {
-                        Label(isPinned ? "取消置顶" : "置顶会话",
-                              systemImage: isPinned ? "pin.slash" : "pin")
-                    }
-                    .disabled(app.sessionActionBusy)
+                        Label(isPinned ? "取消置顶" : "置顶会话", systemImage: isPinned ? "pin.slash" : "pin")
+                    }.disabled(app.sessionActionBusy)
                     if objects.gateway.capabilities.canArchive {
                         Button {
                             Task {
                                 await app.archive(sessionID: sessionID)
                                 if let failure = app.sessionActionError { showToast("归档失败：\(failure)") }
                             }
-                        } label: { Label("归档会话", systemImage: "archivebox") }
-                        .disabled(app.sessionActionBusy)
+                        } label: {
+                            Label("归档会话", systemImage: "archivebox")
+                        }.disabled(app.sessionActionBusy)
                     }
                 } label: {
                     Label("管理会话", systemImage: "slider.horizontal.3")
                 }
                 Menu {
-                    Button("导出已加载内容", systemImage: "doc.text") { exportTranscript() }
-                        .disabled(model.transcript.messages.isEmpty || export.isBusy)
-                    Button("获取完整历史后导出", systemImage: "clock.arrow.circlepath") {
-                        exportTranscript(fullHistory: true)
-                    }
-                    .disabled(model.transcript.messages.isEmpty || export.isBusy
-                              || !canFetchFullExport)
-                    if !canFetchFullExport {
-                        Text("回复中、同步中或离线时，仍可导出已加载内容。")
-                    }
+                    Button("导出已加载内容", systemImage: "doc.text") { exportTranscript() }.disabled(model.transcript.messages.isEmpty || export.isBusy)
+                    Button("获取完整历史后导出", systemImage: "clock.arrow.circlepath") { exportTranscript(fullHistory: true) }.disabled(model.transcript.messages.isEmpty || export.isBusy || !canFetchFullExport)
+                    if !canFetchFullExport { Text("回复中、同步中或离线时，仍可导出已加载内容。") }
                 } label: {
                     Label("导出会话", systemImage: "doc.text")
                 }
                 Divider()
-                Button {
-                    composerFocused = false
-                    showQueueManager = true
-                } label: {
-                    Label(recoveryMenuTitle, systemImage: "lifepreserver")
-                }
+                panelMenuButton(recoveryMenuTitle, symbol: "lifepreserver", panel: .queue)
                 Menu {
                     Button {
                         Task { await model.refresh() }
                     } label: {
                         Label("刷新会话状态", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(model.loading || model.submitting || model.stopping)
+                    }.disabled(model.loading || model.submitting || model.stopping)
                     Button {
                         UIPasteboard.general.string = sessionID
                         UIAccessibility.post(notification: .announcement, argument: "会话 ID 已复制")
@@ -180,81 +142,49 @@ extension NativeChatView {
                 }
             } label: {
                 ChromeIcon(symbol: "ellipsis")
-            }
-            .accessibilityLabel("更多操作")
+            }.accessibilityLabel("更多操作")
+        }.buttonStyle(.plain).padding(.horizontal, 12).frame(minHeight: 56).background(AppTheme.canvas)
+    }
+
+    private func panelMenuButton(_ title: String, symbol: String, panel: ChatPanel) -> some View {
+        Button(title, systemImage: symbol) {
+            composerFocused = false
+            showPanel(panel)
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12)
-        .frame(minHeight: 56)
-        .background(AppTheme.canvas)
     }
 
     private var titleSwitchButton: some View {
-        Button {
+        let presentation = model.presentationState
+        return Button {
             showPanel(.task)
         } label: {
-        VStack(spacing: 2) {
-            Text(currentTitle)
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityAddTraits(.isHeader)
-            HStack(spacing: 5) {
-                if model.presentationState.showsProgress {
-                    ProgressView().controlSize(.mini)
-                } else if model.presentationState.showsWarning {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(AppTheme.warning)
-                } else {
-                    Circle()
-                        .fill(model.activity == .ready ? AppTheme.success : Color.secondary)
-                        .frame(width: 5, height: 5)
+            VStack(spacing: 2) {
+                Text(currentTitle).font(.headline.weight(.semibold)).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                HStack(spacing: 5) {
+                    if presentation.showsProgress {
+                        ProgressView().controlSize(.mini)
+                    } else if presentation.showsWarning {
+                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(AppTheme.warning)
+                    } else {
+                        Circle().fill(presentation.isReady ? AppTheme.success : Color.secondary).frame(width: 5, height: 5)
+                    }
+                    if !presentation.isReady || presentation.showsWarning { Text(presentation.title).font(.footnote).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true) }
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
-                if model.activity != .ready || model.presentationState.showsWarning {
-                    Text(statusLine)
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
-        .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(currentTitle)
-        .accessibilityValue(model.activity == .ready && !model.presentationState.showsWarning ? "" : statusLine)
-        .accessibilityHint("查看任务与消息队列")
+            }.frame(maxWidth: .infinity, minHeight: 44, alignment: .center).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(currentTitle).accessibilityValue(presentation.isReady && !presentation.showsWarning ? "" : presentation.title).accessibilityHint("查看任务与消息队列")
     }
 
     private var recoveryMenuTitle: String {
-        if model.hasPendingSend || model.uncertain || model.queuePersistenceFailed
-            || model.runRecoveryNoticeShown || model.cachedHistoryDate != nil
-            || model.localPersistenceIssue != nil || model.outboxStorageNeedsAttention {
-            return "恢复与本地数据"
-        }
+        if model.hasPendingSend || model.uncertain || model.queuePersistenceFailed || model.runRecoveryNoticeShown || model.cachedHistoryDate != nil || model.localPersistenceIssue != nil || model.outboxStorageNeedsAttention { return "恢复与本地数据" }
         return "待发送消息与本地数据"
     }
 
-    var currentTitle: String {
-        app.sessions.first { $0.sessionId == sessionID }?.displayTitle ?? title
-    }
+    var currentTitle: String { app.sessions.first { $0.sessionId == sessionID }?.displayTitle ?? title }
 
-    private var isPinned: Bool {
-        app.sessions.first { $0.sessionId == sessionID }?.pinned == true
-    }
+    private var isPinned: Bool { app.sessions.first { $0.sessionId == sessionID }?.pinned == true }
 
-    private var statusLine: String { model.presentationState.title }
-    var activeFindRowID: String? {
-        showFind && findHits.indices.contains(findIndex) ? findHits[findIndex].rowID : nil
-    }
+    var activeFindRowID: String? { showFind && findHits.indices.contains(findIndex) ? findHits[findIndex].rowID : nil }
 
     private func beginFind() {
         guard !showFind else { return }
@@ -272,13 +202,7 @@ extension NativeChatView {
         guard let origin = findOrigin else { return }
         closeFind()
         restoreCancelled = false
-        if origin.following {
-            goToLatest(animated: false)
-        } else if items.contains(where: { $0.id == origin.rowID }) {
-            navigate(to: origin.rowID, offset: origin.offsetInRow)
-        } else {
-            Task { await restoreReadingPosition(origin) }
-        }
+        if origin.following { goToLatest(animated: false) } else if items.contains(where: { $0.id == origin.rowID }) { navigate(to: origin.rowID, offset: origin.offsetInRow) } else { Task { await restoreReadingPosition(origin) } }
     }
 
     private func closeFind() {
@@ -310,8 +234,12 @@ extension NativeChatView {
             guard showFind else { return }
             let query = findQuery
             guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                finding = false; findHits = []; findIndex = 0
-                findHasMoreMatches = false; findQueryTooLong = false; return
+                finding = false
+                findHits = []
+                findIndex = 0
+                findHasMoreMatches = false
+                findQueryTooLong = false
+                return
             }
             finding = true
             let ticket = findWork.begin()
@@ -319,20 +247,12 @@ extension NativeChatView {
                 var shouldJump = jump
                 repeat {
                     do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
-                    guard !Task.isCancelled, showFind, query == findQuery,
-                          findWork.startSearch(ticket) else { return }
-                    let documents = model.transcript.messages.map {
-                        ChatConversationSearch.Document(id: "m-\($0.id)", text: $0.content,
-                                                        markdown: $0.role != "user")
-                    }
+                    guard !Task.isCancelled, showFind, query == findQuery, findWork.startSearch(ticket) else { return }
+                    let documents = model.transcript.messages.map { ChatConversationSearch.Document(id: "m-\($0.id)", text: $0.content, markdown: $0.role != "user") }
                     let engine = findWorker
-                    let worker = Task.detached(priority: .userInitiated) {
-                        await engine.findDetailed(query, in: documents)
-                    }
-                    let result = await withTaskCancellationHandler(operation: { await worker.value },
-                        onCancel: { worker.cancel() })
-                    guard !Task.isCancelled, showFind, query == findQuery,
-                          findWork.ticket == ticket else { return }
+                    let worker = Task.detached(priority: .userInitiated) { await engine.findDetailed(query, in: documents) }
+                    let result = await withTaskCancellationHandler(operation: { await worker.value }, onCancel: { worker.cancel() })
+                    guard !Task.isCancelled, showFind, query == findQuery, findWork.ticket == ticket else { return }
                     let old = findHits.indices.contains(findIndex) ? findHits[findIndex].id : nil
                     findHits = result.hits
                     findHasMoreMatches = result.hasMoreMatches
@@ -360,91 +280,59 @@ extension NativeChatView {
         guard findHits[findIndex].rowID == rowID else { return nil }
         return findHits[..<findIndex].reduce(0) { $0 + ($1.rowID == rowID ? 1 : 0) }
     }
-    var canFetchFullExport: Bool {
-        model.cachedHistoryDate == nil && !model.loading && !model.syncing && !model.running
-            && !model.submitting && !model.uncertain && !model.reconciling && !model.stopping
-    }
+    var canFetchFullExport: Bool { model.cachedHistoryDate == nil && !model.loading && !model.syncing && !model.running && !model.submitting && !model.uncertain && !model.reconciling && !model.stopping }
 
     @ViewBuilder var exportOverlay: some View {
         if let progress = export.progress {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
-                Text(progress.pages == 0 ? "正在准备导出…"
-                     : "已获取 \(progress.messages) 条消息 · 第 \(progress.pages) 页")
-                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                Text(progress.pages == 0 ? "正在准备导出…" : "已获取 \(progress.messages) 条消息 · 第 \(progress.pages) 页").font(.caption).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 Button("取消") { cancelExport() }.frame(minWidth: 44, minHeight: 44)
-            }
-            .padding(.horizontal, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .padding(12)
-            .accessibilityElement(children: .contain)
+            }.padding(.horizontal, 12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(12).accessibilityElement(children: .contain)
         } else if export.readyFile != nil {
             HStack(spacing: 10) {
                 Image(systemName: "doc.text").foregroundStyle(AppTheme.accent)
                 Text("导出文件已就绪").font(.caption)
                 Spacer(minLength: 4)
                 Button("分享") { export.shareReadyFile() }.frame(minWidth: 44, minHeight: 44)
-                Button { export.dismissReadyFile() } label: {
+                Button {
+                    export.dismissReadyFile()
+                } label: {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }.accessibilityLabel("关闭并清理导出文件")
-            }
-            .padding(.horizontal, 12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .padding(12)
-            .accessibilityElement(children: .contain)
+            }.padding(.horizontal, 12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(12).accessibilityElement(children: .contain)
         } else if let failure = export.failure {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(AppTheme.warning)
-                    Text("导出未完成")
-                        .font(.caption.weight(.semibold))
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(AppTheme.warning)
+                    Text("导出未完成").font(.caption.weight(.semibold))
                     Spacer(minLength: 4)
                     Button {
                         export.dismissFailure()
                     } label: {
-                        Image(systemName: "xmark")
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("关闭导出失败提示")
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }.accessibilityLabel("关闭导出失败提示")
                 }
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(failure).font(.caption).foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     Button("重试导出") {
                         export.dismissFailure()
                         exportTranscript(fullHistory: export.failedFullHistory)
-                    }
-                    .font(.caption.weight(.medium))
-                    .frame(minHeight: 44)
+                    }.font(.caption.weight(.medium)).frame(minHeight: 44)
                     Button("先导出已加载内容") {
                         export.dismissFailure()
                         exportTranscript(fullHistory: false)
-                    }
-                    .font(.caption)
-                    .frame(minHeight: 44)
-                    .disabled(export.failedFullHistory == false)
+                    }.font(.caption).frame(minHeight: 44).disabled(export.failedFullHistory == false)
                 }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-            .padding(12)
-            .accessibilityElement(children: .contain)
+            }.padding(.horizontal, 12).padding(.vertical, 6).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)).padding(12).accessibilityElement(children: .contain)
         }
     }
 
-    func cancelExport() {
-        export.cancel()
-    }
+    func cancelExport() { export.cancel() }
 
     func exportTranscript(fullHistory: Bool = false) {
-        guard export.progress == nil, !model.transcript.messages.isEmpty,
-              !fullHistory || canFetchFullExport else { return }
+        guard export.progress == nil, !model.transcript.messages.isEmpty, !fullHistory || canFetchFullExport else { return }
         let ticket = UUID()
         export.ticket = ticket
         export.readyFile = nil
@@ -457,8 +345,7 @@ extension NativeChatView {
         let loadedMessages = model.transcript.messages
         let loadedTools = model.transcript.tools
         let loadedUsage = model.transcript.usage
-        let loadedContext = TranscriptExportContext(hasUnloadedHistory: model.olderOffset > 0,
-            cached: model.cachedHistoryDate != nil, generating: model.running && !model.transcript.terminal)
+        let loadedContext = TranscriptExportContext(hasUnloadedHistory: model.olderOffset > 0, cached: model.cachedHistoryDate != nil, generating: model.running && !model.transcript.terminal)
         export.task = Task { @MainActor in
             do {
                 var messages = loadedMessages
@@ -467,65 +354,61 @@ extension NativeChatView {
                 var context = loadedContext
                 var partial: String?
                 if fullHistory {
-                    let result = try await TranscriptPager.fetch(sessionID: sessionID, history: { before in
-                        guard visible, export.ticket == ticket, app.active.id == instance,
-                              app.historyAccountScope == account, app.activeChangeToken == change
-                        else { throw CancellationError() }
-                        do { return try await model.api.history(sessionID: sessionID, before: before) }
-                        catch {
-                            if model.api.requiresAuthentication(after: error) { throw TranscriptPagerError.authenticationRequired }
-                            throw error
-                        }
-                    }, onProgress: { progress in
-                        if export.ticket == ticket { export.progress = progress }
-                    })
-                    messages = result.messages; tools = result.tools; usage = result.usage
+                    let result = try await TranscriptPager.fetch(
+                        sessionID: sessionID,
+                        history: { before in
+                            guard visible, export.ticket == ticket, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == change else { throw CancellationError() }
+                            do { return try await model.api.history(sessionID: sessionID, before: before) } catch {
+                                if model.api.requiresAuthentication(after: error) { throw TranscriptPagerError.authenticationRequired }
+                                throw error
+                            }
+                        }, onProgress: { progress in if export.ticket == ticket { export.progress = progress } })
+                    messages = result.messages
+                    tools = result.tools
+                    usage = result.usage
                     partial = result.partialReason
-                    context = .init(hasUnloadedHistory: !result.complete, completeHistory: result.complete,
-                                    partialReason: result.partialReason)
+                    context = .init(hasUnloadedHistory: !result.complete, completeHistory: result.complete, partialReason: result.partialReason)
                 }
                 try Task.checkCancellation()
-                let snapshotMessages = messages, snapshotTools = tools, snapshotUsage = usage, snapshotContext = context
+                let snapshotMessages = messages
+                let snapshotTools = tools
+                let snapshotUsage = usage
+                let snapshotContext = context
                 let writer = Task.detached(priority: .utility) {
                     try Task.checkCancellation()
-                    let document = TranscriptExporter.document(title: capturedTitle, messages: snapshotMessages,
-                        tools: snapshotTools, usage: snapshotUsage, context: snapshotContext)
+                    let document = TranscriptExporter.document(title: capturedTitle, messages: snapshotMessages, tools: snapshotTools, usage: snapshotUsage, context: snapshotContext)
                     try Task.checkCancellation()
-                    let base = String(capturedTitle.unicodeScalars.filter {
-                        !CharacterSet.controlCharacters.contains($0) && !"/\\:".unicodeScalars.contains($0)
-                    }.map(String.init).joined().prefix(40))
+                    let base = String(capturedTitle.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && !"/\\:".unicodeScalars.contains($0) }.map(String.init).joined().prefix(40))
                     let url = try AttachmentDownloadFiles.createDestination(leaf: (base.isEmpty ? "会话" : base) + ".md")
                     do {
                         try document.markdown.write(to: url, atomically: true, encoding: .utf8)
                         try Task.checkCancellation()
                         return url
-                    } catch { AttachmentDownloadFiles.remove(url); throw error }
+                    } catch {
+                        AttachmentDownloadFiles.remove(url)
+                        throw error
+                    }
                 }
-                let url = try await withTaskCancellationHandler(operation: { try await writer.value },
-                                                                onCancel: { writer.cancel() })
-                guard !Task.isCancelled, visible, export.ticket == ticket, app.active.id == instance,
-                      app.historyAccountScope == account, app.activeChangeToken == change else {
+                let url = try await withTaskCancellationHandler(operation: { try await writer.value }, onCancel: { writer.cancel() })
+                guard !Task.isCancelled, visible, export.ticket == ticket, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == change else {
                     AttachmentDownloadFiles.remove(url)
                     return
                 }
                 export.readyFile = SharedTemporaryFile(url: url)
                 export.failure = nil
-                RuntimeLogRecorder.shared.record(.info, "export",
-                    "ok messages=\(messages.count) full=\(fullHistory) partial=\(partial != nil)")
-                showToast(partial == nil ? "导出已就绪，点击分享保存到文件"
-                          : "部分历史已就绪，文件开头注明了原因")
-            } catch is CancellationError {
-            } catch {
-                if visible, export.ticket == ticket, app.active.id == instance,
-                   app.historyAccountScope == account, app.activeChangeToken == change {
-                    RuntimeLogRecorder.shared.record(.error, "export",
-                        "fail full=\(fullHistory) err=\(error.localizedDescription)")
+                RuntimeLogRecorder.shared.record(.info, "export", "ok messages=\(messages.count) full=\(fullHistory) partial=\(partial != nil)")
+                showToast(partial == nil ? "导出已就绪，点击分享保存到文件" : "部分历史已就绪，文件开头注明了原因")
+            } catch is CancellationError {} catch {
+                if visible, export.ticket == ticket, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == change {
+                    RuntimeLogRecorder.shared.record(.error, "export", "fail full=\(fullHistory) err=\(error.localizedDescription)")
                     if case TranscriptPagerError.authenticationRequired = error { model.onAuthenticationRequired?() }
-                    export.markFailure(HermesErrorPresentation.userMessage(for: error),
-                                       fullHistory: fullHistory)
+                    export.markFailure(HermesErrorPresentation.userMessage(for: error), fullHistory: fullHistory)
                 }
             }
-            if export.ticket == ticket { export.task = nil; export.progress = nil }
+            if export.ticket == ticket {
+                export.task = nil
+                export.progress = nil
+            }
         }
     }
 }

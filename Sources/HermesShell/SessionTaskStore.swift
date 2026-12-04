@@ -1,28 +1,18 @@
 import Foundation
 
 enum SessionTaskStore {
-    private static let prefix = "HermesSessions.tasks.v1."
-
     static func key(instanceID: String, accountScope: String) -> String {
-        let parts = [instanceID, accountScope]
-        let digest = (try? JSONEncoder().encode(parts))?.base64EncodedString() ?? ""
-        return prefix + digest
+        ScopedKey.sessionTasks(scope: StorageScope(instanceID: instanceID, accountScope: accountScope))
     }
 
-    enum LoadResult {
-        case missing
-        case loaded([String: SessionTaskObservation])
-        case corrupt
-    }
+    enum LoadResult { case missing, loaded([String: SessionTaskObservation]), corrupt }
 
     static func inspect(instanceID: String, accountScope: String,
                         defaults: UserDefaults = .standard) -> LoadResult {
         let key = key(instanceID: instanceID, accountScope: accountScope)
         guard let data = defaults.data(forKey: key) else { return .missing }
-        guard let decoded = try? JSONDecoder().decode(
-            [String: SessionTaskObservation].self, from: data) else {
-            return .corrupt
-        }
+        guard let decoded = try? JSONDecoder().decode([String: SessionTaskObservation].self, from: data)
+        else { return .corrupt }
         return .loaded(decoded.mapValues { value in
             let filtered = SessionTaskCenter.persistable(value.signals)
             return SessionTaskObservation(
@@ -45,11 +35,9 @@ enum SessionTaskStore {
                      defaults: UserDefaults = .standard) -> Bool {
         let key = key(instanceID: instanceID, accountScope: accountScope)
         let cleaned = values.filter { !$0.value.signals.isEmpty }.mapValues { value in
-            SessionTaskObservation(
-                signals: SessionTaskCenter.persistable(value.signals),
+            SessionTaskObservation(signals: SessionTaskCenter.persistable(value.signals),
                 observedAt: Date(timeIntervalSince1970: value.observedAt),
-                signalVersions: value.signalVersions)
-        }
+                signalVersions: value.signalVersions) }
         if cleaned.isEmpty {
             defaults.removeObject(forKey: key)
             return defaults.data(forKey: key) == nil

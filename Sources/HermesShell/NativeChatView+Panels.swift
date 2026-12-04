@@ -1,67 +1,25 @@
 import SwiftUI
 
 extension NativeChatView {
-    var panelBinding: Binding<ChatPanel?> {
-        Binding(get: { activePanel }, set: { next in
-            if next == nil && activePanel != nil { panelDismissing = true }
-            activePanel = next
-        })
-    }
-    var showDrawer: Bool {
-        get { activePanel?.id == "drawer" }
-        nonmutating set { setPanel(.drawer, shown: newValue) }
-    }
-    var showModelPicker: Bool {
-        get { activePanel?.id == "models" }
-        nonmutating set { setPanel(.models, shown: newValue) }
-    }
-    var showAttachments: Bool {
-        get { if case .attachments = activePanel { return true }; return false }
-        nonmutating set { setPanel(.attachments(0), shown: newValue) }
-    }
-    var showUsage: Bool {
-        get { activePanel?.id == "usage" }
-        nonmutating set { setPanel(.usage, shown: newValue) }
-    }
-    var showQueueManager: Bool {
-        get { activePanel?.id == "queue" }
-        nonmutating set { setPanel(.queue, shown: newValue) }
-    }
     var showMessageNavigation: Bool {
-        get { activePanel?.id == "navigation" }
-        nonmutating set { setPanel(.navigation, shown: newValue) }
-    }
-    var readingMessage: ChatMessage? {
-        get { if case .reader(let message) = activePanel { return message }; return nil }
-        nonmutating set {
-            if let message = newValue { showPanel(.reader(message)) }
-            else if case .reader(let message) = activePanel { setPanel(.reader(message), shown: false) }
-        }
+        get { navigation.panel?.id == "navigation" }
+        nonmutating set { if newValue { showPanel(.navigation) } else if navigation.panel?.id == "navigation" { closePanel() } }
     }
 
     func showPanel(_ panel: ChatPanel) {
         composerFocused = false
-        if panelDismissing { pendingPanel = panel; return }
-        guard activePanel?.id != panel.id else { return }
-        if activePanel == nil { activePanel = panel }
-        else { pendingPanel = panel; panelDismissing = true; activePanel = nil }
+        navigation.show(panel)
     }
 
-    private func setPanel(_ panel: ChatPanel, shown: Bool) {
-        if shown { showPanel(panel) }
-        else if activePanel?.id == panel.id { panelDismissing = true; activePanel = nil }
-    }
+    func closePanel() { navigation.dismiss() }
 
-    func dismissPanel(then action: ChatPanelAction) {
-        afterPanelAction = action
-        pendingPanel = nil
-        if activePanel != nil { panelDismissing = true; activePanel = nil }
-        else if !panelDismissing { panelDidDismiss() }
-    }
+    func dismissPanel(then action: ChatPanelAction) { if let immediate = navigation.dismiss(then: action) { performPanelAction(immediate) } }
 
     func panelDidDismiss() {
-        panelDismissing = false
-        guard visible else { pendingPanel = nil; afterPanelAction = nil; return }
+        guard visible else {
+            navigation.reset()
+            return
+        }
         if let target = attachmentTarget {
             attachmentTarget = nil
             if items.contains(where: { $0.id == target }) {
@@ -74,16 +32,15 @@ extension NativeChatView {
                     guard !Task.isCancelled else { return }
                     attachmentHighlight = nil
                 }
-            } else { showToast("原消息当前不可定位，请刷新历史后重试") }
-        }
-        if let next = pendingPanel {
-            pendingPanel = nil
-            activePanel = next
-            return
+            } else {
+                showToast("原消息当前不可定位，请刷新历史后重试")
+            }
         }
         export.sharingFile = nil
-        guard let action = afterPanelAction else { return }
-        afterPanelAction = nil
+        if let action = navigation.panelDidDismiss() { performPanelAction(action) }
+    }
+
+    private func performPanelAction(_ action: ChatPanelAction) {
         switch action {
         case .settings: app.showSettings = true
         case .newSession: Task { await app.createSession() }
@@ -97,25 +54,24 @@ extension NativeChatView {
             }
             if cellStates[id]?.collapsed == true { cellStates[id]?.collapsed = false }
             navigate(to: id)
-        case .latestMessage:
-            goToLatest(animated: true)
+        case .latestMessage: goToLatest(animated: true)
         case .find:
-            restoreCancelled = true; restoringReading = false; showFind = true
+            restoreCancelled = true
+            restoringReading = false
+            showFind = true
             scheduleFind(.queryChanged, jump: false)
         }
     }
 
     func locateTaskTool(_ toolID: String) {
-        guard let rowID = ChatTaskToolInspector.rowID(for: toolID, in: items),
-              let item = items.first(where: { $0.id == rowID }) else {
+        guard let rowID = ChatTaskToolInspector.rowID(for: toolID, in: items), let item = items.first(where: { $0.id == rowID }) else {
             showToast("工具记录不在当前已加载的历史中，请刷新后重试")
             return
         }
         var state = cellStates[rowID] ?? ChatCellState()
         state.collapsed = false
         switch item.row.kind {
-        case .tools:
-            state.toolsExpanded = true
+        case .tools: state.toolsExpanded = true
         case .process:
             state.processExpanded = true
             state.toolsExpanded = true
@@ -127,53 +83,25 @@ extension NativeChatView {
         navigate(to: rowID)
     }
 
-    @ViewBuilder
-    func panelContent(_ panel: ChatPanel) -> some View {
+    @ViewBuilder func panelContent(_ panel: ChatPanel) -> some View {
         switch panel {
-        case .drawer:
-            SessionListPane(
-                mode: .drawer,
-                selectedID: sessionID,
-                onSelect: { session in
-                    dismissPanel(then: .select(session))
-                },
-                onNew: {
-                    dismissPanel(then: .newSession)
-                },
-                onSettings: { dismissPanel(then: .settings) },
-                onClose: { showDrawer = false }
-            )
-            .environmentObject(app)
-            .presentationDragIndicator(.visible)
-            .presentationCornerRadius(28)
         case .models:
             Group {
                 if let catalog = app.modelCatalog {
                     ModelPickerView(
-                        catalog: catalog,
-                        currentModel: model.sessionModel ?? app.currentSession?.model,
-                        currentProvider: model.sessionProvider,
-                        busy: app.sessionActionBusy,
+                        catalog: catalog, currentModel: model.sessionModel ?? app.currentSession?.model, currentProvider: model.sessionProvider, busy: app.sessionActionBusy,
                         onPick: { option in
                             guard let option else { return }
                             let token = app.activeChangeToken
                             Task {
-                                guard app.activeChangeToken == token,
-                                      app.currentSessionID == sessionID else { return }
+                                guard app.activeChangeToken == token, app.currentSessionID == sessionID else { return }
                                 let changed = await app.setModel(option, for: sessionID)
-                                guard changed, !Task.isCancelled, app.activeChangeToken == token,
-                                      app.currentSessionID == sessionID else { return }
+                                guard changed, !Task.isCancelled, app.activeChangeToken == token, app.currentSessionID == sessionID else { return }
                                 model.setConfirmedModel(option.model, provider: option.providerID)
-                                if !model.api.supportsReasoningEffort { showModelPicker = false }
+                                if !model.api.supportsReasoningEffort { closePanel() }
                             }
-                        },
-                        onReload: { await app.loadModels(force: true) },
-                        errorMessage: app.sessionActionError,
-                        reasoningEffort: model.api.supportsReasoningEffort
-                            ? Binding(get: { model.requestedReasoningEffort ?? "" },
-                                      set: { model.chooseReasoningEffort($0.isEmpty ? nil : $0) })
-                            : nil
-                    )
+                        }, onReload: { await app.loadModels(force: true) }, errorMessage: app.sessionActionError,
+                        reasoningEffort: model.api.supportsReasoningEffort ? Binding(get: { model.requestedReasoningEffort ?? "" }, set: { model.chooseReasoningEffort($0.isEmpty ? nil : $0) }) : nil)
                 } else {
                     NavigationStack {
                         ContentUnavailableView {
@@ -182,90 +110,51 @@ extension NativeChatView {
                             Text(app.catalogLoading ? "正在读取…" : "还没读到模型目录，或上次读取失败。")
                         } actions: {
                             Button("重新读取") { Task { await app.loadModels(force: true) } }
-                        }
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("关闭") { showModelPicker = false }
-                            }
-                        }
+                        }.toolbar { ToolbarItem(placement: .topBarLeading) { Button("关闭") { closePanel() } } }
                     }
                 }
-            }
-            .task { await app.loadModels() }
-        case .usage:
-            ContextUsageView(usage: model.transcript.usage, contextStatus: model.transcript.contextStatus)
-        case .queue:
-            ChatQueueManager(model: model, onNewConversation: { dismissPanel(then: .newSession) },
-                             editor: objects.queueEditor)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            }.task { await app.loadModels() }
+        case .usage: ContextUsageView(usage: model.transcript.usage, contextStatus: model.transcript.contextStatus)
+        case .queue: ChatQueueManager(model: model, onNewConversation: { dismissPanel(then: .newSession) }, editor: objects.queueEditor).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         case .navigation:
             ChatNavigationView(
-                nodes: ChatTimeline.navigationNodes(
-                    items: items,
-                    messages: model.transcript.messages,
-                    limit: 300),
-                canLoadOlder: model.olderOffset > 0 && !model.loading && !model.running
-                    && !model.reconciling && model.cachedHistoryDate == nil && !model.olderLimitReached,
-                onLoadOlder: { await model.loadOlder() },
-                onSelect: { id in dismissPanel(then: .locateMessage(id)) },
-                onLatest: { dismissPanel(then: .latestMessage) }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        case .reader(let message):
-            messageReaderSheet(message)
+                nodes: ChatTimeline.navigationNodes(items: items, messages: model.transcript.messages, limit: 300), canLoadOlder: model.olderOffset > 0 && !model.loading && !model.running && !model.reconciling && model.cachedHistoryDate == nil && !model.olderLimitReached,
+                onLoadOlder: { await model.loadOlder() }, onSelect: { id in dismissPanel(then: .locateMessage(id)) }, onLatest: { dismissPanel(then: .latestMessage) }
+            ).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        case .reader(let message): messageReaderSheet(message)
         case .attachments(let filter):
-            AttachmentOverview(model: model, baseURL: objects.gateway.attachmentBaseURL,
-                sessionID: sessionID, scope: displayScope,
-                authorization: objects.gateway.attachmentPreviewAuthorization,
-                ratios: imageRatios, onLocate: { attachmentTarget = $0 }, initialFilter: filter)
-        case .share(let file):
-            ShareSheet(items: [file.url], lifetime: file.lifetime) { setPanel(.share(file), shown: false) }
-        case .task:
-            ChatTaskPanel(model: model, onQueue: { showPanel(.queue) },
-                          onLocateTool: { dismissPanel(then: .locateTool($0)) })
-                .presentationDetents([.medium, .large])
+            AttachmentOverview(model: model, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID, scope: displayScope, authorization: objects.gateway.attachmentPreviewAuthorization, ratios: imageRatios, onLocate: { attachmentTarget = $0 }, initialFilter: filter)
+        case .share(let file): ShareSheet(items: [file.url], lifetime: file.lifetime) { closePanel() }
+        case .task: ChatTaskPanel(model: model, onQueue: { showPanel(.queue) }, onLocateTool: { dismissPanel(then: .locateTool($0)) }).presentationDetents([.medium, .large])
         case .info:
-            ChatConversationInfo(model: model, title: currentTitle, instance: app.active.name,
-                modelLabel: modelLabel, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID,
-                scope: displayScope, authorization: objects.gateway.attachmentPreviewAuthorization,
-                ratios: imageRatios, canExportFullHistory: canFetchFullExport,
-                onPanel: showPanel, onFind: { dismissPanel(then: .find) },
-                onExport: { dismissPanel(then: .export(fullHistory: $0)) })
+            ChatConversationInfo(
+                model: model, title: currentTitle, instance: app.active.name, modelLabel: modelLabel, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID, scope: displayScope, authorization: objects.gateway.attachmentPreviewAuthorization, ratios: imageRatios,
+                canExportFullHistory: canFetchFullExport, onPanel: showPanel, onFind: { dismissPanel(then: .find) }, onExport: { dismissPanel(then: .export(fullHistory: $0)) })
         }
     }
 
     var taskSummary: ChatTaskSummary {
         let queue = ChatQueueStatus(turns: model.queuedTurns)
         let presentation = model.presentationState
-        return ChatTaskSummary(activity: presentation.title, progressing: presentation.showsProgress,
-            queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain, accepted: queue.accepted,
-            needsVerification: presentation.needsVerification,
-            hasError: presentation.hasError,
-            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed ||
-                model.outboxStorageNeedsAttention)
+        return ChatTaskSummary(
+            activity: presentation.title, progressing: presentation.showsProgress, queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain, accepted: queue.accepted, needsVerification: presentation.needsVerification, hasError: presentation.hasError,
+            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed || model.outboxStorageNeedsAttention)
     }
 
-    @ViewBuilder
-    var taskSummaryBar: some View {
+    @ViewBuilder var taskSummaryBar: some View {
         let summary = taskSummary
         if summary.needsActionBar && !showsNoticeBar && model.pendingApproval == nil {
-            Button { showPanel(summary.kind == .queued ? .queue : .task) } label: {
+            Button {
+                showPanel(summary.kind == .queued ? .queue : .task)
+            } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: summary.kind == .attention ? "exclamationmark.circle" : "waveform")
-                        .foregroundStyle(summary.kind == .attention ? AppTheme.warning : AppTheme.accent)
+                    Image(systemName: summary.kind == .attention ? "exclamationmark.circle" : "waveform").foregroundStyle(summary.kind == .attention ? AppTheme.warning : AppTheme.accent)
                     Text(summary.title).font(.caption.weight(.medium)).lineLimit(2)
                     if let detail = summary.detail { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.up").font(.caption2)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).padding(.horizontal, AppTheme.pageInset)
-            .accessibilityElement(children: .combine)
-            .accessibilityHint(summary.kind == .queued ? "打开消息队列" : "查看当前会话状态")
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).padding(.horizontal, AppTheme.pageInset).accessibilityElement(children: .combine).accessibilityHint(summary.kind == .queued ? "打开消息队列" : "查看当前会话状态")
         }
     }
 }

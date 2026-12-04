@@ -177,6 +177,64 @@ private final class AttachmentInteractionController: ObservableObject {
     }
 }
 
+private struct AttachmentInteractionHost: ViewModifier {
+    @ObservedObject var interaction: AttachmentInteractionController
+    let scope: String
+    let accountScope: String
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { interaction.activate(scope: scope) }
+            .onChange(of: scope) { _, next in interaction.activate(scope: next) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background, interaction.state.pending != nil { interaction.retire() }
+                else if phase == .active { interaction.activate(scope: scope) }
+            }
+            .onDisappear { interaction.retire() }
+            .sheet(item: $interaction.presentation) { route in
+                switch route.intent {
+                case .image:
+                    NavigationStack {
+                        HistoryAttachmentGallery(
+                            items: route.images.isEmpty ? [route.item] : route.images,
+                            selectedID: route.item.id, baseURL: route.baseURL,
+                            sessionID: route.sessionID, authorization: route.authorization,
+                            accountScope: accountScope)
+                            .background(AttachmentLifetimeKeeper(lifetime: route.lifetime)
+                                .frame(width: 0, height: 0))
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .confirmationAction) {
+                                    Button("完成") { interaction.requestDismissal(id: route.id) }
+                                }
+                            }
+                    }
+                case .preview:
+                    if let url = route.localURL {
+                        NavigationStack {
+                            AttachmentQuickLook(url: url, lifetime: route.lifetime)
+                                .navigationTitle(route.item.label)
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar {
+                                    ToolbarItem(placement: .confirmationAction) {
+                                        Button("完成") { interaction.requestDismissal(id: route.id) }
+                                    }
+                                }
+                        }
+                    }
+                case .share:
+                    if let url = route.localURL {
+                        ShareSheet(items: [url], lifetime: route.lifetime) {
+                            interaction.requestDismissal(id: route.id)
+                        }
+                        .presentationDetents([.medium, .large])
+                    }
+                }
+            }
+    }
+}
+
 struct AttachmentStrip: View {
     let paths: [String]
     let name: String
@@ -186,7 +244,6 @@ struct AttachmentStrip: View {
     var imageRatios: ImageRatioSnapshot = .empty
     var imageRatioScope: String = ""
     @StateObject private var interaction = AttachmentInteractionController()
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
     private var items: [HistoryAttachment] { HistoryAttachment.parse(paths, baseURL: baseURL) }
@@ -213,13 +270,11 @@ struct AttachmentStrip: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .buttonStyle(.plain).clipShape(RoundedRectangle(cornerRadius: 12))
                                     .accessibilityLabel("查看全部\(images.count)张图片，从第4张开始")
                                     .accessibilityHint("打开图集，还有\(images.count - 4)张图片")
                                 }
-                            }
-                            .accessibilityHint(covered ? "" : "打开图集")
+                            }.accessibilityHint(covered ? "" : "打开图集")
                     }
                 }
             }
@@ -231,44 +286,8 @@ struct AttachmentStrip: View {
                 }
             }
         }
-        .onAppear { interaction.activate(scope: scope) }
-        .onChange(of: scope) { _, next in interaction.activate(scope: next) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background, interaction.state.pending != nil { interaction.retire() }
-            else if phase == .active { interaction.activate(scope: scope) }
-        }
-        .onDisappear { interaction.retire() }
-        .sheet(item: $interaction.presentation) { route in
-            switch route.intent {
-            case .image:
-                NavigationStack {
-                    HistoryAttachmentGallery(items: route.images.isEmpty ? [route.item] : route.images,
-                        selectedID: route.item.id, baseURL: route.baseURL, sessionID: route.sessionID,
-                        authorization: route.authorization, accountScope: imageRatioScope)
-                        .background(AttachmentLifetimeKeeper(lifetime: route.lifetime).frame(width: 0, height: 0))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { interaction.requestDismissal(id: route.id) }
-                        } }
-                }
-            case .preview:
-                if let url = route.localURL {
-                    NavigationStack {
-                        AttachmentQuickLook(url: url, lifetime: route.lifetime)
-                            .navigationTitle(route.item.label)
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { interaction.requestDismissal(id: route.id) }
-                            } }
-                    }
-                }
-            case .share:
-                if let url = route.localURL {
-                    ShareSheet(items: [url], lifetime: route.lifetime) { interaction.requestDismissal(id: route.id) }
-                        .presentationDetents([.medium, .large])
-                }
-            }
-        }
+        .modifier(AttachmentInteractionHost(interaction: interaction, scope: scope,
+            accountScope: imageRatioScope))
     }
 
     private func imageTile(_ item: HistoryAttachment, tile: Bool) -> some View {
@@ -424,8 +443,6 @@ struct AttachmentMediaGrid: View {
     let onLocate: (String) -> Void
     @StateObject private var interaction = AttachmentInteractionController()
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @Environment(\.scenePhase) private var scenePhase
-
     private var columns: [GridItem] {
         Array(repeating: GridItem(.flexible(minimum: 44), spacing: 7),
               count: dynamicTypeSize.isAccessibilitySize ? 1 : 3)
@@ -461,32 +478,8 @@ struct AttachmentMediaGrid: View {
                     }
             }
         }
-        .onAppear { interaction.activate(scope: scope) }
-        .onChange(of: scope) { _, next in interaction.activate(scope: next) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background, interaction.state.pending != nil { interaction.retire() }
-            else if phase == .active { interaction.activate(scope: scope) }
-        }
-        .onDisappear { interaction.retire() }
-        .sheet(item: $interaction.presentation) { route in
-            if route.intent == .image {
-                NavigationStack {
-                    HistoryAttachmentGallery(
-                        items: route.images.isEmpty ? [route.item] : route.images,
-                        selectedID: route.item.id, baseURL: route.baseURL,
-                        sessionID: route.sessionID, authorization: route.authorization,
-                        accountScope: accountScope)
-                        .background(AttachmentLifetimeKeeper(lifetime: route.lifetime)
-                            .frame(width: 0, height: 0))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { interaction.requestDismissal(id: route.id) }
-                            }
-                        }
-                }
-            }
-        }
+        .modifier(AttachmentInteractionHost(interaction: interaction, scope: scope,
+            accountScope: accountScope))
     }
 
     private func open(_ item: HistoryAttachment) {
@@ -548,17 +541,22 @@ struct HistoryAttachmentGallery: View {
     }
 }
 
-private struct HistoryAttachmentPreview: View {
+struct HistoryAttachmentPreview: View {
+    private static let maxRetainedOriginalBytes = 40 * 1024 * 1024
+
     let path: String
     let baseURL: URL
     let sessionID: String
     var authorization: AttachmentAuthorization = .anonymous
     var accountScope: String = ""
     var isActive = true
-    @StateObject private var sharing = ImageOriginalShare()
-    @StateObject private var saver = ImageOriginalSaver()
+    var retainsOriginal = false
+    var accessibilityLabel = "附件图片"
+    @StateObject private var imageActions = ImageOriginalActions()
     @State private var image: UIImage?
     @State private var errorMessage: String?
+    @State private var originalData: Data?
+    @State private var originalTooLarge = false
     @State private var attempt = 0
     @State private var approvedExternalSource: String?
 
@@ -587,16 +585,8 @@ private struct HistoryAttachmentPreview: View {
                         .frame(minHeight: 44)
                 }
             } else if let image {
-                ZoomableImagePage(image: image, accessibilityLabel: "附件图片") {
-                    VStack(alignment: .trailing, spacing: 8) {
-                        saveButton(image)
-                        if let notice = saver.notice {
-                            Text(notice)
-                                .font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .accessibilityLabel(notice)
-                        }
-                    }
+                ZoomableImagePage(image: image, accessibilityLabel: accessibilityLabel) {
+                    saveOverlay(image)
                 }
             } else if let errorMessage {
                 ContentUnavailableView {
@@ -613,45 +603,93 @@ private struct HistoryAttachmentPreview: View {
         .onChange(of: isActive) { _, active in if !active { retireWork() } }
         .onDisappear { retireWork(); image = nil }
         .onChange(of: sourceIdentity) { _, _ in
-            retireWork()
+            imageActions.reset()
             image = nil
             errorMessage = nil
-            saver.cancel()
             approvedExternalSource = nil
         }
-        .sheet(item: $sharing.file) { file in
-            ShareSheet(items: [file.url], lifetime: file.lifetime) { sharing.file = nil }
+        .sheet(item: $imageActions.file) { file in
+            ShareSheet(items: [file.url], lifetime: file.lifetime) {
+                imageActions.file = nil
+            }
         }
-        .alert(saver.error != nil ? "未能保存图片" : "未能分享原图",
-            isPresented: Binding(get: { saver.error != nil || sharing.error != nil }, set: {
-                if !$0 { saver.error = nil; sharing.error = nil }
+        .alert(imageActions.errorTitle ?? "图片操作失败",
+            isPresented: Binding(get: { imageActions.error != nil }, set: {
+                if !$0 { imageActions.error = nil }
             })) {
-            Button("知道了", role: .cancel) { saver.error = nil; sharing.error = nil }
-        } message: { Text(saver.error ?? sharing.error ?? "") }
+            Button("知道了", role: .cancel) { imageActions.error = nil }
+        } message: { Text(imageActions.error ?? "") }
     }
 
     private func load() async {
-        image = nil; errorMessage = nil
+        image = nil
+        errorMessage = nil
+        originalData = nil
+        originalTooLarge = false
         do {
-            let decoded = try await RemoteImageLoader.shared.load(
-                path: path, baseURL: baseURL, sessionID: sessionID,
-                accountScope: accountScope, authorization: authorization)
-            try Task.checkCancellation()
-            image = decoded
+            if retainsOriginal {
+                let data = try await originalBytes()
+                try Task.checkCancellation()
+                guard !data.isEmpty else { throw AttachmentError.unsupportedPreview }
+                guard let decoded = await Task.detached(priority: .userInitiated, operation: {
+                    InlineImageDecoder.downsample(data, maxPixel: 1600)
+                }).value else { throw AttachmentError.unsupportedPreview }
+                try Task.checkCancellation()
+                if data.count <= Self.maxRetainedOriginalBytes {
+                    originalData = data
+                } else {
+                    originalTooLarge = true
+                }
+                image = decoded
+            } else {
+                image = try await RemoteImageLoader.shared.load(
+                    path: path, baseURL: baseURL, sessionID: sessionID,
+                    accountScope: accountScope, authorization: authorization)
+            }
         } catch is CancellationError {
         } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 
-    private func saveButton(_ image: UIImage) -> some View {
-        ImagePreviewActions(saved: saver.saved, saving: saver.saving, sharing: sharing.preparing,
-            savedLabel: saver.notice ?? "已保存到相册",
-            save: { saver.save(displayed: image) { try? await originalBytes() } },
-            share: { sharing.prepare(name: (path as NSString).lastPathComponent) { try await originalBytes() } })
+    private func saveOverlay(_ image: UIImage) -> some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            ImagePreviewActions(
+                saved: imageActions.saved, saving: imageActions.saving,
+                sharing: imageActions.sharing,
+                savedLabel: imageActions.notice ?? "已保存到相册",
+                save: {
+                    let cached = originalData
+                    imageActions.save(displayed: image) {
+                        if let cached { return cached }
+                        return try? await originalBytes()
+                    }
+                },
+                share: {
+                    let cached = originalData
+                    imageActions.share(name: (path as NSString).lastPathComponent) {
+                        if let cached { return cached }
+                        return try await originalBytes()
+                    }
+                })
+            if let notice = imageActions.notice {
+                Text(notice)
+                    .font(.caption)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .accessibilityLabel(notice)
+            }
+            if originalTooLarge {
+                Text("原图较大，保存时会重新下载")
+                    .font(.caption2)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+        }
     }
 
     private func retireWork() {
-        saver.cancel()
-        sharing.cancelPreparation()
+        imageActions.cancelWork()
     }
 
     private func originalBytes() async throws -> Data {
@@ -662,6 +700,9 @@ private struct HistoryAttachmentPreview: View {
         }
         guard !InlineImageKind.hasUnsafeScheme(path) else { throw AttachmentError.unsafeURL }
         if InlineImageKind.isHTTP(path), let url = URL(string: path) {
+            guard ExternalInlineImageURLPolicy.mayRequest(url) else {
+                throw AttachmentError.unsafeURL
+            }
             return try await RemoteImageDataLoader().data(for: url)
         }
         return try await AttachmentPreviewLoader(policy: policy)
@@ -673,7 +714,6 @@ private struct HistoryAttachmentPreview: View {
         return UploadedAttachment(name: (path as NSString).lastPathComponent, path: path,
             size: 0, mime: mime.isEmpty ? "image/png" : mime, isImage: true)
     }
-
 }
 
 struct ShareSheet: UIViewControllerRepresentable {

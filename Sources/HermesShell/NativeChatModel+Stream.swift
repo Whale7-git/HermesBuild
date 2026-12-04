@@ -16,19 +16,14 @@ extension NativeChatModel {
         let generation = revision
         let cached = await historyStore?.load()
         guard generation == revision, !Task.isCancelled else { return }
-        guard let cached, cached.sessionID == sessionID,
-              buffer.messages.isEmpty, buffer.tools.isEmpty else { return }
-        buffer = ChatTranscript()
-        buffer.messages = Array(cached.messages.suffix(Self.cachedWarmupMessages))
-        let visibleIDs = Set(buffer.messages.map(\.id))
-        buffer.tools = Array(cached.tools.filter {
-            $0.afterMessageID.map { visibleIDs.contains($0) } ?? true
-        }.suffix(Self.cachedWarmupMessages))
-        buffer.usage = cached.usage
+        guard let cached else { return }
+        guard let warmedOffset = conversationStore.warmup(
+            from: cached, maxMessages: Self.cachedWarmupMessages,
+            sessionID: sessionID) else { return }
         if cached.uncachedToolCount > 0 && notice == nil {
             notice = "本地尚缺 \(cached.uncachedToolCount) 项工具记录，联网后可同步。"
         }
-        olderOffset = max(cached.olderOffset, buffer.messages.first?.sourceIndex ?? cached.olderOffset)
+        olderOffset = warmedOffset
         sessionModel = cached.model
         streamID = nil
         lastEventID = nil
@@ -59,33 +54,17 @@ extension NativeChatModel {
                 return false
             }
             requiresFreshMissingRunProof = true
-        case .active:
+        case .active(_):
             return false
         }
 
-        let covered: ChatSnapshot
-        if head.olderOffset <= historyEnd {
-            covered = head
-        } else {
-            var progress = HistorySyncCoordinator.Progress()
-            covered = try await HistorySyncCoordinator.cover(head: head,
-                earliest: historyEnd, progress: &progress, maxPages: 128) { id, before in
-                    try await api.readHistoryPage(sessionID: id, before: before)
-                }
-        }
-        guard generation == revision, !Task.isCancelled, !runtimeRetired, !suspended,
-              activeTurnRecovery == receipt,
+        guard let (_, covered) = try await stableCoveredHistory(
+            earliest: historyEnd,
+            isCurrent: {
+                generation == revision && !Task.isCancelled && !runtimeRetired &&
+                    !suspended && activeTurnRecovery == receipt
+            }),
               let proof = receipt.historyContentSettlement(in: [covered]) else { return false }
-
-        let currentHead = try await api.readHistoryPage(sessionID: sessionID, before: nil)
-        guard generation == revision, !Task.isCancelled, !runtimeRetired, !suspended,
-              activeTurnRecovery == receipt,
-              currentHead.sessionID == head.sessionID, !currentHead.readOnly,
-              currentHead.olderOffset == head.olderOffset,
-              currentHead.rawMessageEndIndex == head.rawMessageEndIndex,
-              currentHead.messages == head.messages, currentHead.tools == head.tools else {
-            return false
-        }
 
         let canonicalReplies = covered.messages.filter {
             $0.role == "assistant" && ($0.sourceIndex ?? -1) >= historyEnd
@@ -104,30 +83,121 @@ extension NativeChatModel {
                   generation == revision, !Task.isCancelled,
                   activeTurnRecovery == receipt else { return false }
         }
-        guard finalizeArchivedRun(runID: receipt.runID, outcome: nil,
-                historySettlement: (pages: [covered], proof: proof)) else {
+        guard let store = draftStore else { return false }
+        let archived = conversationStore.persistHistorySettledReply(
+            for: receipt, pages: [covered], proof: proof,
+            scope: displayScope, sessionID: sessionID,
+            to: store)
+        guard archived.succeeded else {
+            recordLocalWrite(archived, record: .runArchive)
+            outboxStorageHealth = .degraded(reason: "run archive not saved")
+            pauseQueueForRecovery()
             return false
         }
-        let (earlierMessages, earlierTools) = applyHistoryContent(
-            covered, preserveLoadedOlder: preserveLoadedOlder)
-        confirmedHistoryEnd = proof.coveredTo
+        let synchronized = conversationStore.synchronize(
+            covered,
+            preserve: preserveLoadedOlder,
+            cursorPresent: lastEventID != nil, activeRunID: streamID,
+            previousOffset: olderOffset, olderLimitReached: olderLimitReached,
+            maxMessages: Self.maxLoadedMessages, confirmedEnd: proof.coveredTo)
+        guard retireRunPresentation(runID: receipt.runID, outcome: nil) else { return false }
+        olderOffset = synchronized.applied.olderOffset
+        olderLimitReached = synchronized.applied.olderLimitReached
         bindPlaceholderCandidates(in: covered)
-        var record = ChatHistoryRecord(snapshot: covered)
-        if !earlierMessages.isEmpty {
-            record.messages.insert(contentsOf: earlierMessages, at: 0)
-            record.tools.insert(contentsOf: earlierTools, at: 0)
-            record.olderOffset = olderOffset
-        }
-        confirmedHistory = record
-        historyStore?.schedule(record)
+        historyStore?.schedule(synchronized.record)
         retireSynchronizedArchives(in: covered)
-        historyFresh = true
         historyLoadFailurePending = false
         authenticationReported = false
         error = nil
         clearRecoveryPauseAfterQueueProof()
         requestOutboxDispatch()
         flush()
+        return true
+    }
+
+    /// Repairs receipts created before a send boundary was persisted. A
+    /// unique user row and its following assistant row in canonical history
+    /// are enough to retire delivery bookkeeping without sending the request
+    /// again. Run status remains unverified; this only settles content.
+    private func settleKeyedReceiptFromExactHistory(
+        _ head: ChatSnapshot,
+        receipt: ActiveTurnRecovery,
+        pending: PendingSend?
+    ) -> Bool {
+        let anchor = head.messages.lastIndex { receipt.knownIDs.contains($0.id) }
+        let matches = head.messages.indices.filter { index in
+            guard anchor.map({ index > $0 }) ?? true else { return false }
+            let row = head.messages[index]
+            return row.role == "user" && row.sourceIndex != nil &&
+                row.displayKind != "internal_notification" &&
+                row.content == receipt.text &&
+                Set(row.attachmentPaths) == receipt.attachmentPaths &&
+                ChatBackgroundEnvelope.userBody(row) == nil
+        }
+        guard matches.count == 1, let userIndex = matches.first,
+              let sourceIndex = head.messages[userIndex].sourceIndex,
+              let reply = head.messages.dropFirst(userIndex + 1)
+                .prefix(while: { $0.role != "user" })
+                .last(where: { $0.role == "assistant" }),
+              let replyIndex = reply.sourceIndex, replyIndex > sourceIndex else { return false }
+        guard receipt.historyEnd == nil,
+              pending.map({
+                  receipt.pendingSendID == $0.id &&
+                  receipt.submissionKey == $0.submissionKey
+              }) ?? true,
+              head.activeRunEvidence == .absent, !head.readOnly,
+              Set(matches.map { head.messages[$0].id }).count == 1 else { return false }
+
+        let repaired = ActiveTurnRecovery(
+            runID: receipt.runID, historyEnd: sourceIndex,
+            knownIDs: receipt.knownIDs, text: receipt.text,
+            attachmentPaths: receipt.attachmentPaths,
+            terminalStatus: receipt.terminalStatus,
+            terminalAllowsEmptyReply: receipt.terminalAllowsEmptyReply,
+            commandAllowsEmptyReply: receipt.commandAllowsEmptyReply,
+            pendingSendID: receipt.pendingSendID,
+            queuedTurnID: receipt.queuedTurnID,
+            submissionKey: receipt.submissionKey,
+            submittedAt: receipt.submittedAt)
+        guard replaceAcceptedReceipt(repaired).succeeded,
+              activeTurnRecovery == repaired,
+              let proof = repaired.historyContentSettlement(in: [head]) else { return false }
+        guard finalizeArchivedRun(runID: repaired.runID, outcome: nil,
+            restoreAutomaticQueue: true,
+            historySettlement: (pages: [head], proof: proof)) else { return false }
+        try? applySnapshot(head, preserveLoadedOlder: true)
+        return true
+    }
+
+    /// Retires the transient stream/recovery presentation once the run outcome
+    /// is durably archived. Callers persist the archive first so a failure here
+    /// never loses the reply.
+    @discardableResult
+    private func retireRunPresentation(runID: String,
+                                       outcome: RunTerminalStatus?,
+                                       retireTransportEvidence: Bool = true,
+                                       detachArchivedProjection: Bool = true,
+                                       resetReconciliation: Bool = true) -> Bool {
+        guard clearAcceptedTurnRecovery() else { return false }
+        if retireTransportEvidence {
+            api.retireTerminalOutput(sessionID: sessionID, runID: runID)
+        }
+        if detachArchivedProjection {
+            conversationStore.detachArchivedProjection(runID: runID)
+        }
+        lastEventID = nil
+        streamID = nil
+        buffer.terminal = true
+        unavailableRunStatusID = nil
+        reapedTransportRunID = nil
+        latestRecoverySnapshot = nil
+        if let outcome { observedRun.observe(.settled(runID: runID, outcome: outcome)) }
+        else { observedRun = .none }
+        submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
+        if resetReconciliation {
+            reconciling = false
+            streamActivity = .detached
+        }
         return true
     }
 
@@ -149,10 +219,7 @@ extension NativeChatModel {
         latestRecoverySnapshot = nil
         publishTask?.cancel()
         publishTask = nil
-        activeRunProbeTask?.cancel()
-        activeRunProbeTask = nil
-        activeRunProbeRunID = nil
-        activeRunProbeTicket = nil
+        cancelActiveRunProbe()
         revision &+= 1
         let generation = revision
         conversationStore.executionAuthorityVerified = false
@@ -171,11 +238,7 @@ extension NativeChatModel {
                 historyContentReadGeneration = nil
             }
             if generation == revision, !running {
-                if let savedAt = cachedHistoryDate {
-                    historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-                } else {
-                    historyReadActivity = .idle
-                }
+                finishIdleHistoryRead()
                 if needsAutomaticReconciliation {
                     scheduleAutomaticReconciliation()
                 }
@@ -300,6 +363,12 @@ extension NativeChatModel {
                     historyFresh = false
                 }
             }
+            if api.separatesRunAndHistory, snap.activeRunEvidence == .absent,
+               let receipt = activeTurnRecovery,
+               settleKeyedReceiptFromExactHistory(snap, receipt: receipt,
+                                                  pending: pendingSend) {
+                return
+            }
             if !api.separatesRunAndHistory {
                 conversationStore.executionAuthorityVerified = true
             }
@@ -340,11 +409,7 @@ extension NativeChatModel {
                     self.error = HermesErrorPresentation.userMessage(for: error)
                     preserveExecutionOnHistoryFailure(independentRunEvidence,
                                                       historyActiveRunID: serverHistoryActiveRunID)
-                    if let savedAt = cachedHistoryDate {
-                        historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-                    } else {
-                        historyReadActivity = .idle
-                    }
+                    finishIdleHistoryRead()
                     notice = pendingSend != nil
                         ? "上一条消息尚未确认送达，新消息会先保存在本机。"
                         : "网络暂时不可用，正在自动重试。"
@@ -355,11 +420,9 @@ extension NativeChatModel {
                     self.error = HermesErrorPresentation.userMessage(for: error)
                     preserveExecutionOnHistoryFailure(independentRunEvidence,
                                                       historyActiveRunID: serverHistoryActiveRunID)
-                    if let savedAt = cachedHistoryDate {
-                        historyReadActivity = .cached(savedAt: savedAt, syncing: false)
+                    finishIdleHistoryRead()
+                    if cachedHistoryDate != nil {
                         notice = "暂未更新历史，仍可撰写消息。"
-                    } else {
-                        historyReadActivity = .idle
                     }
                 }
             }
@@ -455,59 +518,6 @@ extension NativeChatModel {
             + tool.result.utf8.count + (tool.afterMessageID?.utf8.count ?? 0)
     }
 
-    @discardableResult
-    private func trimLoadedMessages() -> Bool {
-        let count = buffer.messages.count
-        var remainingBytes = loadedBytes
-        guard count > Self.maxLoadedMessages || remainingBytes > Self.maxLoadedBytes else { return false }
-
-        var toolBytesByAnchor: [String: Int] = [:]
-        for tool in buffer.tools {
-            if let anchor = tool.afterMessageID {
-                toolBytesByAnchor[anchor, default: 0] += Self.cost(tool)
-            }
-        }
-        var removedMessages = 0
-        while count - removedMessages > 1 &&
-              (count - removedMessages > Self.maxLoadedMessages ||
-               remainingBytes > Self.maxLoadedBytes) {
-            let oldest = buffer.messages[removedMessages]
-            remainingBytes -= Self.cost(oldest) + (toolBytesByAnchor[oldest.id] ?? 0)
-            removedMessages += 1
-        }
-        if removedMessages > 0 {
-            buffer.messages.removeFirst(removedMessages)
-            pruneOrphanedTools()
-        }
-
-        var removedTools = 0
-        remainingBytes = loadedBytes
-        if remainingBytes > Self.maxLoadedBytes && buffer.tools.count > 1 {
-            for tool in buffer.tools.dropLast() where remainingBytes > Self.maxLoadedBytes {
-                remainingBytes -= Self.cost(tool)
-                removedTools += 1
-            }
-            if removedTools > 0 { buffer.tools.removeFirst(removedTools) }
-        }
-        return removedMessages > 0 || removedTools > 0
-    }
-
-    private func pruneOrphanedTools() {
-        guard !buffer.tools.isEmpty else { return }
-        let visible = Set(buffer.messages.map(\.id))
-        let kept = buffer.tools.filter { tool in
-            guard let anchor = tool.afterMessageID else { return true }
-            return visible.contains(anchor)
-        }
-        if kept.count != buffer.tools.count { buffer.tools = kept }
-    }
-
-    private func historyPrefix(for snap: ChatSnapshot, source: ChatTranscript, preserve: Bool)
-        -> (messages: [ChatMessage], tools: [ChatTool]) {
-        ConversationStore.historyPrefix(for: snap, source: source, preserve: preserve,
-                                        confirmedHistoryEnd: confirmedHistoryEnd, isCached: cachedHistoryDate != nil)
-    }
-
     private func bindPlaceholderCandidates(in snap: ChatSnapshot) {
         guard !placeholderCandidates.isEmpty else { return }
         var remaining: [PlaceholderCandidate] = []
@@ -572,16 +582,15 @@ extension NativeChatModel {
                 return false
             }
         }
-        let archived: Bool
-        if let receipt, let historySettlement {
-            archived = archiveHistorySettledRun(receipt,
-                pages: historySettlement.pages, proof: historySettlement.proof)
-        } else if let receipt {
-            archived = archiveTerminalRun(receipt, output: output, userConfirmedEnded: userConfirmedEnded)
-        } else if let outcome {
-            archived = archiveObservedTerminalRun(runID: runID, outcome: outcome, output: output)
-        } else { archived = false }
-        guard archived else {
+        guard let store = draftStore else { return false }
+        let settlement = conversationStore.settleTerminal(
+            receipt: receipt, runID: runID, outcome: outcome,
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID),
+            scope: displayScope, sessionID: sessionID,
+            userConfirmedEnded: userConfirmedEnded,
+            historySettlement: historySettlement, to: store)
+        guard settlement.succeeded else {
+            recordLocalWrite(settlement, record: .runArchive)
             outboxStorageHealth = .degraded(reason: "run archive not saved")
             pauseQueueForRecovery()
             return false
@@ -593,8 +602,6 @@ extension NativeChatModel {
             pauseQueueForRecovery()
             return false
         }
-        guard clearAcceptedTurnRecovery() else { return false }
-        api.retireTerminalOutput(sessionID: sessionID, runID: runID)
         if verifiedStop {
             stopStatusPollTask?.cancel()
             stopStatusPollTask = nil
@@ -606,13 +613,6 @@ extension NativeChatModel {
             streamTask = nil
             if outcome == .cancelled || outcome == .interrupted { buffer.appendStopNotice() }
         }
-        conversationStore.detachArchivedProjection(runID: runID)
-        lastEventID = nil
-        streamID = nil
-        buffer.lastEventID = nil
-        buffer.terminal = true
-        unavailableRunStatusID = nil
-        reapedTransportRunID = nil
         clearApproval()
         clearClarify()
         if let historySettlement {
@@ -620,15 +620,10 @@ extension NativeChatModel {
         } else {
             confirmedHistoryEnd = nil
         }
-        latestRecoverySnapshot = nil
-        if let outcome { observedRun.observe(.settled(runID: runID, outcome: outcome)) }
-        else { observedRun = .none }
-        submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
+        guard retireRunPresentation(runID: runID, outcome: outcome) else { return false }
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         historyFresh = false
-        reconciling = false
         historyReadActivity = .idle
-        streamActivity = .detached
         if historySettlement == nil && (!restoreAutomaticQueue || outcome != .completed || uncertain) {
             pauseQueueForRecovery()
         }
@@ -659,18 +654,12 @@ extension NativeChatModel {
         guard let receipt = activeTurnRecovery, receipt.terminalStatus == nil,
               let archived = archivedRunReplies.first(where: { $0.runID == receipt.runID }),
               let proof = archived.historySettlement, archived.receipt == receipt,
-              api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID),
-              clearAcceptedTurnRecovery() else { return }
-        streamID = nil
-        lastEventID = nil
-        buffer.lastEventID = nil
-        buffer.terminal = true
-        unavailableRunStatusID = nil
-        reapedTransportRunID = nil
-        observedRun = .none
-        submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
+              api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID) else { return }
+        guard retireRunPresentation(runID: receipt.runID, outcome: nil,
+                                    retireTransportEvidence: false,
+                                    detachArchivedProjection: false,
+                                    resetReconciliation: false) else { return }
         confirmedHistoryEnd = nil
-        latestRecoverySnapshot = nil
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         historyFresh = false
         clearRecoveryPauseAfterQueueProof()
@@ -683,84 +672,18 @@ extension NativeChatModel {
     @discardableResult
     private func displayUnverifiedHistory(_ snap: ChatSnapshot) -> Bool {
         guard canDisplayUnverifiedHistory else { return false }
-        let existing = buffer.messages
-        let oldTail = existing.last?.sourceIndex
-        if let oldTail {
-            guard snap.rawMessageEndIndex > oldTail else { return false }
-            let oldByIndex = Dictionary(existing.compactMap { message in
-                message.sourceIndex.map { ($0, message.id) }
-            }, uniquingKeysWith: { first, _ in first })
-            let newByIndex = Dictionary(snap.messages.compactMap { message in
-                message.sourceIndex.map { ($0, message.id) }
-            }, uniquingKeysWith: { first, _ in first })
-            guard snap.messages.allSatisfy({ message in
-                guard let index = message.sourceIndex, let oldID = oldByIndex[index] else { return true }
-                return oldID == message.id
-            }), existing.allSatisfy({ message in
-                guard let index = message.sourceIndex, index >= snap.olderOffset else { return true }
-                return newByIndex[index] == message.id
-            }) else { return false }
+        switch conversationStore.applyUnverifiedHistory(
+            snap, currentOffset: olderOffset, maxMessages: Self.maxLoadedMessages) {
+        case .rejected:
+            return false
+        case .unchanged:
+            return true
+        case .applied(let applied):
+            olderOffset = applied.olderOffset
+            olderLimitReached = applied.olderLimitReached
+            flush()
+            return true
         }
-        let contiguous = oldTail.map { snap.olderOffset <= $0 + 1 } ?? false
-        let prefix = contiguous ? existing.filter { ($0.sourceIndex ?? Int.max) < snap.olderOffset } : []
-        let prefixIDs = Set(prefix.map(\.id))
-        let incomingIDs = Set(snap.tools.map(\.id))
-        let prefixTools = buffer.tools.filter { tool in
-            !incomingIDs.contains(tool.id) && tool.afterMessageID.map { prefixIDs.contains($0) } == true
-        }
-        let messages = prefix + snap.messages
-        let tools = prefixTools + snap.tools
-        let messagesChanged = buffer.messages != messages
-        let toolsChanged = buffer.tools != tools
-        let newOffset = prefix.isEmpty ? snap.olderOffset : min(olderOffset, snap.olderOffset)
-        guard messagesChanged || toolsChanged || buffer.usage != snap.usage ||
-              olderOffset != newOffset || cachedHistoryDate != nil else { return true }
-        if messagesChanged { buffer.messages = messages }
-        if toolsChanged { buffer.tools = tools }
-        if buffer.usage != snap.usage { buffer.usage = snap.usage }
-        olderOffset = newOffset
-        _ = trimLoadedMessages()
-        if let first = buffer.messages.first?.sourceIndex {
-            olderOffset = max(olderOffset, first)
-        }
-        if cachedHistoryDate != nil { historyReadActivity = .idle }
-        flush()
-        return true
-    }
-
-    private func applyHistoryContent(_ snap: ChatSnapshot, preserveLoadedOlder: Bool)
-        -> (messages: [ChatMessage], tools: [ChatTool]) {
-        let wasCached = cachedHistoryDate != nil
-        let previousOffset = olderOffset
-        var windowTrimmed = false
-        let carriedNotices = buffer.notices
-        let keepsAccumulator = !wasCached && lastEventID != nil && snap.activeStreamID != nil
-            && snap.activeStreamID == streamID && !buffer.terminal
-        let (earlierMessages, earlierTools) = historyPrefix(for: snap, source: buffer,
-                                                            preserve: preserveLoadedOlder)
-        if wasCached || lastEventID == nil || snap.activeStreamID == nil || snap.activeStreamID != streamID || buffer.terminal {
-            cancelCheckpointEncoding()
-            let previousUsage = wasCached ? nil : buffer.usage
-            let wasTerminal = buffer.terminal
-            buffer = ChatTranscript()
-            buffer.notices = carriedNotices
-            buffer.usage = previousUsage
-            buffer.messages = earlierMessages + snap.messages
-            buffer.tools = earlierTools + snap.tools
-            windowTrimmed = trimLoadedMessages()
-            if wasTerminal { buffer.terminal = true }
-            lastEventID = nil
-        }
-        buffer.usage = buffer.usage?.merging(snap.usage) ?? snap.usage
-        olderOffset = !earlierMessages.isEmpty || keepsAccumulator ? min(previousOffset, snap.olderOffset) : snap.olderOffset
-        if windowTrimmed, let first = buffer.messages.first?.sourceIndex {
-            olderOffset = max(olderOffset, first)
-        }
-        if buffer.messages.count < Self.maxLoadedMessages { olderLimitReached = false }
-        readOnly = snap.readOnly
-        sessionModel = snap.model
-        sessionProvider = snap.modelProvider
-        return (earlierMessages, earlierTools)
     }
 
     private func syncIdleHistoryPage(generation: UInt, preserveLoadedOlder: Bool) async {
@@ -772,20 +695,16 @@ extension NativeChatModel {
             guard page.sessionID == sessionID else {
                 throw ChatCoreError.malformed("history session mismatch")
             }
-            let (earlierMessages, earlierTools) = applyHistoryContent(page, preserveLoadedOlder: preserveLoadedOlder)
-            confirmedHistoryEnd = page.rawMessageEndIndex
+            let synchronized = conversationStore.synchronize(
+                page, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil,
+                activeRunID: streamID, previousOffset: olderOffset,
+                olderLimitReached: olderLimitReached, maxMessages: Self.maxLoadedMessages)
+            let record = synchronized.record
+            olderOffset = synchronized.applied.olderOffset
+            olderLimitReached = synchronized.applied.olderLimitReached
             bindPlaceholderCandidates(in: page)
-            var record = ChatHistoryRecord(snapshot: page)
-            if !earlierMessages.isEmpty {
-                record.messages.insert(contentsOf: earlierMessages, at: 0)
-                record.tools.insert(contentsOf: earlierTools, at: 0)
-                record.olderOffset = olderOffset
-            }
-            confirmedHistory = record
             historyStore?.schedule(record)
             retireSynchronizedArchives(in: page)
-            if !archivedRunReplies.isEmpty { confirmedHistoryEnd = nil }
-            historyFresh = true
             historyLoadFailurePending = false
             authenticationReported = false
             error = nil
@@ -809,7 +728,7 @@ extension NativeChatModel {
     }
 
     private func settleObservedAbsentRun() {
-        guard observedRun.isUnknown, activeTurnRecovery == nil,
+        guard activeTurnRecovery == nil,
               pendingSend == nil, streamID == nil else { return }
         switch observedRun {
         case .unknown(let value):
@@ -818,8 +737,10 @@ extension NativeChatModel {
             } else {
                 observedRun = .none
             }
+        case .active(_):
+            observedRun = .none
         default:
-            return
+            break
         }
     }
 
@@ -929,7 +850,13 @@ extension NativeChatModel {
         }
         latestRecoverySnapshot = snap
         unavailableRunStatusID = nil
-        let (earlierMessages, earlierTools) = applyHistoryContent(snap, preserveLoadedOlder: preserveLoadedOlder)
+        let synchronized = conversationStore.synchronize(
+            snap, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil,
+            activeRunID: streamID, previousOffset: olderOffset,
+            olderLimitReached: olderLimitReached, maxMessages: Self.maxLoadedMessages)
+        let record = synchronized.record
+        olderOffset = synchronized.applied.olderOffset
+        olderLimitReached = synchronized.applied.olderLimitReached
         streamID = snap.activeStreamID
         if snap.activeRunEvidence != .unknown, incompletePendingControlsRunID != snap.activeStreamID {
             incompletePendingControlsRunID = nil
@@ -939,7 +866,9 @@ extension NativeChatModel {
         historyFresh = true
         switch snap.activeRunEvidence {
         case .absent:
-            if activeTurnRecovery?.terminalStatus == nil { observedRun.observe(.none) }
+            if activeTurnRecovery?.terminalStatus == nil {
+                observedRun.observe(.none)
+            }
         case .active(let runID):
             observedRun.observe(.active(runID: runID))
         case .unknown:
@@ -952,7 +881,6 @@ extension NativeChatModel {
             localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable && !stageCleanupFailed {
             outboxStorageHealth = .ok
         }
-        confirmedHistoryEnd = snap.rawMessageEndIndex
         bindPlaceholderCandidates(in: snap)
         if let pending = pendingSend, !submitting {
             switch pending.resolution(in: snap) {
@@ -1027,16 +955,8 @@ extension NativeChatModel {
         authenticationReported = false
         historyReadActivity = .idle
         streamActivity = snap.activeStreamID == nil ? .detached : .streaming(connected: false)
-        var record = ChatHistoryRecord(snapshot: snap)
-        if !earlierMessages.isEmpty {
-            record.messages.insert(contentsOf: earlierMessages, at: 0)
-            record.tools.insert(contentsOf: earlierTools, at: 0)
-            record.olderOffset = olderOffset
-        }
-        confirmedHistory = record
         historyStore?.schedule(record)
         retireSynchronizedArchives(in: snap)
-        if !archivedRunReplies.isEmpty { confirmedHistoryEnd = nil }
         flush()
     }
 
@@ -1110,11 +1030,8 @@ extension NativeChatModel {
                 if DispatchTime.now().uptimeNanoseconds - began >= 20_000_000_000 {
                     self.automaticRecoveryQuiet = false
                 }
-                guard !self.suspended, !self.authenticationRequired, !self.stopping,
-                      (self.activeTurnRecovery?.runID == runID ||
-                       (runID != nil && self.activeTurnRecovery == nil)),
-                      (self.pendingSend?.id == pendingID ||
-                       (pendingID != nil && self.pendingSend == nil)) else { return }
+                guard self.stillOwnsReconciliation(ticket: ticket, runID: runID,
+                                                   pendingID: pendingID) else { return }
                 if self.running || !self.needsAutomaticReconciliation { return }
                 if self.pendingAbsent && self.activeTurnRecovery == nil { return }
                 if self.error != nil && !self.historyLoadFailurePending &&
@@ -1143,19 +1060,11 @@ extension NativeChatModel {
                 } else {
                     failures = 0
                 }
-                guard !Task.isCancelled, self.automaticReconciliationTicket == ticket,
-                      !self.suspended, !self.authenticationRequired, !self.stopping,
-                      (self.activeTurnRecovery?.runID == runID ||
-                       (runID != nil && self.activeTurnRecovery == nil)),
-                      (self.pendingSend?.id == pendingID ||
-                       (pendingID != nil && self.pendingSend == nil)) else { return }
+                guard self.stillOwnsReconciliation(ticket: ticket, runID: runID,
+                                                   pendingID: pendingID) else { return }
                 if let probe = self.activeRunProbeTask { await probe.value }
-                guard !Task.isCancelled, self.automaticReconciliationTicket == ticket,
-                      !self.suspended, !self.stopping, !self.authenticationRequired,
-                      (self.activeTurnRecovery?.runID == runID ||
-                       (runID != nil && self.activeTurnRecovery == nil)),
-                      (self.pendingSend?.id == pendingID ||
-                       (pendingID != nil && self.pendingSend == nil)) else { return }
+                guard self.stillOwnsReconciliation(ticket: ticket, runID: runID,
+                                                   pendingID: pendingID) else { return }
                 #if !canImport(SwiftUI)
                 let now = DispatchTime.now().uptimeNanoseconds
                 if !self.usesProtectedRunArchive, self.activeTurnRecovery != nil && !self.running && self.error == nil,
@@ -1190,6 +1099,16 @@ extension NativeChatModel {
                 attempt += 1
             }
         }
+    }
+
+    private func stillOwnsReconciliation(ticket: UUID, runID: String?,
+                                         pendingID: String?) -> Bool {
+        !Task.isCancelled && automaticReconciliationTicket == ticket &&
+            !suspended && !authenticationRequired && !stopping &&
+            (activeTurnRecovery?.runID == runID ||
+             (runID != nil && activeTurnRecovery == nil)) &&
+            (pendingSend?.id == pendingID ||
+             (pendingID != nil && pendingSend == nil))
     }
 
     func probeAcceptedRun(_ receipt: ActiveTurnRecovery) {
@@ -1368,14 +1287,11 @@ extension NativeChatModel {
                         continue
                     }
                     self.retireSynchronizedArchives(in: snap)
-                    self.confirmedHistoryEnd = self.archivedRunReplies.isEmpty ? snap.rawMessageEndIndex : nil
-                    var record = ChatHistoryRecord(snapshot: snap)
-                    record.messages = self.buffer.messages
-                    record.tools = self.buffer.tools
-                    record.olderOffset = self.olderOffset
-                    self.confirmedHistory = record
+                    let record = self.conversationStore.recordProjectedHistory(
+                        snap, transcript: self.buffer, olderOffset: self.olderOffset,
+                        fresh: self.archivedRunReplies.isEmpty)
                     self.historyStore?.schedule(record)
-                    self.historyFresh = self.archivedRunReplies.isEmpty
+                    self.historyFresh = self.conversationStore.historyFresh
                     self.flush()
                     if self.archivedRunReplies.isEmpty { return }
                 } catch {
@@ -1391,8 +1307,9 @@ extension NativeChatModel {
     func flush() {
         publishTask?.cancel()
         publishTask = nil
-        transcript = conversationStore.projectedPresentation()
-        reasoning = buffer.reasoning
+        let conversation = conversationPresentation
+        transcript = conversation.transcript
+        reasoning = conversation.transcript.reasoning
         scheduleArchiveBackfill()
     }
 
@@ -1452,23 +1369,24 @@ extension NativeChatModel {
                             self.notice = nil
                             self.error = nil
                         }
-                        let prefix: (messages: [ChatMessage], tools: [ChatTool])
+                        var prefix: (messages: [ChatMessage], tools: [ChatTool]) = ([], [])
                         if frame.event == "done" {
                             let snapshot = try ChatSnapshot(data: Data(frame.data.utf8))
                             guard snapshot.sessionID == self.sessionID else { throw ChatCoreError.malformed("done session mismatch") }
-                            prefix = self.historyPrefix(for: snapshot, source: self.buffer, preserve: true)
+                            prefix = self.conversationStore.applyHistoryPrefix(for: snapshot, preserve: true)
                         } else { prefix = ([], []) }
                         try self.buffer.apply(frame)
                         if !prefix.messages.isEmpty {
                             self.buffer.messages.insert(contentsOf: prefix.messages, at: 0)
                             self.buffer.tools.insert(contentsOf: prefix.tools, at: 0)
-                            self.trimLoadedMessages()
+                            self.conversationStore.trim(
+                                maxMessages: Self.maxLoadedMessages,
+                                maxBytes: Self.maxLoadedBytes,
+                                olderOffset: &self.olderOffset)
                         }
-                        self.lastEventID = self.buffer.lastEventID
                         if frame.event == "replay_truncated" {
                             self.cancelCheckpointEncoding()
                             self.lastEventID = nil
-                            self.buffer.lastEventID = nil
                             _ = self.draftStore?.saveCheckpoint(nil)
                             self.observedRun.observe(.unknown(runID: self.streamID ?? active))
                             self.pauseQueueForRunRecovery()
@@ -1777,10 +1695,7 @@ extension NativeChatModel {
         guard !loading, !syncing else { return }
         publishTask?.cancel()
         publishTask = nil
-        activeRunProbeTask?.cancel()
-        activeRunProbeTask = nil
-        activeRunProbeRunID = nil
-        activeRunProbeTicket = nil
+        cancelActiveRunProbe()
         revision &+= 1
         streamTask?.cancel()
         streamTask = nil
@@ -1816,11 +1731,7 @@ extension NativeChatModel {
         streamTask = nil
         stopStatusPollTask = nil
         stopStatusPollTicket = nil
-        if let savedAt = cachedHistoryDate {
-            historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-        } else {
-            historyReadActivity = .idle
-        }
+        finishIdleHistoryRead()
         if streamActivity != .detached && !stopping {
             streamActivity = .streaming(connected: false)
         }

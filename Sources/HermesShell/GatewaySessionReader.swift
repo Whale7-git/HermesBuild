@@ -37,22 +37,11 @@ enum GatewaySessionReader {
         var seen = Set<String>()
         let size = GatewaySessionPaging.pageSize
         var filteredPages = 0
-        var requestsSpent = 0
-        var page = 0
 
-        while true {
+        for page in 0..<GatewaySessionPaging.maxRequests {
             try Task.checkCancellation()
-
-            guard requestsSpent < GatewaySessionPaging.maxRequests else {
-                throw APIError.http(
-                    429,
-                    "会话列表加载超时，请稍后重试")
-            }
-            requestsSpent += 1
-
             var request = try requests.sessions(limit: size, offset: page * size)
             request.timeoutInterval = GatewaySessionPaging.pageTimeout
-            page += 1
             let data = try await load(request)
 
             let decoded = try await Task.detached(priority: .userInitiated) {
@@ -87,5 +76,6 @@ enum GatewaySessionReader {
                 throw GatewayDecodeError.malformed("会话列表加载未完成，请刷新重试")
             }
         }
+        throw APIError.http(429, "会话列表加载超时，请稍后重试")
     }
 }

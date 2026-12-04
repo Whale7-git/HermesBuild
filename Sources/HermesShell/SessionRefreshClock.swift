@@ -5,9 +5,7 @@ final class SessionRefreshClock {
     private let lock = NSLock()
     private var cache: [String: Date] = [:]
 
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     func lastSuccess(scope: String) -> Date? {
         guard !scope.isEmpty else { return nil }
@@ -37,14 +35,9 @@ final class SessionRefreshClock {
         defaults.removeObject(forKey: key(scope))
     }
 
-    func clearAll() {
-        lock.lock()
-        defer { lock.unlock() }
-        for scope in cache.keys { defaults.removeObject(forKey: key(scope)) }
-        cache = [:]
-    }
-
     private func key(_ scope: String) -> String {
-        "Hermes.sessionRefresh.lastSuccess." + Data(scope.utf8).base64EncodedString()
+        let parts = scope.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return "Hermes.sessionRefresh.lastSuccess." + Data(scope.utf8).base64EncodedString() }
+        return ScopedKey.refreshClock(scope: StorageScope(instanceID: String(parts[0]), accountScope: String(parts[1])))
     }
 }

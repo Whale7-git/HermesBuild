@@ -104,18 +104,14 @@ final class ImageRatioStore {
         session + "\u{1f}" + path
     }
 
-    private static func digest(_ value: String) -> String {
-        var first: UInt64 = 14695981039346656037
-        var second: UInt64 = 7809847782465536322
-        for byte in Data(value.utf8) {
-            first = (first ^ UInt64(byte)) &* 1099511628211
-            second = (second ^ UInt64(byte)) &* 14029467366897019727
-        }
-        return String(format: "%016llx%016llx", first, second)
-    }
-
     private func fileURL(scope: String) -> URL {
-        directory.appendingPathComponent(Self.digest(scope) + ".json")
+        let parts = scope.split(separator: "|", maxSplits: 1,
+                                omittingEmptySubsequences: false)
+        let identity = parts.count == 2
+            ? ScopedKey.imageRatio(scope: StorageScope(
+                instanceID: String(parts[0]), accountScope: String(parts[1])))
+            : ScopedKey.legacyDigest(Data(scope.utf8))
+        return directory.appendingPathComponent(identity + ".json")
     }
 
     // MARK: - 读

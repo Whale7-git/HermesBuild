@@ -45,12 +45,12 @@ enum GatewayDecode {
     // MARK: - 1) 会话列表
 
     static func sessions(_ data: Data) throws -> [SessionSummary] {
-        try sessions(root: gatewayRoot(data, what: "会话列表"))
+        try sessions(root: GatewayJSON.root(data, what: "会话列表"))
     }
 
     static func sessions(root: [String: Any]) throws -> [SessionSummary] {
         if let error = root["error"], !(error is NSNull) {
-            throw GatewayDecodeError.server(gatewayString(error) ?? "会话列表读取失败")
+            throw GatewayDecodeError.server(GatewayJSON.string(error) ?? "会话列表读取失败")
         }
         guard let list = root["data"] as? [Any] else {
             throw GatewayDecodeError.missingArray("会话列表 data")
@@ -67,17 +67,17 @@ enum GatewayDecode {
             let startedAt = gatewayNumber(row["started_at"])
             result.append(SessionSummary(
                 sessionId: id,
-                title: gatewayString(row["title"]),
+                title: GatewayJSON.string(row["title"]),
                 updatedAt: gatewayNumber(row["last_active"]) ?? startedAt,
                 createdAt: startedAt,
                 messageCount: gatewayInt(row["message_count"]),
                 profile: nil,
-                source: gatewayString(row["source"]),
+                source: GatewayJSON.string(row["source"]),
                 archived: gatewayBool(row["archived"]),
                 pinned: gatewayBool(row["pinned"]),
-                preview: gatewayString(row["preview"]),
+                preview: GatewayJSON.string(row["preview"]),
                 isStreaming: nil,
-                model: gatewayString(row["model"]),
+                model: GatewayJSON.string(row["model"]),
                 workspace: nil))
         }
         return result
@@ -161,12 +161,7 @@ enum GatewayDecode {
                 continue
             }
 
-            guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]),
-                  let text = String(data: data, encoding: .utf8) else {
-                incomplete = true
-                continue
-            }
-            let mapped = GatewayEventMap.map(SSEFrame(event: "message", data: text, id: nil))
+            let mapped = GatewayEventMap.map(SSEFrame(event: "message", data: "", id: nil), body: body)
             guard mapped.count == 1 else {
                 incomplete = true
                 continue
@@ -183,9 +178,9 @@ enum GatewayDecode {
                          runStatusUnknown: Bool = false,
                          pendingControls: GatewayPendingControlSnapshot? = nil,
                          unavailableRunID: String? = nil) throws -> ChatSnapshot {
-        let root = try gatewayRoot(data, what: "会话消息")
+        let root = try GatewayJSON.root(data, what: "会话消息")
         if let error = root["error"], !(error is NSNull) {
-            throw GatewayDecodeError.server(gatewayString(error) ?? "会话消息读取失败")
+            throw GatewayDecodeError.server(GatewayJSON.string(error) ?? "会话消息读取失败")
         }
         guard let list = root["data"] as? [Any] else {
             throw GatewayDecodeError.missingArray("会话消息 data")
@@ -204,7 +199,7 @@ enum GatewayDecode {
             guard let row = raw as? [String: Any] else { continue }
             if sessionID == nil { sessionID = gatewayIdentifier(row["session_id"]) }
 
-            let role = gatewayString(row["role"])?.lowercased() ?? ""
+            let role = GatewayJSON.string(row["role"])?.lowercased() ?? ""
             guard !role.isEmpty else { continue }
 
             var out: [String: Any] = ["role": role]
@@ -216,7 +211,7 @@ enum GatewayDecode {
             if let attachments = row["attachments"], !(attachments is NSNull) {
                 out["attachments"] = attachments
             }
-            if let kind = gatewayString(row["display_kind"]) { out["display_kind"] = kind }
+            if let kind = GatewayJSON.string(row["display_kind"]) { out["display_kind"] = kind }
 
             if role == "assistant" {
                 pendingCalls.removeAll(keepingCapacity: true)
@@ -230,8 +225,8 @@ enum GatewayDecode {
                 for (callIndex, rawCall) in calls.enumerated() {
                     guard let call = rawCall as? [String: Any] else { continue }
                     let function = call["function"] as? [String: Any] ?? [:]
-                    let name = gatewayString(function["name"])
-                        ?? gatewayString(call["name"]) ?? "Tool"
+                    let name = GatewayJSON.string(function["name"])
+                        ?? GatewayJSON.string(call["name"]) ?? "Tool"
                     let args = gatewayArguments(function["arguments"] ?? call["args"])
                     let callID = gatewayIdentifier(call["id"])
                         ?? gatewayIdentifier(call["tool_call_id"])
@@ -251,7 +246,7 @@ enum GatewayDecode {
             }
 
             if role == "tool" {
-                let name = gatewayString(row["tool_name"]) ?? gatewayString(row["name"])
+                let name = GatewayJSON.string(row["tool_name"]) ?? GatewayJSON.string(row["name"])
                 var callID = gatewayIdentifier(row["tool_call_id"]) ?? gatewayIdentifier(row["tid"])
                 var unlinked = false
                 if let explicitID = callID, let name {
@@ -298,8 +293,8 @@ enum GatewayDecode {
         if let active = activeRunID ?? serverActiveRunID {
             session["active_stream_id"] = active
         }
-        if let model = gatewayString(root["model"]), !model.isEmpty { session["model"] = model }
-        if let provider = gatewayString(root["model_provider"]), !provider.isEmpty {
+        if let model = GatewayJSON.string(root["model"]), !model.isEmpty { session["model"] = model }
+        if let provider = GatewayJSON.string(root["model_provider"]), !provider.isEmpty {
             session["model_provider"] = provider
         }
 
@@ -318,7 +313,7 @@ enum GatewayDecode {
         }
         guard list.count == 1,
               let entry = list.first as? [String: Any],
-              let id = gatewayString(entry["id"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+              let id = GatewayJSON.string(entry["id"])?.trimmingCharacters(in: .whitespacesAndNewlines)
         else {
             return false
         }
@@ -328,24 +323,30 @@ enum GatewayDecode {
 
 // MARK: - 宽松取值
 
-private func gatewayRoot(_ data: Data, what: String) throws -> [String: Any] {
-    guard let object = try? JSONSerialization.jsonObject(with: data) else {
-        throw GatewayDecodeError.malformed("\(what)不是合法 JSON")
+enum GatewayJSON {
+    static func object(_ data: Data) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
-    guard let root = object as? [String: Any] else {
-        throw GatewayDecodeError.notObject(what)
+
+    static func root(_ data: Data, what: String) throws -> [String: Any] {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
+            throw GatewayDecodeError.malformed("\(what)不是合法 JSON")
+        }
+        guard let root = object as? [String: Any] else {
+            throw GatewayDecodeError.notObject(what)
+        }
+        return root
     }
-    return root
+
+    static func string(_ value: Any?) -> String? {
+        guard let value, !(value is NSNull) else { return nil }
+        if let text = value as? String { return text }
+        if let number = value as? NSNumber { return number.stringValue }
+        return nil
+    }
 }
 
-private func gatewayString(_ value: Any?) -> String? {
-    guard let value, !(value is NSNull) else { return nil }
-    if let text = value as? String { return text }
-    if let number = value as? NSNumber { return number.stringValue }
-    return nil
-}
-
-private func gatewayIdentifier(_ value: Any?) -> String? {
+func gatewayIdentifier(_ value: Any?) -> String? {
     guard let value, !(value is NSNull) else { return nil }
     if let text = value as? String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

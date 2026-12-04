@@ -24,17 +24,16 @@ final class RecoveryNetworkWakeup: ObservableObject {
 
 struct RootView: View {
     @EnvironmentObject var app: AppState
-    @AppStorage("hermesAppearance") private var appearance = "system"
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage("hermesAppearance") private var appearance = "system"
     @State private var sidebarOpen = false
     @GestureState private var sidebarGesture = ChatDrawerGestureState()
     @State private var foregroundListPolicy = ForegroundListRefreshPolicy()
     @StateObject private var recoveryNetworkWakeup = RecoveryNetworkWakeup()
     @State private var drawerGestureOwner = RootDrawerGestureOwnership()
     @State private var textSelectionOwners = Set<ObjectIdentifier>()
-    private var textSelectionActive: Bool { !textSelectionOwners.isEmpty }
     @State private var sessionBackOwner = RootPageGestureOwnership()
     @State private var browserBackOwner = RootPageGestureOwnership()
     @State private var browserOpen = false
@@ -50,6 +49,7 @@ struct RootView: View {
     @State private var taskCenterScope: String?
     @State private var pendingTaskSheetSelection: (scope: String, sessionID: String)?
     @GestureState private var sessionBackDrag = RootPageGestureState()
+    @GestureState private var browserBackDrag = RootPageGestureState()
     @StateObject private var unifiedCenter = UnifiedSessionModel()
     @State private var unifiedQuery = ""
     @State private var unifiedTaskQuery = ""
@@ -59,47 +59,41 @@ struct RootView: View {
     @State private var unifiedTaskScrollIndex = 0
     @State private var unifiedFilter = 0
     @State private var unifiedSection = 0
-    private var browserAllInstances: Bool { browserRoute.last == .all }
-    private var browserFromSingle: Bool { browserRoute.count > 1 }
-    private var navigationGesturesAllowed: Bool {
-        RootNavigationModalPolicy.allowsGesture(taskCenterPresented: taskCenterPresented,
-            settingsPresented: app.showSettings, needsLogin: app.needsLogin)
-            && scenePhase == .active && settlingPage == nil
-    }
-    @GestureState private var browserBackDrag = RootPageGestureState()
     @State private var homeText = ""
     @State private var homeFocused = false
     @State private var homeSelectedModel: ModelOption?
     @State private var homeModelPickerOpen = false
     @State private var boundHomeDraft: (scope: String, store: ChatDraftStore)?
+    @AppStorage("chatReturnSends") private var homeReturnSends = true
+    @State private var homeComposing = false
+    @State private var homeStorageWarning = false
 
+    private var textSelectionActive: Bool { !textSelectionOwners.isEmpty }
+    private var browserAllInstances: Bool { browserRoute.last == .all }
+    private var browserFromSingle: Bool { browserRoute.count > 1 }
     private var homeScope: String { app.historyInstanceID + "|" + app.historyAccountScope }
-
+    private var navigationGesturesAllowed: Bool {
+        RootNavigationModalPolicy.allowsGesture(taskCenterPresented: taskCenterPresented,
+            settingsPresented: app.showSettings, needsLogin: app.needsLogin)
+            && scenePhase == .active && settlingPage == nil
+    }
     private var unifiedBrowseIdentity: String {
         app.instances.map { instance in
-            let endpoint = ChatHistoryIdentity.instanceID(id: instance.id,
-                                                          baseURL: instance.baseURL)
+            let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
             let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
             return [instance.id.uuidString, endpoint, account]
                 .map { "\($0.utf8.count):\($0)" }.joined()
         }.joined(separator: "|")
     }
-
     private var homeDraftStore: ChatDraftStore {
-        let instanceID = app.historyInstanceID
-        let accountScope = app.historyAccountScope
-        let id = "__home-composer__"
-        return ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-            sessionID: id, fileStore: LocalDataFileStore(
-                instanceID: instanceID, accountScope: accountScope, sessionID: id))
+        SessionStorageBundle(instanceID: app.historyInstanceID,
+            accountScope: app.historyAccountScope, sessionID: "__home-composer__").draftStore
     }
 
     private func drawerWidth(_ width: CGFloat) -> CGFloat { min(340, width * 0.86) }
-
     private func reveal(width: CGFloat) -> CGFloat {
-        CGFloat(ChatDrawerInteraction.reveal(width: Double(drawerWidth(width)),
-                                              open: sidebarOpen,
-                                              translation: textSelectionActive ? 0 : sidebarGesture.translation))
+        CGFloat(ChatDrawerInteraction.reveal(width: Double(drawerWidth(width)), open: sidebarOpen,
+            translation: textSelectionActive ? 0 : sidebarGesture.translation))
     }
 
     var body: some View {
@@ -107,14 +101,10 @@ struct RootView: View {
             .preferredColorScheme(appearance == "light" ? .light : (appearance == "dark" ? .dark : nil))
             .overlay {
                 if scenePhase != .active {
-                    AppTheme.canvas
-                        .ignoresSafeArea()
-                        .overlay {
-                            Image(systemName: "lock.shield")
-                                .font(.system(size: 34, weight: .light))
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityHidden(true)
+                    AppTheme.canvas.ignoresSafeArea().overlay {
+                        Image(systemName: "lock.shield").font(.system(size: 34, weight: .light))
+                            .foregroundStyle(.secondary)
+                    }.accessibilityHidden(true)
                 }
             }
             .animation(nil, value: scenePhase)
@@ -123,45 +113,26 @@ struct RootView: View {
                 synchronizeConversationVisibility()
             }
             .onChange(of: sidebarOpen) { _, _ in
-                drawerGestureOwner.cancelled()
-                synchronizeConversationVisibility()
+                drawerGestureOwner.cancelled(); synchronizeConversationVisibility()
             }
             .onChange(of: browserOpen) { _, _ in
-                cancelNavigationGestures()
-                synchronizeConversationVisibility()
+                cancelNavigationGestures(); synchronizeConversationVisibility()
             }
             .onChange(of: browserSessionOpen) { _, _ in
-                cancelNavigationGestures()
-                synchronizeConversationVisibility()
+                cancelNavigationGestures(); synchronizeConversationVisibility()
             }
             .onChange(of: taskCenterPresented) { _, _ in
-                cancelNavigationGestures()
-                synchronizeConversationVisibility()
+                cancelNavigationGestures(); synchronizeConversationVisibility()
             }
             .onChange(of: app.showSettings) { _, shown in
-                if shown {
-                    cancelNavigationGestures()
-                    taskCenterPresented = false
-                }
+                if shown { cancelNavigationGestures(); taskCenterPresented = false }
                 synchronizeConversationVisibility()
             }
             .onChange(of: app.needsLogin) { _, shown in
-                if shown {
-                    cancelNavigationGestures()
-                    taskCenterPresented = false
-                }
+                if shown { cancelNavigationGestures(); taskCenterPresented = false }
                 synchronizeConversationVisibility()
             }
-            .onChange(of: unifiedBrowseIdentity) { _, _ in
-                unifiedQuery = ""
-                unifiedTaskQuery = ""
-                unifiedFilter = 0
-                unifiedSessionScrollAnchor = nil
-                unifiedTaskScrollAnchor = nil
-                unifiedSessionScrollIndex = 0
-                unifiedTaskScrollIndex = 0
-                unifiedCenter.cancel()
-            }
+            .onChange(of: unifiedBrowseIdentity) { _, _ in resetUnifiedBrowsing() }
             .onChange(of: homeScope) { _, _ in
                 if taskCenterPresented { taskCenterPresented = false }
                 cancelNavigationGestures()
@@ -170,64 +141,31 @@ struct RootView: View {
                 cancelNavigationGestures()
                 if UnifiedBrowserPresentation.shouldRetireBrowserForNewDraft(
                     browserOpen: browserOpen, browserSessionOpen: browserSessionOpen,
-                    currentSessionID: current) {
-                    browserSessionOpen = false
-                    browserOpen = false
-                    browserRoute = []
-                }
+                    currentSessionID: current) { closeBrowser() }
                 synchronizeConversationVisibility()
             }
             .onAppear { synchronizeConversationVisibility() }
             .onDisappear { cancelNavigationGestures() }
-            .sheet(isPresented: $taskCenterPresented, onDismiss: {
-                let pending = pendingTaskSheetSelection
-                pendingTaskSheetSelection = nil
-                taskCenterScope = nil
-                cancelNavigationGestures()
-                if let pending,
-                   RootTaskSheetNavigation.canOpen(
-                       pendingScope: pending.scope, currentScope: homeScope,
-                       sessionAvailable: app.sessions.contains(where: {
-                           $0.sessionId == pending.sessionID
-                       })),
-                   let session = app.sessions.first(where: {
-                       $0.sessionId == pending.sessionID
-                   }) {
-                    browserSessionOpen = false
-                    browserOpen = false
-                    browserRoute = []
-                    sidebarOpen = false
-                    app.openSession(session)
-                }
-            }) {
-                SessionTaskCenterView(
-                    sessions: app.sessions,
-                    summaries: app.visibleTaskSummaries,
+            .sheet(isPresented: $taskCenterPresented, onDismiss: finishTaskCenter) {
+                SessionTaskCenterView(sessions: app.sessions, summaries: app.visibleTaskSummaries,
                     acknowledgements: app.acknowledgedTaskEntries,
                     onSelect: { session in
                         guard taskCenterScope == homeScope,
-                              app.sessions.contains(where: {
-                                  $0.sessionId == session.sessionId
-                              }) else {
-                            taskCenterPresented = false
-                            return
-                        }
+                              app.sessions.contains(where: { $0.sessionId == session.sessionId })
+                        else { taskCenterPresented = false; return }
                         pendingTaskSheetSelection = (
                             scope: homeScope, sessionID: session.sessionId)
                         taskCenterPresented = false
                     },
-                    onAcknowledge: { sessionID, signal in
-                        guard taskCenterScope == homeScope else { return }
-                        app.acknowledgeTask(sessionID: sessionID, signal: signal)
+                    onAcknowledge: { id, signal in
+                        if taskCenterScope == homeScope { app.acknowledgeTask(sessionID: id, signal: signal) }
                     },
-                    onUndo: { acknowledgement in
-                        guard taskCenterScope == homeScope else { return }
-                        app.undoTaskAcknowledgement(acknowledgement)
-                    }
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(AppTheme.radiusSheet)
+                    onUndo: { ack in
+                        if taskCenterScope == homeScope { app.undoTaskAcknowledgement(ack) }
+                    })
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(AppTheme.radiusSheet)
             }
     }
 
@@ -236,158 +174,50 @@ struct RootView: View {
             let width = drawerWidth(geometry.size.width)
             let exposed = reveal(width: geometry.size.width)
             let progress = width > 0 ? exposed / width : 0
-            let topInset = geometry.safeAreaInsets.top
-            let bottomInset = geometry.safeAreaInsets.bottom
-            let fullHeight = geometry.size.height + topInset + bottomInset
-            let style = ChatCardPresentation.style(progress: Double(progress),
-                                                     reduceMotion: reduceMotion)
-
+            let fullHeight = geometry.size.height + geometry.safeAreaInsets.top
+                + geometry.safeAreaInsets.bottom
+            let style = ChatCardPresentation.style(progress: Double(progress), reduceMotion: reduceMotion)
             ZStack(alignment: .leading) {
-                if sidebarOpen || exposed > 0.5 {
-                SessionListPane(
-                    mode: .drawer,
-                    selectedID: app.currentSessionID,
-                    onSelect: { session in
-                        closeSidebar()
-                        app.openSession(session)
-                    },
-                    onNew: {
-                        closeSidebar()
-                        startConversation()
-                    },
-                    onSettings: {
-                        closeSidebar()
-                        app.showSettings = true
-                    },
-                    onClose: closeSidebar,
-                    onBrowseAll: {
-                        browserSource = .drawer
-                        browserRoute = [.single]
-                        browserSearchRequested = false
-                        browserSessionOpen = false
-                        browserOpen = true
-                    },
-                    onBrowseAllInstances: {
-                        browserSource = .drawer
-                        browserRoute = [.all]
-                        unifiedSection = 0
-                        browserSearchRequested = false
-                        browserSessionOpen = false
-                        browserOpen = true
-                    },
-                    onBrowseAllTasks: {
-                        browserSource = .drawer
-                        browserRoute = [.all]
-                        unifiedSection = 1
-                        browserSearchRequested = false
-                        browserSessionOpen = false
-                        browserOpen = true
-                    },
-                    onShowTaskCenter: presentTaskCenter
-                )
-                .environmentObject(app)
-                .padding(.top, topInset)
-                .padding(.bottom, bottomInset)
-                .frame(width: width, height: fullHeight)
-                .background(AppTheme.softFill)
-                .offset(x: CGFloat(style.drawerParallax))
-                .opacity(exposed > 0.5 && !browserOpen ? 1 : 0)
-                .allowsHitTesting(sidebarOpen && !browserOpen && settlingPage == nil)
-                .accessibilityElement(children: exposed <= 0.5 || browserOpen
-                    ? .ignore : .contain)
-                .accessibilityHidden(exposed <= 0.5 || browserOpen)
-                }
-
-                chatCardLayer(size: geometry.size, topInset: topInset, bottomInset: bottomInset,
-                              progress: progress, exposed: exposed)
-                precedingBrowserLayer(size: geometry.size, topInset: topInset, bottomInset: bottomInset)
-                activeBrowserLayer(size: geometry.size, topInset: topInset, bottomInset: bottomInset)
+                if sidebarOpen || exposed > 0.5 { drawerLayer(geometry, width: width, fullHeight: fullHeight,
+                    exposed: exposed, style: style) }
+                chatCardLayer(size: geometry.size, topInset: geometry.safeAreaInsets.top,
+                    bottomInset: geometry.safeAreaInsets.bottom, progress: progress, exposed: exposed)
+                precedingBrowserLayer(size: geometry.size, topInset: geometry.safeAreaInsets.top,
+                    bottomInset: geometry.safeAreaInsets.bottom)
+                activeBrowserLayer(size: geometry.size, topInset: geometry.safeAreaInsets.top,
+                    bottomInset: geometry.safeAreaInsets.bottom)
             }
-            .frame(width: geometry.size.width, height: fullHeight,
-                   alignment: .leading)
-            .background(AppTheme.softFill)
-            .offset(y: -topInset)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 14)
-                    .updating($sidebarGesture) { value, state, _ in
-                        guard navigationGesturesAllowed, !browserOpen,
-                              !textSelectionActive else { return }
-                        state.update(
-                            startX: Double(value.startLocation.x),
-                            horizontal: Double(value.translation.width),
-                            vertical: Double(value.translation.height),
-                            open: sidebarOpen, width: Double(width),
-                            allowFullCard: true)
-                    }
-                    .onChanged { value in
-                        guard navigationGesturesAllowed, !browserOpen, !browserSessionOpen else {
-                            drawerGestureOwner.cancelled()
-                            return
-                        }
-                        drawerGestureOwner.changed(
-                            open: sidebarOpen,
-                            startX: Double(value.startLocation.x),
-                            horizontal: Double(value.translation.width),
-                            vertical: Double(value.translation.height),
-                            width: Double(width), textSelecting: textSelectionActive)
-                    }
-                    .onEnded { value in
-                        guard navigationGesturesAllowed, !browserOpen, !browserSessionOpen else {
-                            drawerGestureOwner.cancelled()
-                            return
-                        }
-                        guard let shouldOpen = drawerGestureOwner.ended(
-                            open: sidebarOpen, width: Double(width),
-                            predictedTranslation: Double(value.predictedEndTranslation.width),
-                            actualTranslation: Double(value.translation.width),
-                            textSelecting: textSelectionActive)
-                        else { return }
-                        if shouldOpen && !sidebarOpen { openSidebar() }
-                        else if !shouldOpen && sidebarOpen { closeSidebar() }
-                    }
-            )
+            .frame(width: geometry.size.width, height: fullHeight, alignment: .leading)
+            .background(AppTheme.softFill).offset(y: -geometry.safeAreaInsets.top)
+            .simultaneousGesture(drawerGesture(width: width))
         }
-        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.34,
-                                                            dampingFraction: 0.88),
-                   value: sidebarOpen)
-        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.36,
-                                                            dampingFraction: 0.9),
-                   value: browserOpen)
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.34, dampingFraction: 0.88),
+            value: sidebarOpen)
+        .animation(reduceMotion ? nil : .interactiveSpring(response: 0.36, dampingFraction: 0.9),
+            value: browserOpen)
         .onChange(of: app.activeChangeToken) { _, _ in
             cancelNavigationGestures()
             if taskCenterPresented { taskCenterPresented = false }
-            if app.needsLogin {
-                closeSidebar()
-                browserOpen = false
-                browserSessionOpen = false
-                browserRoute = []
-            } else {
-                openPendingNotificationTarget()
-            }
+            if app.needsLogin { closeSidebar(); closeBrowser() } else { openPendingNotificationTarget() }
         }
-        .onChange(of: scenePhase) { oldPhase, phase in
+        .onChange(of: scenePhase) { old, phase in
             guard phase == .active else { return }
             openPendingNotificationTarget()
             let scope = homeScope
             guard !app.needsLogin, !app.needsInstanceSetup,
-                  foregroundListPolicy.shouldRefresh(
-                      wasActive: oldPhase == .active, isActive: true, scope: scope,
-                      lastSuccess: app.lastSessionRefresh) else { return }
+                  foregroundListPolicy.shouldRefresh(wasActive: old == .active, isActive: true,
+                    scope: scope, lastSuccess: app.lastSessionRefresh) else { return }
             Task { @MainActor in
                 guard scope == homeScope, scenePhase == .active else { return }
                 await app.refresh()
             }
         }
         .onAppear { openPendingNotificationTarget() }
-        .onReceive(NotificationCenter.default.publisher(for: TextualSelectionActivity.didChangeNotification)) { event in
-            guard let selection = event.object as? TextualSelectionActivity else { return }
+        .onReceive(NotificationCenter.default.publisher(for: TextualSelectionActivity.didChangeNotification)) {
+            guard let selection = $0.object as? TextualSelectionActivity else { return }
             let owner = ObjectIdentifier(selection)
-            if selection.isSelecting {
-                textSelectionOwners.insert(owner)
-                drawerGestureOwner.cancelled()
-            } else {
-                textSelectionOwners.remove(owner)
-            }
+            if selection.isSelecting { textSelectionOwners.insert(owner); drawerGestureOwner.cancelled() }
+            else { textSelectionOwners.remove(owner) }
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -397,33 +227,25 @@ struct RootView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: RecoveryNetworkWakeup.restored)) { _ in
-            guard scenePhase == .active else { return }
-            app.wakeUnopenedSessionRecovery()
+            if scenePhase == .active { app.wakeUnopenedSessionRecovery() }
         }
         .onReceive(NotificationCenter.default.publisher(for: GatewayBackend.runsChanged)) { event in
             guard let backend = event.object as? GatewayBackend, backend === app.api else { return }
             Task { await app.refresh() }
         }
         .onChange(of: app.sessions.map(\.sessionId)) { _, _ in openPendingNotificationTarget() }
-        .onChange(of: app.sessions) { _, updated in
+        .onChange(of: app.sessions) { _, rows in
             guard app.hasLoadedSessions else { return }
-            let endpoint = app.historyInstanceID
-            let identity = UnifiedSessionIdentity(
-                instanceID: app.active.id, endpointIdentity: endpoint,
-                accountScope: app.historyAccountScope)
-            unifiedCenter.adoptActiveList(
-                identity: identity, instanceName: app.active.name,
-                rows: updated, refreshedAt: app.lastSessionRefresh)
+            unifiedCenter.adoptActiveList(identity: UnifiedSessionIdentity(instanceID: app.active.id,
+                endpointIdentity: app.historyInstanceID, accountScope: app.historyAccountScope),
+                instanceName: app.active.name, rows: rows, refreshedAt: app.lastSessionRefresh)
         }
         .onReceive(NotificationCenter.default.publisher(for: NotificationNavigation.changed)) { _ in
             openPendingNotificationTarget()
         }
-        .sheet(isPresented: Binding(
-            get: { app.needsLogin || app.showSettings },
-            set: { shown in
-                if !shown { app.needsLogin = false; app.showSettings = false }
-            }
-        )) {
+        .sheet(isPresented: Binding(get: { app.needsLogin || app.showSettings }, set: {
+            if !$0 { app.needsLogin = false; app.showSettings = false }
+        })) {
             if app.needsLogin { LoginView().environmentObject(app) }
             else { SettingsView().environmentObject(app) }
         }
@@ -434,181 +256,195 @@ struct RootView: View {
         }
     }
 
-
-    private func chatCardLayer(size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
-                               progress: CGFloat, exposed: CGFloat) -> some View {
-    let sessionOffset = settlingPage == .chat
-        ? pageReturnOffset : CGFloat(ChatPageBackInteraction.offset(
-            width: Double(size.width), translation: sessionBackDrag.translation))
-    return ChatCardContainer(
-        size: size, topInset: topInset, bottomInset: bottomInset,
-        progress: browserSessionOpen
-            ? min(1, max(0, sessionOffset / max(1, size.width)))
-            : progress,
-        translation: browserSessionOpen ? sessionOffset : exposed,
-        reduceMotion: reduceMotion,
-        showsDismissSurface: sidebarOpen && !browserSessionOpen,
-        suppressVerticalScroll: browserSessionOpen
-            && (sessionBackDrag.claimed || settlingPage == .chat),
-        onDismiss: closeSidebar
-    ) {
-        Group {
-            if let sessionID = app.currentSessionID {
-                chatDestination(ChatRoute(sessionID: sessionID))
-            } else {
-                emptyConversation
-            }
-        }
-        .accessibilityHidden((sidebarOpen || browserOpen) && !browserSessionOpen)
+    private func drawerLayer(_ geometry: GeometryProxy, width: CGFloat, fullHeight: CGFloat,
+                             exposed: CGFloat, style: ChatCardPresentation.Style) -> some View {
+        SessionListPane(mode: .drawer, selectedID: app.currentSessionID,
+            onSelect: { closeSidebar(); app.openSession($0) },
+            onNew: { closeSidebar(); startConversation() },
+            onSettings: { closeSidebar(); app.showSettings = true },
+            onClose: closeSidebar,
+            onBrowseAll: {
+                browserSource = .drawer; browserRoute = [.single]
+                browserSearchRequested = false; browserSessionOpen = false; browserOpen = true
+            },
+            onBrowseAllInstances: {
+                browserSource = .drawer; browserRoute = [.all]; unifiedSection = 0
+                browserSearchRequested = false; browserSessionOpen = false; browserOpen = true
+            },
+            onBrowseAllTasks: {
+                browserSource = .drawer; browserRoute = [.all]; unifiedSection = 1
+                browserSearchRequested = false; browserSessionOpen = false; browserOpen = true
+            },
+            onShowTaskCenter: presentTaskCenter)
+            .environmentObject(app)
+            .padding(.top, geometry.safeAreaInsets.top).padding(.bottom, geometry.safeAreaInsets.bottom)
+            .frame(width: width, height: fullHeight).background(AppTheme.softFill)
+            .offset(x: CGFloat(style.drawerParallax))
+            .opacity(exposed > 0.5 && !browserOpen ? 1 : 0)
+            .allowsHitTesting(sidebarOpen && !browserOpen && settlingPage == nil)
+            .accessibilityElement(children: exposed <= 0.5 || browserOpen ? .ignore : .contain)
+            .accessibilityHidden(exposed <= 0.5 || browserOpen)
     }
-    .zIndex(browserSessionOpen ? 3 : 0)
-    .allowsHitTesting(settlingPage == nil && (!browserOpen || browserSessionOpen))
-    .simultaneousGesture(
-        DragGesture(minimumDistance: 26)
-            .updating($sessionBackDrag) { value, drag, _ in
-                guard navigationGesturesAllowed, browserOpen && browserSessionOpen else { return }
-                drag.update(
+
+    private func drawerGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14)
+            .updating($sidebarGesture) { value, state, _ in
+                guard navigationGesturesAllowed, !browserOpen, !textSelectionActive else { return }
+                state.update(startX: Double(value.startLocation.x),
+                    horizontal: Double(value.translation.width),
+                    vertical: Double(value.translation.height), open: sidebarOpen,
+                    width: Double(width), allowFullCard: true)
+            }
+            .onChanged { value in
+                guard navigationGesturesAllowed, !browserOpen, !browserSessionOpen else {
+                    drawerGestureOwner.cancelled(); return
+                }
+                drawerGestureOwner.changed(open: sidebarOpen,
                     startX: Double(value.startLocation.x),
+                    horizontal: Double(value.translation.width),
+                    vertical: Double(value.translation.height),
+                    width: Double(width), textSelecting: textSelectionActive)
+            }
+            .onEnded { value in
+                guard navigationGesturesAllowed, !browserOpen, !browserSessionOpen else {
+                    drawerGestureOwner.cancelled(); return
+                }
+                guard let shouldOpen = drawerGestureOwner.ended(open: sidebarOpen,
+                    width: Double(width),
+                    predictedTranslation: Double(value.predictedEndTranslation.width),
+                    actualTranslation: Double(value.translation.width),
+                    textSelecting: textSelectionActive) else { return }
+                if shouldOpen && !sidebarOpen { openSidebar() }
+                else if !shouldOpen && sidebarOpen { closeSidebar() }
+            }
+    }
+
+    private func pageBackGesture(target: PageReturnTarget, size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: target == .chat ? 26 : 18)
+            .updating(target == .chat ? $sessionBackDrag : $browserBackDrag) { value, drag, _ in
+                guard navigationGesturesAllowed, browserOpen,
+                      target == .chat ? browserSessionOpen : !browserSessionOpen else { return }
+                drag.update(startX: Double(value.startLocation.x),
                     horizontal: Double(value.translation.width),
                     vertical: Double(value.translation.height))
             }
             .onChanged { value in
-                guard navigationGesturesAllowed, browserOpen && browserSessionOpen else {
-                    sessionBackOwner.cancelled()
+                guard navigationGesturesAllowed, browserOpen,
+                      target == .chat ? browserSessionOpen : !browserSessionOpen else {
+                    if target == .chat { sessionBackOwner.cancelled() }
+                    else { browserBackOwner.cancelled() }
                     return
                 }
-                sessionBackOwner.changed(
-                    startX: Double(value.startLocation.x),
-                    horizontal: Double(value.translation.width),
-                    vertical: Double(value.translation.height))
+                if target == .chat {
+                    sessionBackOwner.changed(startX: Double(value.startLocation.x),
+                        horizontal: Double(value.translation.width),
+                        vertical: Double(value.translation.height))
+                } else {
+                    browserBackOwner.changed(startX: Double(value.startLocation.x),
+                        horizontal: Double(value.translation.width),
+                        vertical: Double(value.translation.height))
+                }
             }
             .onEnded { value in
-                guard navigationGesturesAllowed, browserOpen && browserSessionOpen else {
-                    sessionBackOwner.cancelled()
+                guard navigationGesturesAllowed, browserOpen,
+                      target == .chat ? browserSessionOpen : !browserSessionOpen else {
+                    if target == .chat { sessionBackOwner.cancelled() }
+                    else { browserBackOwner.cancelled() }
                     return
                 }
-                let claimed = sessionBackOwner.claimed
-                let shouldReturn = sessionBackOwner.ended(
-                    width: Double(size.width),
-                    predictedTranslation: Double(value.predictedEndTranslation.width))
-                if claimed {
-                    settlePageReturn(.chat, width: size.width,
-                                     translation: value.translation.width,
-                                     shouldReturn: shouldReturn)
-                }
-            }
-    )
-    }
-
-    @ViewBuilder
-    private func precedingBrowserLayer(size: CGSize, topInset: CGFloat,
-                                       bottomInset: CGFloat) -> some View {
-    if browserOpen && browserAllInstances && browserFromSingle {
-        ChatCardContainer(
-            size: size, topInset: topInset, bottomInset: bottomInset,
-            progress: 0, translation: 0, reduceMotion: reduceMotion,
-            showsDismissSurface: false, onDismiss: {}
-        ) {
-            singleInstanceBrowser
-        }
-        .zIndex(1)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-    }
-
-    @ViewBuilder
-    private func activeBrowserLayer(size: CGSize, topInset: CGFloat,
-                                    bottomInset: CGFloat) -> some View {
-    if browserOpen {
-        let browserOffset = settlingPage == .browser
-            ? pageReturnOffset : CGFloat(ChatPageBackInteraction.offset(
-                width: Double(size.width), translation: browserBackDrag.translation))
-        let backProgress = min(1, max(0, browserOffset / max(1, size.width)))
-        ChatCardContainer(
-            size: size, topInset: topInset, bottomInset: bottomInset,
-            progress: backProgress, translation: browserOffset,
-            reduceMotion: reduceMotion,
-            showsDismissSurface: false,
-            suppressVerticalScroll: browserBackDrag.claimed || settlingPage == .browser,
-            onDismiss: {}
-        ) {
-            if browserAllInstances {
-                UnifiedSessionBrowser(
-                    center: unifiedCenter,
-                    query: $unifiedQuery,
-                    taskSearch: $unifiedTaskQuery,
-                    sessionScrollAnchor: $unifiedSessionScrollAnchor,
-                    taskScrollAnchor: $unifiedTaskScrollAnchor,
-                    sessionScrollIndex: $unifiedSessionScrollIndex,
-                    taskScrollIndex: $unifiedTaskScrollIndex,
-                    filter: $unifiedFilter,
-                    section: $unifiedSection,
-                    onClose: backFromBrowser,
-                    backToSingleInstance: browserFromSingle,
-                    backToDrawer: browserSource == .drawer && !browserFromSingle,
-                    onSingleInstance: {
-                        browserRoute = [.single]
-                    },
-                    onOpenCurrentTaskCenter: presentTaskCenter,
-                    onSelect: { record in
-                        let opened = app.openSessionFromInstance(
-                            instanceID: record.identity.instanceID,
-                            endpointIdentity: record.identity.endpointIdentity,
-                            accountScope: record.identity.accountScope,
-                            session: record.session)
-                        if opened {
-                            sidebarOpen = false
-                            browserSessionOpen = true
-                        }
-                        return opened
-                    }
-                )
-                .environmentObject(app)
-            } else {
-                singleInstanceBrowser
-            }
-        }
-        .transition(.move(edge: .trailing))
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 18)
-                .updating($browserBackDrag) { value, drag, _ in
-                    guard navigationGesturesAllowed, browserOpen && !browserSessionOpen else { return }
-                    drag.update(
-                        startX: Double(value.startLocation.x),
-                        horizontal: Double(value.translation.width),
-                        vertical: Double(value.translation.height))
-                }
-                .onChanged { value in
-                    guard navigationGesturesAllowed, browserOpen && !browserSessionOpen else {
-                        browserBackOwner.cancelled()
-                        return
-                    }
-                    browserBackOwner.changed(
-                        startX: Double(value.startLocation.x),
-                        horizontal: Double(value.translation.width),
-                        vertical: Double(value.translation.height))
-                }
-                .onEnded { value in
-                    guard navigationGesturesAllowed, browserOpen && !browserSessionOpen else {
-                        browserBackOwner.cancelled()
-                        return
-                    }
-                    let claimed = browserBackOwner.claimed
-                    let shouldReturn = browserBackOwner.ended(
-                        width: Double(size.width),
+                let claimed: Bool
+                let shouldReturn: Bool
+                if target == .chat {
+                    claimed = sessionBackOwner.claimed
+                    shouldReturn = sessionBackOwner.ended(width: Double(size.width),
                         predictedTranslation: Double(value.predictedEndTranslation.width))
-                    if claimed {
+                } else {
+                    claimed = browserBackOwner.claimed
+                    shouldReturn = browserBackOwner.ended(width: Double(size.width),
+                        predictedTranslation: Double(value.predictedEndTranslation.width))
+                }
+                if claimed {
+                    if target == .chat {
+                        settlePageReturn(.chat, width: size.width,
+                            translation: value.translation.width, shouldReturn: shouldReturn)
+                    } else {
                         settlePageReturn(.browser, width: size.width,
-                                         translation: value.translation.width,
-                                         shouldReturn: shouldReturn)
+                            translation: value.translation.width, shouldReturn: shouldReturn)
                     }
                 }
-        )
-        .zIndex(2)
-        .allowsHitTesting(!browserSessionOpen && settlingPage == nil)
-        .accessibilityHidden(browserSessionOpen)
+            }
     }
+
+    private func chatCardLayer(size: CGSize, topInset: CGFloat, bottomInset: CGFloat,
+                               progress: CGFloat, exposed: CGFloat) -> some View {
+        let offset = settlingPage == .chat ? pageReturnOffset
+            : CGFloat(ChatPageBackInteraction.offset(width: Double(size.width),
+                translation: sessionBackDrag.translation))
+        return ChatCardContainer(size: size, topInset: topInset, bottomInset: bottomInset,
+            progress: browserSessionOpen ? min(1, max(0, offset / max(1, size.width))) : progress,
+            translation: browserSessionOpen ? offset : exposed, reduceMotion: reduceMotion,
+            showsDismissSurface: sidebarOpen && !browserSessionOpen,
+            suppressVerticalScroll: browserSessionOpen
+                && (sessionBackDrag.claimed || settlingPage == .chat), onDismiss: closeSidebar) {
+            Group {
+                if let id = app.currentSessionID { chatDestination(ChatRoute(sessionID: id)) }
+                else { emptyConversation }
+            }.accessibilityHidden((sidebarOpen || browserOpen) && !browserSessionOpen)
+        }
+        .zIndex(browserSessionOpen ? 3 : 0)
+        .allowsHitTesting(settlingPage == nil && (!browserOpen || browserSessionOpen))
+        .simultaneousGesture(pageBackGesture(target: .chat, size: size))
+    }
+
+    @ViewBuilder private func precedingBrowserLayer(size: CGSize, topInset: CGFloat,
+                                                   bottomInset: CGFloat) -> some View {
+        if browserOpen && browserAllInstances && browserFromSingle {
+            ChatCardContainer(size: size, topInset: topInset, bottomInset: bottomInset,
+                progress: 0, translation: 0, reduceMotion: reduceMotion,
+                showsDismissSurface: false, onDismiss: {}) { singleInstanceBrowser }
+                .zIndex(1).allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder private func activeBrowserLayer(size: CGSize, topInset: CGFloat,
+                                                bottomInset: CGFloat) -> some View {
+        if browserOpen {
+            let offset = settlingPage == .browser ? pageReturnOffset
+                : CGFloat(ChatPageBackInteraction.offset(width: Double(size.width),
+                    translation: browserBackDrag.translation))
+            ChatCardContainer(size: size, topInset: topInset, bottomInset: bottomInset,
+                progress: min(1, max(0, offset / max(1, size.width))), translation: offset,
+                reduceMotion: reduceMotion, showsDismissSurface: false,
+                suppressVerticalScroll: browserBackDrag.claimed || settlingPage == .browser,
+                onDismiss: {}) {
+                if browserAllInstances {
+                    UnifiedSessionBrowser(center: unifiedCenter,
+                        query: $unifiedQuery, taskSearch: $unifiedTaskQuery,
+                        sessionScrollAnchor: $unifiedSessionScrollAnchor,
+                        taskScrollAnchor: $unifiedTaskScrollAnchor,
+                        sessionScrollIndex: $unifiedSessionScrollIndex,
+                        taskScrollIndex: $unifiedTaskScrollIndex,
+                        filter: $unifiedFilter, section: $unifiedSection,
+                        onClose: backFromBrowser, backToSingleInstance: browserFromSingle,
+                        backToDrawer: browserSource == .drawer && !browserFromSingle,
+                        onSingleInstance: { browserRoute = [.single] },
+                        onOpenCurrentTaskCenter: presentTaskCenter,
+                        onSelect: { record in
+                            let opened = app.openSessionFromInstance(
+                                instanceID: record.identity.instanceID,
+                                endpointIdentity: record.identity.endpointIdentity,
+                                accountScope: record.identity.accountScope,
+                                session: record.session)
+                            if opened { sidebarOpen = false; browserSessionOpen = true }
+                            return opened
+                        }).environmentObject(app)
+                } else { singleInstanceBrowser }
+            }
+            .transition(.move(edge: .trailing))
+            .simultaneousGesture(pageBackGesture(target: .browser, size: size))
+            .zIndex(2).allowsHitTesting(!browserSessionOpen && settlingPage == nil)
+            .accessibilityHidden(browserSessionOpen)
+        }
     }
 
     private func settlePageReturn(_ target: PageReturnTarget, width: CGFloat,
@@ -621,10 +457,8 @@ struct RootView: View {
             }
             return
         }
-        let ticket = UUID()
+        let ticket = UUID(), scope = homeScope, route = browserRoute
         pageReturnTicket = ticket
-        let scope = homeScope
-        let route = browserRoute
         withTransaction(Transaction(animation: nil)) {
             settlingPage = target
             pageReturnOffset = CGFloat(ChatPageBackInteraction.offset(
@@ -634,54 +468,34 @@ struct RootView: View {
             pageReturnOffset = shouldReturn ? width : 0
         } completion: {
             guard pageReturnTicket == ticket, settlingPage == target else { return }
-            let stillCurrent = scope == homeScope && route == browserRoute && browserOpen
+            let current = scope == homeScope && route == browserRoute && browserOpen
                 && browserSessionOpen == (target == .chat)
             var transaction = Transaction(animation: nil)
             transaction.disablesAnimations = true
             withTransaction(transaction) {
-                if shouldReturn && stillCurrent {
-                    if target == .chat { browserSessionOpen = false }
-                    else { backFromBrowser() }
+                if shouldReturn && current {
+                    if target == .chat { browserSessionOpen = false } else { backFromBrowser() }
                 }
-                settlingPage = nil
-                pageReturnOffset = 0
+                settlingPage = nil; pageReturnOffset = 0
             }
         }
     }
 
     private func backFromBrowser() {
         guard !browserRoute.isEmpty else { return }
-        switch UnifiedBrowserBackNavigation.destination(
-            route: browserRoute, source: browserSource) {
-        case .singleInstance:
-            browserRoute.removeLast()
+        switch UnifiedBrowserBackNavigation.destination(route: browserRoute, source: browserSource) {
+        case .singleInstance: browserRoute.removeLast()
         case .chat, .drawer:
-            browserRoute = []
-            browserOpen = false
-            browserSessionOpen = false
+            closeBrowser()
             if browserSource == .drawer { sidebarOpen = true }
         }
     }
 
     private var singleInstanceBrowser: some View {
-        SessionListPane(
-            mode: .page,
-            selectedID: app.currentSessionID,
-            onSelect: { session in
-                sidebarOpen = false
-                app.openSession(session)
-                browserSessionOpen = true
-            },
-            onNew: {
-                browserOpen = false
-                browserSessionOpen = false
-                startConversation()
-            },
-            onSettings: {
-                browserOpen = false
-                browserSessionOpen = false
-                app.showSettings = true
-            },
+        SessionListPane(mode: .page, selectedID: app.currentSessionID,
+            onSelect: { sidebarOpen = false; app.openSession($0); browserSessionOpen = true },
+            onNew: { closeBrowser(); startConversation() },
+            onSettings: { closeBrowser(); app.showSettings = true },
             onClose: backFromBrowser,
             backToDrawer: browserSource == .drawer && browserRoute.count == 1,
             onBrowseAllInstances: {
@@ -693,157 +507,181 @@ struct RootView: View {
                 if browserRoute.last != .all { browserRoute.append(.all) }
             },
             startSearching: browserSearchRequested,
-            onShowTaskCenter: presentTaskCenter
-        )
-        .environmentObject(app)
+            onShowTaskCenter: presentTaskCenter)
+            .environmentObject(app)
     }
 
     private var emptyConversation: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button(action: openSidebar) { ChromeIcon(symbol: "line.3.horizontal") }
-                    .accessibilityLabel("打开会话侧栏")
-                Menu {
-                    ForEach(Array(app.instances.enumerated()), id: \.element.id) { index, instance in
-                        Button {
-                            guard index != app.activeIndex else { return }
-                            app.switchTo(index)
-                        } label: {
-                            if index == app.activeIndex {
-                                Label(instance.name, systemImage: "checkmark")
-                            } else { Text(instance.name) }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(app.active.name)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Image(systemName: "chevron.down").font(.caption2)
-                            .foregroundStyle(.primary)
-                    }
-                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 156,
-                           minHeight: 44, alignment: .leading)
-                    .layoutPriority(1)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel("切换 Hermes 实例，当前\(app.active.name)")
-                Spacer(minLength: 6)
-                Button {
-                    homeFocused = false
-                    browserSearchRequested = true
-                    browserSource = .chat
-                    browserRoute = app.instances.count > 1 ? [.all] : [.single]
-                    unifiedSection = 0
-                    browserSessionOpen = false
-                    browserOpen = true
-                } label: { ChromeIcon(symbol: "magnifyingglass") }
-                .accessibilityLabel("搜索会话")
-                Button {
-                    homeFocused = true
-                } label: { ChromeIcon(symbol: "square.and.pencil") }
-                .accessibilityLabel("输入新消息")
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 56)
-
+            homeHeader
             Spacer(minLength: 24)
             VStack(spacing: 12) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 29, weight: .light))
+                Image(systemName: "sparkles").font(.system(size: 29, weight: .light))
                 Text(app.needsInstanceSetup ? "连接 Hermes" : "有什么可以帮你？")
-                    .font(.system(.title3, design: .rounded, weight: .semibold))
-                    .multilineTextAlignment(.center)
+                    .font(.system(.title3, design: .rounded, weight: .semibold)).multilineTextAlignment(.center)
                 if app.needsInstanceSetup {
-                    Text("请先在设置中配置 Hermes Gateway 地址和 API 密钥。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    Text("请先在设置中配置 Hermes Gateway 地址和 API 密钥。").font(.footnote)
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-            }
-            .frame(maxWidth: 330)
+            }.frame(maxWidth: 330)
             Spacer(minLength: 24)
-
             if app.needsInstanceSetup {
                 Button("配置连接", systemImage: "gearshape") { app.showSettings = true }
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppTheme.action)
-                    .frame(minHeight: 48)
-                    .padding(.horizontal, 24)
-            } else {
-                let composerScope = homeScope
-                HomeConversationComposer(
-                    text: $homeText, focused: $homeFocused,
-                    isCurrentScope: {
-                        composerScope == app.historyInstanceID + "|" + app.historyAccountScope
-                    },
-                    draftStore: homeDraftStore,
-                    modelLabel: homeSelectedModel?.label ?? "默认模型",
-                    creating: app.creating, needsSetup: app.needsInstanceSetup,
-                    onSubmit: { transferHomeDraft(sendImmediately: true) },
-                    onChooseModel: {
-                        homeFocused = false
-                        homeModelPickerOpen = true
-                    },
-                    onAttach: {
-                        transferHomeDraft(sendImmediately: false)
-                    }
-                )
-                .id(composerScope)
-                if let error = app.homeSendError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(AppTheme.warning)
-                        .padding(.horizontal, 22)
-                        .accessibilityIdentifier("home-send-error")
-                }
-            }
+                    .buttonStyle(.borderedProminent).tint(AppTheme.action)
+                    .frame(minHeight: 48).padding(.horizontal, 24)
+            } else { homeComposer }
         }
-        .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 8).frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.canvas)
-        .onAppear(perform: restoreHomeDraft)
-        .onChange(of: homeScope) { _, _ in restoreHomeDraft() }
-        .sheet(isPresented: $homeModelPickerOpen) {
-            Group {
-                if let catalog = app.modelCatalog {
-                    ModelPickerView(
-                        catalog: catalog,
-                        currentModel: homeSelectedModel?.model,
-                        currentProvider: homeSelectedModel?.providerID,
-                        busy: app.creating,
-                        onPick: { homeSelectedModel = $0 },
-                        onReload: { await app.loadModels(force: true) })
-                } else {
-                    NavigationStack {
-                        ContentUnavailableView {
-                            Label("模型目录未就绪", systemImage: "cpu")
-                        } description: {
-                            Text(app.catalogLoading ? "正在读取模型…" : "尚未获取模型目录。")
-                        } actions: {
-                            Button("重新读取") { Task { await app.loadModels(force: true) } }
-                        }
-                        .toolbar {
-                            ToolbarItem(placement: .topBarLeading) {
-                                Button("关闭") { homeModelPickerOpen = false }
-                            }
+        .onAppear(perform: restoreHomeDraft).onChange(of: homeScope) { _, _ in restoreHomeDraft() }
+        .sheet(isPresented: $homeModelPickerOpen) { homeModelPicker }
+    }
+
+    private var homeHeader: some View {
+        HStack(spacing: 8) {
+            Button(action: openSidebar) { ChromeIcon(symbol: "line.3.horizontal") }
+                .accessibilityLabel("打开会话侧栏")
+            Menu {
+                ForEach(Array(app.instances.enumerated()), id: \.element.id) { index, instance in
+                    Button { if index != app.activeIndex { app.switchTo(index) } } label: {
+                        if index == app.activeIndex { Label(instance.name, systemImage: "checkmark") }
+                        else { Text(instance.name) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(app.active.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.primary)
+                }.frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 156,
+                    minHeight: 44, alignment: .leading).layoutPriority(1).contentShape(Rectangle())
+            }.accessibilityLabel("切换 Hermes 实例，当前\(app.active.name)")
+            Spacer(minLength: 6)
+            Button {
+                homeFocused = false; browserSearchRequested = true; browserSource = .chat
+                browserRoute = app.instances.count > 1 ? [.all] : [.single]
+                unifiedSection = 0; browserSessionOpen = false; browserOpen = true
+            } label: { ChromeIcon(symbol: "magnifyingglass") }.accessibilityLabel("搜索会话")
+            Button { homeFocused = true } label: { ChromeIcon(symbol: "square.and.pencil") }
+                .accessibilityLabel("输入新消息")
+        }.buttonStyle(.plain).padding(.horizontal, 12).frame(minHeight: 56)
+    }
+
+    private var homeComposer: some View {
+        let scope = homeScope
+        return Group {
+            VStack(alignment: .leading, spacing: 4) {
+                VStack(spacing: 0) {
+                    ChatDraftEditor(text: $homeText, focused: $homeFocused,
+                        editable: !app.creating && !app.needsInstanceSetup,
+                        returnSends: homeReturnSends, canSubmit: homeCanSubmit,
+                        onSubmit: submitHome, onComposition: { homeComposing = $0 })
+                        .frame(maxWidth: .infinity, minHeight: 30, alignment: .center)
+                        .padding(.horizontal, 15).padding(.top, 7).padding(.bottom, 1)
+                    HStack(spacing: 4) {
+                        Button { transferHomeDraft(sendImmediately: false) } label: {
+                            Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44)
+                        }.foregroundStyle(.primary)
+                            .disabled(app.creating || app.needsInstanceSetup)
+                            .accessibilityLabel("添加附件")
+                        Spacer(minLength: 8)
+                        Button { homeFocused = false; homeModelPickerOpen = true } label: {
+                            HStack(spacing: 4) {
+                                Text(homeSelectedModel?.label ?? "默认模型").lineLimit(1)
+                                    .truncationMode(.middle)
+                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                            }.font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                                .frame(maxWidth: 148, minHeight: 44).contentShape(Rectangle())
+                        }.disabled(app.creating || app.needsInstanceSetup)
+                            .accessibilityLabel("选择首条消息的模型，当前\(homeSelectedModel?.label ?? "默认模型")")
+                        Button(action: submitHome) {
+                            Group {
+                                if app.creating { ProgressView().tint(AppTheme.onAction) }
+                                else { Image(systemName: "arrow.up").font(.headline.weight(.semibold)) }
+                            }.frame(width: 34, height: 34)
+                                .foregroundStyle(homeCanSubmit ? AppTheme.onAction : Color.secondary)
+                                .background(homeCanSubmit || app.creating
+                                    ? AppTheme.action : AppTheme.softFill, in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Circle())
+                        }.disabled(!homeCanSubmit)
+                            .accessibilityLabel(app.creating ? "正在创建会话" : "发送首条消息")
+                    }.padding(.leading, 6).padding(.trailing, 7).padding(.bottom, 3)
+                }.background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 27, style: .continuous)
+                            .strokeBorder(AppTheme.hairline.opacity(0.6), lineWidth: 0.75)
+                            .allowsHitTesting(false)
+                    }
+                if homeStorageWarning {
+                    Text("首页草稿暂时无法保存到设备；离开前请复制内容。").font(.caption2)
+                        .foregroundStyle(AppTheme.warning).padding(.horizontal, 12)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }.padding(.horizontal, 12)
+                .task(id: homeText) {
+                    do { try await Task.sleep(nanoseconds: 450_000_000) } catch { return }
+                    guard !Task.isCancelled,
+                          scope == app.historyInstanceID + "|" + app.historyAccountScope else { return }
+                    homeStorageWarning = !homeDraftStore.save(homeText).succeeded
+                }
+                .onDisappear {
+                    if scope == app.historyInstanceID + "|" + app.historyAccountScope {
+                        homeStorageWarning = !homeDraftStore.save(homeText).succeeded
+                    }
+                }
+                .onChange(of: homeFocused) { _, focused in
+                    if !focused && scope == app.historyInstanceID + "|" + app.historyAccountScope {
+                        homeStorageWarning = !homeDraftStore.save(homeText).succeeded
+                    }
+                }
+            if let error = app.homeSendError {
+                Text(error).font(.caption).foregroundStyle(AppTheme.warning)
+                    .padding(.horizontal, 22).accessibilityIdentifier("home-send-error")
+            }
+        }
+    }
+
+    private var homeCanSubmit: Bool {
+        HomeTurnPolicy.canSubmit(text: homeText, creating: app.creating,
+            needsSetup: app.needsInstanceSetup) && !homeComposing
+    }
+
+    private func submitHome() {
+        guard homeCanSubmit else { return }
+        homeFocused = false
+        transferHomeDraft(sendImmediately: true)
+    }
+
+    @ViewBuilder private var homeModelPicker: some View {
+        Group {
+            if let catalog = app.modelCatalog {
+                ModelPickerView(catalog: catalog, currentModel: homeSelectedModel?.model,
+                    currentProvider: homeSelectedModel?.providerID, busy: app.creating,
+                    onPick: { homeSelectedModel = $0 },
+                    onReload: { await app.loadModels(force: true) })
+            } else {
+                NavigationStack {
+                    ContentUnavailableView {
+                        Label("模型目录未就绪", systemImage: "cpu")
+                    } description: {
+                        Text(app.catalogLoading ? "正在读取模型…" : "尚未获取模型目录。")
+                    } actions: {
+                        Button("重新读取") { Task { await app.loadModels(force: true) } }
+                    }.toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("关闭") { homeModelPickerOpen = false }
                         }
                     }
                 }
             }
-            .task { await app.loadModels() }
-        }
+        }.task { await app.loadModels() }
     }
 
     private func restoreHomeDraft() {
         let scope = homeScope
         guard boundHomeDraft?.scope != scope else { return }
-        if let previous = boundHomeDraft {
-            _ = previous.store.save(homeText)
-            homeFocused = false
-        }
+        if let previous = boundHomeDraft { _ = previous.store.save(homeText); homeFocused = false }
         homeSelectedModel = nil
         let current = homeDraftStore
         boundHomeDraft = (scope: scope, store: current)
@@ -851,131 +689,101 @@ struct RootView: View {
     }
 
     private func transferHomeDraft(sendImmediately: Bool) {
-        let text = homeText
-        let model = homeSelectedModel
-        let scope = homeScope
+        let text = homeText, model = homeSelectedModel, scope = homeScope
         homeFocused = false
         Task {
-            let accepted = await app.createSessionForHomeTurn(
-                text, model: model, sendImmediately: sendImmediately)
-            guard accepted, scope == homeScope else { return }
-            if homeText == text {
-                homeText = ""
-                _ = homeDraftStore.save("")
-            }
+            let accepted = await app.createSessionForHomeTurn(text, model: model,
+                sendImmediately: sendImmediately)
+            guard accepted, scope == homeScope, homeText == text else { return }
+            homeText = ""; _ = homeDraftStore.save("")
         }
     }
 
     private func startConversation() {
         if app.needsInstanceSetup { app.showSettings = true; return }
-        app.closeSession()
-        homeFocused = true
+        app.closeSession(); homeFocused = true
     }
-
     private func openSidebar() {
         guard UnifiedBrowserPresentation.canOpenSidebar(
             browserOpen: browserOpen, browserSessionOpen: browserSessionOpen) else { return }
-        if browserSessionOpen {
-            browserSessionOpen = false
-            browserOpen = false
-            browserRoute = []
-        }
+        if browserSessionOpen { closeBrowser() }
         sidebarOpen = true
     }
     private func closeSidebar() { sidebarOpen = false }
-
+    private func closeBrowser() {
+        browserOpen = false; browserSessionOpen = false; browserRoute = []
+    }
     private func presentTaskCenter() {
         guard !taskCenterPresented else { return }
-        taskCenterScope = homeScope
-        pendingTaskSheetSelection = nil
+        taskCenterScope = homeScope; pendingTaskSheetSelection = nil
+        cancelNavigationGestures(); taskCenterPresented = true
+    }
+    private func finishTaskCenter() {
+        let pending = pendingTaskSheetSelection
+        pendingTaskSheetSelection = nil; taskCenterScope = nil
         cancelNavigationGestures()
-        taskCenterPresented = true
+        guard let pending, RootTaskSheetNavigation.canOpen(
+            pendingScope: pending.scope, currentScope: homeScope,
+            sessionAvailable: app.sessions.contains(where: { $0.sessionId == pending.sessionID })),
+              let session = app.sessions.first(where: { $0.sessionId == pending.sessionID })
+        else { return }
+        closeBrowser(); sidebarOpen = false; app.openSession(session)
     }
-
+    private func resetUnifiedBrowsing() {
+        unifiedQuery = ""; unifiedTaskQuery = ""; unifiedFilter = 0
+        unifiedSessionScrollAnchor = nil; unifiedTaskScrollAnchor = nil
+        unifiedSessionScrollIndex = 0; unifiedTaskScrollIndex = 0
+        unifiedCenter.cancel()
+    }
     private func cancelNavigationGestures() {
-        drawerGestureOwner.cancelled()
-        textSelectionOwners.removeAll()
-        sessionBackOwner.cancelled()
-        browserBackOwner.cancelled()
-        pageReturnTicket = UUID()
-        settlingPage = nil
-        pageReturnOffset = 0
+        drawerGestureOwner.cancelled(); textSelectionOwners.removeAll()
+        sessionBackOwner.cancelled(); browserBackOwner.cancelled()
+        pageReturnTicket = UUID(); settlingPage = nil; pageReturnOffset = 0
     }
-
     private func synchronizeConversationVisibility() {
         let visible = UnifiedBrowserPresentation.conversationVisible(
-            active: scenePhase == .active,
-            sidebarOpen: sidebarOpen,
-            browserOpen: browserOpen,
+            active: scenePhase == .active, sidebarOpen: sidebarOpen, browserOpen: browserOpen,
             browserSessionOpen: browserSessionOpen,
             modalOpen: app.showSettings || app.needsLogin || taskCenterPresented,
             hasSession: app.currentSessionID != nil)
-        app.setPresentationVisibility(
-            appActive: scenePhase == .active,
-            conversationVisible: visible)
+        app.setPresentationVisibility(appActive: scenePhase == .active, conversationVisible: visible)
     }
-
     private func openPendingNotificationTarget() {
         guard let target = NotificationNavigation.shared.pendingTarget else { return }
-        guard target.isScoped else {
-            _ = NotificationNavigation.shared.consume(target: target)
-            return
-        }
+        let consume = { _ = NotificationNavigation.shared.consume(target: target) }
+        guard target.isScoped else { consume(); return }
         guard let index = app.instances.firstIndex(where: {
             ChatHistoryIdentity.instanceID(id: $0.id, baseURL: $0.baseURL) == target.instanceID
-        }), ChatHistoryIdentity.accountScope(instanceID: target.instanceID) == target.accountScope else {
-            _ = NotificationNavigation.shared.consume(target: target)
-            return
-        }
-        if app.activeIndex != index {
-            app.switchTo(index)
-            return
-        }
-        guard app.historyAccountScope == target.accountScope else {
-            _ = NotificationNavigation.shared.consume(target: target)
-            return
-        }
+        }), ChatHistoryIdentity.accountScope(instanceID: target.instanceID) == target.accountScope
+        else { consume(); return }
+        if app.activeIndex != index { app.switchTo(index); return }
+        guard app.historyAccountScope == target.accountScope else { consume(); return }
         guard let session = app.sessions.first(where: { $0.sessionId == target.sessionID }) else {
             RuntimeLogRecorder.shared.record(.info, "notify", "navigation target missing session in scope")
             return
         }
         guard NotificationNavigation.shared.consume(target: target) else { return }
-        closeSidebar()
-        browserOpen = false
-        browserSessionOpen = false
-        browserRoute = []
-        app.openSession(session)
+        closeSidebar(); closeBrowser(); app.openSession(session)
     }
-
     private func chatDestination(_ route: ChatRoute) -> some View {
         let title = app.currentSession?.displayTitle ?? "会话"
-        return NativeChatView(
-            sessionID: route.sessionID,
-            title: title,
-            api: app.api,
-            instanceID: app.historyInstanceID,
-            accountScope: app.historyAccountScope,
+        return NativeChatView(sessionID: route.sessionID, title: title, api: app.api,
+            instanceID: app.historyInstanceID, accountScope: app.historyAccountScope,
             readingStore: ChatReadingPositionStore(instanceID: app.historyInstanceID,
                 accountScope: app.historyAccountScope, sessionID: route.sessionID),
-            historyStore: ChatHistoryStore(
-                instanceID: app.historyInstanceID,
-                sessionID: route.sessionID,
-                accountScope: app.historyAccountScope,
+            historyStore: ChatHistoryStore(instanceID: app.historyInstanceID,
+                sessionID: route.sessionID, accountScope: app.historyAccountScope,
                 report: { report in
                     guard let failure = report.failure else { return }
                     Task { @MainActor in
-                        RuntimeLogRecorder.shared.recordApp(
-                            .warning, "history-cache",
+                        RuntimeLogRecorder.shared.recordApp(.warning, "history-cache",
                             "cache write failed reason=\(failure.rawValue)")
                     }
-                }
-            ),
-            registry: app.conversationRuntimes,
-            onOpenSidebar: openSidebar
-        )
-        .modifier(ChatLogScope(instanceID: app.historyInstanceID,
-            accountScope: app.historyAccountScope, sessionID: route.sessionID, title: title))
-        .id(route.scope + ":" + route.sessionID)
+                }),
+            registry: app.conversationRuntimes, onOpenSidebar: openSidebar)
+            .modifier(ChatLogScope(instanceID: app.historyInstanceID,
+                accountScope: app.historyAccountScope, sessionID: route.sessionID, title: title))
+            .id(route.scope + ":" + route.sessionID)
     }
 }
 
@@ -985,18 +793,15 @@ private struct ChatLogScope: ViewModifier {
     let sessionID: String
     let title: String
     @State private var token: RuntimeLogToken?
-
     func body(content: Content) -> some View {
-        content
-            .onAppear {
-                guard token == nil else { return }
-                token = RuntimeLogRecorder.shared.beginScope(instanceID: instanceID,
-                    accountScope: accountScope, sessionID: sessionID, label: title)
-            }
-            .onDisappear {
-                guard let closing = token else { return }
-                token = nil
-                RuntimeLogRecorder.shared.endScope(closing)
-            }
+        content.onAppear {
+            guard token == nil else { return }
+            token = RuntimeLogRecorder.shared.beginScope(instanceID: instanceID,
+                accountScope: accountScope, sessionID: sessionID, label: title)
+        }.onDisappear {
+            guard let token else { return }
+            self.token = nil
+            RuntimeLogRecorder.shared.endScope(token)
+        }
     }
 }

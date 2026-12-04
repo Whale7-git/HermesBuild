@@ -27,8 +27,7 @@ enum RuntimeLogStorage {
         do {
             try manager.createDirectory(at: directory, withIntermediateDirectories: true)
             #if os(iOS)
-            try data.write(to: directory.appendingPathComponent(filename),
-                           options: [.atomic, .completeFileProtection])
+            try data.write(to: directory.appendingPathComponent(filename), options: [.atomic, .completeFileProtection])
             #else
             try data.write(to: directory.appendingPathComponent(filename), options: .atomic)
             #endif
@@ -59,42 +58,12 @@ enum RuntimeLogStorage {
 }
 
 struct RuntimeLogScope: Hashable, Codable, Sendable {
-    let instanceID: String
-    let accountScope: String
-    let sessionID: String
-
-    var key: String { Self.encodedTuple([instanceID, accountScope, sessionID]) }
-
-    var accountFileKey: String {
-        Self.fileKey(Self.encodedData([instanceID, accountScope]))
-    }
-
-    var scopeFileKey: String { Self.fileKey(Data(key.utf8)) }
-
-    private static func encodedTuple(_ values: [String]) -> String {
-        encodedData(values).base64EncodedString()
-    }
-
-    private static func encodedData(_ values: [String]) -> Data {
-        if let data = try? JSONEncoder().encode(values) { return data }
-        let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
-        return Data(("len:" + fallback).utf8)
-    }
-
-    private static func fileKey(_ data: Data) -> String {
-        var first: UInt64 = 14695981039346656037
-        var second: UInt64 = 7809847782465536322
-        for byte in data {
-            first = (first ^ UInt64(byte)) &* 1099511628211
-            second = (second ^ UInt64(byte)) &* 14029467366897019727
-        }
-        return String(format: "%016llx%016llx", first, second)
-    }
+    let instanceID, accountScope, sessionID: String
+    var key: String { ScopedKey.legacyTuple([instanceID, accountScope, sessionID]) }
+    var accountFileKey: String { ScopedKey.legacyDigest(ScopedKey.legacyTupleData([instanceID, accountScope])) }
+    var scopeFileKey: String { ScopedKey.legacyDigest(Data(key.utf8)) }
 }
 
 enum RuntimeLogUploadPolicy {
-    static let defaultEnabled = false
-    static func shouldSubmit(enabled: Bool, scopeMatches: Bool) -> Bool {
-        enabled && scopeMatches
-    }
+    static func shouldSubmit(enabled: Bool, scopeMatches: Bool) -> Bool { enabled && scopeMatches }
 }

@@ -1,20 +1,22 @@
 import Foundation
 
 enum NotificationPreference {
-    static let approvalKey = "hermesNotifyApproval"
-    static let finishedKey = "hermesNotifyFinished"
-    static let recoveryKey = "hermesNotifyRecovery"
-    static let soundKey = "hermesNotifySound"
-
-    private static func flag(_ key: String, default fallback: Bool) -> Bool {
-        guard UserDefaults.standard.object(forKey: key) != nil else { return fallback }
-        return UserDefaults.standard.bool(forKey: key)
+    enum Key: String, CaseIterable {
+        case approval = "hermesNotifyApproval", finished = "hermesNotifyFinished"
+        case recovery = "hermesNotifyRecovery", sound = "hermesNotifySound"
     }
 
-    static var approval: Bool { flag(approvalKey, default: true) }
-    static var finished: Bool { flag(finishedKey, default: true) }
-    static var recovery: Bool { flag(recoveryKey, default: true) }
-    static var sound: Bool { flag(soundKey, default: false) }
+    private static func flag(_ key: Key, fallback: Bool) -> Bool {
+        let name = key.rawValue
+        guard UserDefaults.standard.object(forKey: name) != nil else { return fallback }
+        return UserDefaults.standard.bool(forKey: name)
+    }
 
-    static var clarify: Bool { approval }
+    static var approval: Bool { flag(.approval, fallback: true) }
+    static var finished: Bool { flag(.finished, fallback: true) }
+    static var recovery: Bool { flag(.recovery, fallback: true) }
+    static var sound: Bool { flag(.sound, fallback: false) }
+    static var settings: TaskNotificationPlanner.Settings {
+        TaskNotificationPlanner.Settings(approvalEnabled: approval, clarifyEnabled: approval, finishedEnabled: finished, recoveryEnabled: recovery)
+    }
 }

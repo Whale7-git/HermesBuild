@@ -6,14 +6,8 @@ struct ChatCellStateStore {
 
     init(instanceID: String, accountScope: String, sessionID: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let tuple = Self.encodedTuple([instanceID, accountScope, sessionID])
-        self.key = "HermesNative.cellState.v1." + tuple
-    }
-
-    private static func encodedTuple(_ values: [String]) -> String {
-        if let data = try? JSONEncoder().encode(values) { return data.base64EncodedString() }
-        let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
-        return "len:" + Data(fallback.utf8).base64EncodedString()
+        self.key = ScopedKey.cellState(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
     }
 
     func loadCollapsed() -> Set<String> {
@@ -37,10 +31,9 @@ struct ChatCellStateStore {
     static func removeAll(instanceID: String, accountScope: String,
                           defaults: UserDefaults = .standard) {
         for name in defaults.dictionaryRepresentation().keys {
-            guard name.hasPrefix(prefix) else { continue }
-            let encoded = String(name.dropFirst(prefix.count))
-            guard let data = Data(base64Encoded: encoded),
-                  let tuple = try? JSONDecoder().decode([String].self, from: data),
+            guard let encoded = ScopedKey.tupleSuffix(
+                name, prefixes: [prefix], suffixes: []),
+                  let tuple = ScopedKey.decodeLegacyTuple(encoded),
                   tuple.count >= 2, tuple[0] == instanceID, tuple[1] == accountScope else { continue }
             defaults.removeObject(forKey: name)
         }

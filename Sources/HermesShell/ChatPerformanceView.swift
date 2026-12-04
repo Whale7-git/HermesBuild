@@ -14,49 +14,34 @@ struct ChatPerformanceView: View {
         Form {
             Section {
                 Text("开始采样后返回聊天，打开同一长会话、滚动和生成回复，再回到这里停止并查看统计。也可在渲染检查页播放固定本地示例。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
                     bullet("① 同一长会话：连续上下滑动 20 秒。")
                     bullet("② 同一输入法：多行输入、换行、键盘交互收起各 5 次。")
                     bullet("③ 渲染检查：播放同一本地流式示例，再折叠/展开长篇与工具。")
-                }
-                .padding(.vertical, 4)
+                }.padding(.vertical, 4)
                 Button(recorder.isRecording ? "停止并查看统计" : "开始新的采样") { toggleSampling() }
                     .buttonStyle(.bordered)
-                Button("刷新统计") { report = recorder.report() }
-                    .buttonStyle(.bordered)
-                Button("导出报告…") { exportReport() }
-                    .buttonStyle(.bordered)
-                    .disabled(!hasSamples)
-            } header: {
-                Text("采样")
-            } footer: {
-                Text("每项开始一次新的采样；保持字号、低电量模式与设备温度条件接近。")
-            }
+                Button("刷新统计") { report = recorder.report() }.buttonStyle(.bordered)
+                Button("导出报告…") { exportReport() }.buttonStyle(.bordered).disabled(!hasSamples)
+            } header: { Text("采样") }
+              footer: { Text("每项开始一次新的采样；保持字号、低电量模式与设备温度条件接近。") }
 
             Section {
                 gaugeRow("已加载行", "\(recorder.gauges.loadedRows) 行")
                 gaugeRow("已加载消息", "\(recorder.gauges.loadedMessages) 条")
                 gaugeRow("高度缓存", "\(recorder.gauges.measuredHeights) 条")
-                gaugeRow("当前挂载 / 附着 Host",
-                         "\(recorder.gauges.mountedHosts) / \(recorder.gauges.attachedHosts)")
+                gaugeRow("当前挂载 / 附着 Host", "\(recorder.gauges.mountedHosts) / \(recorder.gauges.attachedHosts)")
                 gaugeRow("内存足迹 当前 / 采样峰值", memoryText)
-            } header: {
-                Text("规模与内存")
-            } footer: {
-                Text("规模快照只反映最近一次采样点；内存峰值仅覆盖采样点，不是进程历史最高。")
-            }
+            } header: { Text("规模与内存") }
+              footer: { Text("规模快照只反映最近一次采样点；内存峰值仅覆盖采样点，不是进程历史最高。") }
 
             Section {
                 if hasSamples {
-                    Text(report)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
+                    Text(report).font(.caption.monospaced()).textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button("复制统计") { UIPasteboard.general.string = recorder.report() }
-                        .buttonStyle(.bordered)
+                    Button("复制统计") { UIPasteboard.general.string = recorder.report() }.buttonStyle(.bordered)
                 } else {
                     HermesEmptyState(symbol: "speedometer",
                                      title: "尚无采样",
@@ -64,9 +49,8 @@ struct ChatPerformanceView: View {
                         .padding(.vertical, 24)
                         .listRowBackground(Color.clear)
                 }
-            } header: {
-                Text("报告")
-            } footer: {
+            } header: { Text("报告") }
+              footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     bullet("只记录本次进程内有上限的数字样本，不记录正文、会话标识或登录信息，也不自动上传。")
                     bullet("停止后保留本轮 link 请求值；显示回调间隔及其换算频率都不是实际屏幕 FPS，也不是掉帧率。")
@@ -76,20 +60,15 @@ struct ChatPerformanceView: View {
                 .padding(.top, 4)
             }
         }
-        .scrollContentBackground(.hidden)
-        .frame(maxWidth: 640)
-        .frame(maxWidth: .infinity)
+        .scrollContentBackground(.hidden).frame(maxWidth: 640).frame(maxWidth: .infinity)
         .background(AppTheme.canvas)
-        .navigationTitle("体验诊断")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("体验诊断").navigationBarTitleDisplayMode(.inline)
         .onAppear { report = recorder.report() }
         .fileExporter(isPresented: Binding(
             get: { exportedReport != nil },
             set: { if !$0 { exportedReport = nil } }
         ), document: exportedReport.map { PerformanceReportDocument(text: $0.text) },
-           contentType: .plainText, defaultFilename: exportedReport?.filename) { _ in
-            exportedReport = nil
-        }
+           contentType: .plainText, defaultFilename: exportedReport?.filename) { _ in exportedReport = nil }
     }
 
     private var memoryText: String {
@@ -120,9 +99,7 @@ struct ChatPerformanceView: View {
     }
 
     private func bullet(_ text: String) -> some View {
-        Text(text)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
+        Text(text).font(.footnote).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

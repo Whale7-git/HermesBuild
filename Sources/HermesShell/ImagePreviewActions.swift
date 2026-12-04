@@ -105,75 +105,127 @@ struct ImagePreviewActions: View {
 }
 
 @MainActor
-final class ImageOriginalSaver: ObservableObject {
+final class ImageOriginalActions: ObservableObject {
     @Published private(set) var saved = false
     @Published private(set) var savedOriginal: Bool?
-    @Published private(set) var saving = false
+    @Published private(set) var operation: Operation?
+    @Published var file: SharedTemporaryFile?
     @Published private(set) var notice: String?
     @Published var error: String?
+    @Published private(set) var errorTitle: String?
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
+
+    enum Operation: Equatable {
+        case saving
+        case sharing
+    }
+
+    private enum Completion {
+        case saved(original: Bool)
+        case shared(SharedTemporaryFile)
+    }
+
+    var saving: Bool { operation == .saving }
+    var sharing: Bool { operation == .sharing }
 
     deinit { task?.cancel() }
 
     func save(displayed: UIImage, loadOriginal: @escaping @MainActor () async -> Data?) {
-        guard !saving, !saved else { return }
+        guard !saved else { return }
+        start(operation: .saving) {
+            var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+            if permission == .notDetermined {
+                permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            }
+            try Task.checkCancellation()
+            guard permission == .authorized || permission == .limited else {
+                throw NSError(domain: "HermesPhotoSave", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey:
+                        "没有添加到相册的权限，请在系统设置中允许 Hermes 添加照片后重试。"])
+            }
+            let original = await loadOriginal()
+            try Task.checkCancellation()
+            let savedOriginal = original.map { !$0.isEmpty } ?? false
+            try await PHPhotoLibrary.shared().performChanges {
+                guard savedOriginal, let original else {
+                    PHAssetChangeRequest.creationRequestForAsset(from: displayed)
+                    return
+                }
+                let request = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.uniformTypeIdentifier =
+                    Self.uniformTypeIdentifier(for: original) ?? "public.image"
+                request.addResource(with: .photo, data: original, options: options)
+            }
+            return .saved(original: savedOriginal)
+        }
+    }
+
+    func share(name: String, load: @escaping @MainActor () async throws -> Data) {
+        start(operation: .sharing) {
+            let data = try await load()
+            try Task.checkCancellation()
+            let writer = Task.detached(priority: .utility) { try Self.stage(data, name: name) }
+            let url = try await withTaskCancellationHandler(operation: { try await writer.value },
+                                                            onCancel: { writer.cancel() })
+            try Task.checkCancellation()
+            return .shared(SharedTemporaryFile(url: url))
+        }
+    }
+
+    func cancelWork() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
+        operation = nil
+    }
+
+    func reset() {
+        cancelWork()
+        file = nil
+        saved = false
+        savedOriginal = nil
+        notice = nil
+        error = nil
+        errorTitle = nil
+    }
+
+    private func start(operation next: Operation,
+                       work: @escaping @MainActor () async throws -> Completion) {
+        guard task == nil, file == nil else { return }
         generation &+= 1
         let token = generation
-        saving = true
+        operation = next
         error = nil
+        errorTitle = nil
         notice = nil
         savedOriginal = nil
         task = Task { [weak self] in
             do {
-                var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-                if permission == .notDetermined {
-                    permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-                }
-                try Task.checkCancellation()
-                guard permission == .authorized || permission == .limited else {
-                    throw NSError(domain: "HermesPhotoSave", code: 1,
-                        userInfo: [NSLocalizedDescriptionKey:
-                            "没有添加到相册的权限，请在系统设置中允许 Hermes 添加照片后重试。"])
-                }
-                let original = await loadOriginal()
-                try Task.checkCancellation()
-                let savedOriginal = original.map { !$0.isEmpty } ?? false
-                try await PHPhotoLibrary.shared().performChanges {
-                    guard savedOriginal, let original else {
-                        PHAssetChangeRequest.creationRequestForAsset(from: displayed)
-                        return
-                    }
-                    let request = PHAssetCreationRequest.forAsset()
-                    let options = PHAssetResourceCreationOptions()
-                    options.uniformTypeIdentifier =
-                        Self.uniformTypeIdentifier(for: original) ?? "public.image"
-                    request.addResource(with: .photo, data: original, options: options)
-                }
-                try Task.checkCancellation()
+                let completion = try await work()
                 guard let self, token == self.generation else { return }
-                self.saved = true
-                self.savedOriginal = savedOriginal
-                self.notice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
-                UIAccessibility.post(notification: .announcement, argument: self.notice)
+                switch completion {
+                case .saved(let original):
+                    saved = true
+                    savedOriginal = original
+                    notice = ImageSaveDisclosure.text(savedOriginal: original)
+                    UIAccessibility.post(notification: .announcement, argument: notice)
+                case .shared(let staged):
+                    file = staged
+                }
             } catch is CancellationError {
             } catch {
-                guard let self, token == self.generation, !Task.isCancelled else { return }
-                self.error = error.localizedDescription
+                if let self, token == self.generation, !Task.isCancelled {
+                    self.error = error.localizedDescription
+                    self.errorTitle = next == .saving ? "未能保存图片" : "未能分享原图"
+                }
             }
             if let self, token == self.generation {
-                self.saving = false
+                self.operation = nil
                 self.task = nil
             }
         }
-    }
-
-    func cancel() {
-        generation &+= 1
-        task?.cancel()
-        task = nil
-        saving = false
-        savedOriginal = nil
     }
 
     nonisolated private static func uniformTypeIdentifier(for data: Data) -> String? {
@@ -181,52 +233,6 @@ final class ImageOriginalSaver: ObservableObject {
                   data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let type = CGImageSourceGetType(source) else { return nil }
         return type as String
-    }
-}
-
-@MainActor final class ImageOriginalShare: ObservableObject {
-    @Published var file: SharedTemporaryFile?
-    @Published private(set) var preparing = false
-    @Published var error: String?
-    private var task: Task<Void, Never>?
-    private var generation: UInt64 = 0
-
-    deinit { task?.cancel() }
-
-    func prepare(name: String, load: @escaping @MainActor () async throws -> Data) {
-        guard !preparing, file == nil else { return }
-        generation &+= 1
-        let token = generation
-        preparing = true
-        error = nil
-        task = Task { [weak self] in
-            do {
-                let data = try await load()
-                try Task.checkCancellation()
-                let writer = Task.detached(priority: .utility) { try Self.stage(data, name: name) }
-                let url = try await withTaskCancellationHandler(operation: { try await writer.value },
-                                                                onCancel: { writer.cancel() })
-                guard let self, !Task.isCancelled, token == self.generation else {
-                    AttachmentDownloadFiles.remove(url); return
-                }
-                self.file = SharedTemporaryFile(url: url)
-            } catch is CancellationError {
-            } catch {
-                if let self, token == self.generation, !Task.isCancelled {
-                    self.error = error.localizedDescription
-                }
-            }
-            if let self, token == self.generation {
-                self.preparing = false
-                self.task = nil
-            }
-        }
-    }
-
-    func cancelPreparation() {
-        generation &+= 1
-        task?.cancel(); task = nil
-        preparing = false
     }
 
     nonisolated private static func stage(_ data: Data, name: String) throws -> URL {

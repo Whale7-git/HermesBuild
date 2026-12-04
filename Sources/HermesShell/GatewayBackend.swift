@@ -29,6 +29,48 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private var cachedRunRecoveryCapabilitiesAt: TimeInterval?
     private static let runRecoveryCapabilityCacheLifetime: TimeInterval = 300
 
+    private enum RunStatusLookup {
+        case document(RunStatusDocument)
+        case notFound
+        case unavailable
+    }
+
+    private struct RunStatusDocument {
+        let root: [String: Any]
+        let status: String
+        let admissionID: String?
+        let executionGeneration: Int?
+
+        init?(data: Data, runID: String, sessionID: String) {
+            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  root["run_id"] as? String == runID,
+                  root["session_id"] as? String == sessionID,
+                  let status = root["status"] as? String else { return nil }
+            self.root = root
+            self.status = status
+            admissionID = root["admission_id"] as? String
+            executionGeneration = root["execution_generation"] as? Int
+        }
+
+        var terminalOutcome: RunTerminalStatus? { RunTerminalStatus(rawValue: status) }
+
+        var terminalOutput: String? {
+            guard let output = root["output"] as? String, !output.isEmpty else { return nil }
+            return output
+        }
+
+        var pendingControls: GatewayPendingControlSnapshot? {
+            GatewayDecode.pendingControlSnapshot(from: root)
+        }
+
+        var isCanonicalUnknown: Bool {
+            guard let admissionID,
+                  !admissionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let executionGeneration, executionGeneration >= 0 else { return false }
+            return true
+        }
+    }
+
     init(gatewayBaseURL: URL, apiKey: String, gatewayDataPath: String = "",
          recoveryScope: String? = nil, transport: GatewayTransport? = nil,
          runStore: GatewayRunStore? = nil) {
@@ -174,12 +216,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
     func createSession(title: String?, model: String?) async throws -> String {
         let data = try await perform(try requests.createSession(title: title, model: model))
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let session = root["session"] as? [String: Any],
-              let id = session["id"] as? String, !id.isEmpty else {
-            throw APIError.badResponse
-        }
-        return id
+        return try decodeSessionID(data)
     }
 
     func renameSession(sessionID: String, title: String) async throws {
@@ -212,6 +249,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             throw APIError.http(501, "当前网关只支持复制完整会话，不能从指定消息处分支。未创建分支，也未发送消息。")
         }
         let data = try await perform(try requests.fork(sessionID: sessionID, keepCount: nil))
+        return try decodeSessionID(data)
+    }
+
+    private func decodeSessionID(_ data: Data) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let session = root["session"] as? [String: Any],
               let id = session["id"] as? String, !id.isEmpty else {
@@ -258,35 +299,79 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         "waiting_for_clarification", "stopping"
     ]
 
-    private func verifyUnresolvedRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
+    private func lookupRunStatus(sessionID: String, runID: String) async throws -> RunStatusLookup {
+        let data: Data
         do {
-            let data = try await perform(requests.runStatus(runID: runID))
-            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  root["run_id"] as? String == runID,
-                  root["session_id"] as? String == sessionID,
-                  let status = root["status"] as? String else { return .unresolved }
-            if let terminal = RunTerminalStatus(rawValue: status) {
-                return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
-                                               output: Self.terminalOutput(from: root))
-                    ? .terminal(terminal) : .unknown
-            }
-            switch status {
-            case _ where Self.liveRunStatuses.contains(status):
-                clearFailedRunProbes(runID: runID)
-                return .unresolved
-            case "unknown" where Self.canonicalUnknown(root):
-                return .unknown
-            default:
-                return .unresolved
-            }
+            data = try await perform(requests.runStatus(runID: runID))
         } catch let error as APIError {
-            if case .http(let code, _) = error, code == 401 || code == 403 { throw error }
-            return .unresolved
+            if case .http(let code, _) = error {
+                if code == 401 || code == 403 { throw error }
+                if code == 404 { return .notFound }
+            }
+            return .unavailable
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            return .unavailable
+        }
+        guard let document = RunStatusDocument(data: data, runID: runID, sessionID: sessionID) else {
+            return .unavailable
+        }
+        return .document(document)
+    }
+
+    private func applyRunStatus(_ document: RunStatusDocument, sessionID: String, runID: String,
+                                adoptingLiveRun: Bool,
+                                includeControls: Bool) -> (ActiveRunProbe, SessionRunEvidence) {
+        let status = document.status
+        switch status {
+        case "unknown" where document.isCanonicalUnknown:
+            clearFailedRunProbes(runID: runID)
+            return (.unknown, Self.unknownEvidence(sessionID, runID: runID, status: status))
+        case _ where Self.liveRunStatuses.contains(status):
+            clearFailedRunProbes(runID: runID)
+            if adoptingLiveRun {
+                if runStore.runID(for: sessionID) == nil {
+                    runStore.remember(runID: runID, sessionID: sessionID)
+                } else if runStore.runID(for: sessionID) != runID {
+                    return (.unknown, Self.unknownEvidence(sessionID, runID: runID, status: status))
+                }
+            }
+            let controls = includeControls
+                ? document.pendingControls ?? (
+                    status == "waiting_for_approval" || status == "waiting_for_clarification"
+                        ? GatewayPendingControlSnapshot(frames: [], hasIncompleteControl: true)
+                        : nil)
+                : nil
+            return (adoptingLiveRun ? .alive : .unresolved,
+                    Self.activeEvidence(sessionID, runID: runID, controls: controls, status: status))
+        case "completed", "failed", "cancelled", "interrupted":
+            clearFailedRunProbes(runID: runID)
+            guard let terminal = document.terminalOutcome,
+                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                          output: document.terminalOutput) else {
+                return (.unknown, Self.unknownEvidence(sessionID, runID: runID))
+            }
+            return (.terminal(terminal), Self.absentEvidence(sessionID, status: status))
+        default:
+            _ = recordProbeFailure(runID: runID)
+            return (.unknown, Self.unknownEvidence(sessionID, runID: runID))
+        }
+    }
+
+    private func verifyUnresolvedRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
+        guard case .document(let document) = try await lookupRunStatus(sessionID: sessionID, runID: runID) else {
             return .unresolved
         }
+        if let terminal = document.terminalOutcome {
+            return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
+                                           output: document.terminalOutput) ? .terminal(terminal) : .unknown
+        }
+        if Self.liveRunStatuses.contains(document.status) {
+            clearFailedRunProbes(runID: runID)
+            return .unresolved
+        }
+        return document.status == "unknown" && document.isCanonicalUnknown ? .unknown : .unresolved
     }
 
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {
@@ -339,11 +424,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         do {
             let data = try await perform(requests.runStatus(runID: runID))
             try Task.checkCancellation()
-            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  root["run_id"] as? String == runID,
-                  root["session_id"] as? String == sessionID,
-                  let status = root["status"] as? String,
-                  RunTerminalStatus(rawValue: status) != nil,
+            guard let document = RunStatusDocument(data: data, runID: runID, sessionID: sessionID),
+                  document.terminalOutcome != nil,
                   runStore.releaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
             clearFailedRunProbes(runID: runID)
             return true
@@ -401,28 +483,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         if let retryAt = nextRunProbeAt[runID], now < retryAt {
             return .unknown
         }
-        let data: Data
-        do {
-            data = try await perform(requests.runStatus(runID: runID))
-        } catch let error as APIError {
-            if case .http(let code, _) = error {
-                if code == 401 || code == 403 { throw error }
-                if code == 404 {
-                    return recordRunNotFound(runID: runID, sessionID: sessionID)
-                        ? .unresolved : .unknown
-                }
-            }
+        let document: RunStatusDocument
+        switch try await lookupRunStatus(sessionID: sessionID, runID: runID) {
+        case .notFound:
+            return recordRunNotFound(runID: runID, sessionID: sessionID) ? .unresolved : .unknown
+        case .unavailable:
             return recordProbeFailure(runID: runID)
-        } catch {
-            if error is CancellationError { throw error }
-            return recordProbeFailure(runID: runID)
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              root["run_id"] as? String == runID,
-              let status = root["status"] as? String,
-              let returnedSessionID = root["session_id"] as? String,
-              returnedSessionID == sessionID else {
-            return recordProbeFailure(runID: runID)
+        case .document(let value):
+            document = value
         }
         guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
               !runStore.wasHistorySettled(sessionID: sessionID, runID: runID) else {
@@ -434,28 +502,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         if let settled = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
             return .terminal(settled)
         }
-        switch status {
-        case "unknown" where Self.canonicalUnknown(root):
-            clearFailedRunProbes(runID: runID)
-            return .unknown
-        case _ where Self.liveRunStatuses.contains(status):
-            clearFailedRunProbes(runID: runID)
-            if runStore.runID(for: sessionID) == nil {
-                runStore.remember(runID: runID, sessionID: sessionID)
-            } else if runStore.runID(for: sessionID) != runID {
-                return .unknown
-            }
-            return .alive
-        case "completed", "failed", "cancelled", "interrupted":
-            clearFailedRunProbes(runID: runID)
-            let output = Self.terminalOutput(from: root)
-            guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID,
-                                          outcome: terminal, output: output) else { return .unknown }
-            return .terminal(terminal)
-        default:
-            return recordProbeFailure(runID: runID)
-        }
+        return applyRunStatus(document, sessionID: sessionID, runID: runID,
+                              adoptingLiveRun: true, includeControls: false).0
     }
 
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
@@ -537,24 +585,17 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer? {
         guard runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else { return nil }
-        struct Status: Decodable {
-            let run_id: String
-            let session_id: String
-            let status: String
-            let admission_id: String?
-            let execution_generation: Int?
-        }
         do {
             guard try await runRecoveryCapabilities()?.unknownResolutionSupported == true,
                   runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else { return nil }
             try Task.checkCancellation()
             let statusData = try await perform(requests.runStatus(runID: runID))
             try Task.checkCancellation()
-            guard let status = try? JSONDecoder().decode(Status.self, from: statusData),
-                  status.run_id == runID, status.session_id == sessionID, status.status == "unknown",
-                  let admission = status.admission_id,
+            guard let document = RunStatusDocument(data: statusData, runID: runID, sessionID: sessionID),
+                  document.status == "unknown",
+                  let admission = document.admissionID,
                   !admission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  let generation = status.execution_generation, generation >= 0,
+                  let generation = document.executionGeneration, generation >= 0,
                   runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else { return nil }
             return UnknownRunResolutionOffer(sessionID: sessionID, runID: runID,
                 admissionID: admission, executionGeneration: generation)
@@ -572,128 +613,80 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             admissionID: offer.admissionID, executionGeneration: offer.executionGeneration))
         try Task.checkCancellation()
         let data = try await perform(requests.runStatus(runID: offer.runID))
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              root["run_id"] as? String == offer.runID,
-              root["session_id"] as? String == offer.sessionID,
-              root["admission_id"] as? String == offer.admissionID,
-              let status = root["status"] as? String,
-              let outcome = RunTerminalStatus(rawValue: status),
+        guard let document = RunStatusDocument(data: data, runID: offer.runID, sessionID: offer.sessionID),
+              document.admissionID == offer.admissionID,
+              let outcome = document.terminalOutcome,
               runStore.ownsUnknownResolutionCandidate(sessionID: offer.sessionID, runID: offer.runID),
               runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID, outcome: outcome,
-                                      output: Self.terminalOutput(from: root)) else { return .unknown }
+                                      output: document.terminalOutput) else { return .unknown }
         clearFailedRunProbes(runID: offer.runID)
         return .terminal(outcome)
     }
 
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
         if runStore.settledHistoryRunID(sessionID: sessionID) != nil {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil,
-                serverStatus: "history-settled")
+            return Self.absentEvidence(sessionID, status: "history-settled")
         }
         guard let runID = runStore.runID(for: sessionID) else {
             guard let unresolvedID = runStore.unresolvedRunID(for: sessionID) else {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
+                return Self.absentEvidence(sessionID)
             }
             if let terminal = runStore.terminalOutcome(sessionID: sessionID, runID: unresolvedID),
                runStore.recordTerminal(runID: unresolvedID, sessionID: sessionID, outcome: terminal) {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
+                return Self.absentEvidence(sessionID)
             }
             if let retryAt = nextRunProbeAt[unresolvedID], Date().timeIntervalSince1970 < retryAt {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                    unavailableRunID: unresolvedID)
+                return Self.unknownEvidence(sessionID, runID: unresolvedID)
             }
             let proof = try await verifyUnresolvedRun(sessionID: sessionID, runID: unresolvedID)
             if case .terminal = proof, runStore.runID(for: sessionID) == nil,
                runStore.unresolvedRunID(for: sessionID) == nil {
                 clearFailedRunProbes(runID: unresolvedID)
-                return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil)
+                return Self.absentEvidence(sessionID)
             }
             if proof == .alive {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .active(unresolvedID),
-                    pendingControls: nil, serverStatus: "running")
+                return Self.activeEvidence(sessionID, runID: unresolvedID, status: "running")
             }
             nextRunProbeAt[unresolvedID] = Date().timeIntervalSince1970 + 20
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runStore.unresolvedRunID(for: sessionID))
+            return Self.unknownEvidence(sessionID, runID: runStore.unresolvedRunID(for: sessionID))
         }
         if let retryAt = nextRunProbeAt[runID],
            Date().timeIntervalSince1970 < retryAt {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
+            return Self.unknownEvidence(sessionID, runID: runID)
         }
-        let data: Data
-        do {
-            data = try await perform(requests.runStatus(runID: runID))
-        } catch let error as APIError {
-            if case .http(let code, _) = error {
-                if code == 401 || code == 403 { throw error }
-                if code == 404 {
-                    _ = recordRunNotFound(runID: runID, sessionID: sessionID)
-                    return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                        unavailableRunID: runID)
-                }
-            }
+        let document: RunStatusDocument
+        switch try await lookupRunStatus(sessionID: sessionID, runID: runID) {
+        case .notFound:
+            _ = recordRunNotFound(runID: runID, sessionID: sessionID)
+            return Self.unknownEvidence(sessionID, runID: runID)
+        case .unavailable:
             _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
-        } catch let error as CancellationError {
-            throw error
-        } catch {
-            _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
-        }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              root["run_id"] as? String == runID,
-              root["session_id"] as? String == sessionID,
-              let status = root["status"] as? String else {
-            _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
+            return Self.unknownEvidence(sessionID, runID: runID)
+        case .document(let value):
+            document = value
         }
         guard runStore.runID(for: sessionID) == runID else {
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
+            return Self.unknownEvidence(sessionID, runID: runID)
         }
-        let pendingControls = GatewayDecode.pendingControlSnapshot(from: root)
-        switch status {
-        case "unknown" where Self.canonicalUnknown(root):
-            clearFailedRunProbes(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID, serverStatus: status)
-        case _ where Self.liveRunStatuses.contains(status):
-            clearFailedRunProbes(runID: runID)
-            let controls = pendingControls ?? (
-                status == "waiting_for_approval" || status == "waiting_for_clarification"
-                    ? GatewayPendingControlSnapshot(frames: [], hasIncompleteControl: true)
-                    : nil)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .active(runID), pendingControls: controls, serverStatus: status)
-        case "completed", "failed", "cancelled", "interrupted":
-            clearFailedRunProbes(runID: runID)
-            guard let terminal = RunTerminalStatus(rawValue: status),
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
-                                          output: Self.terminalOutput(from: root)) else {
-                return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                    unavailableRunID: runID)
-            }
-            return SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
-        default:
-            _ = recordProbeFailure(runID: runID)
-            return SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                unavailableRunID: runID)
-        }
+        return applyRunStatus(document, sessionID: sessionID, runID: runID,
+                              adoptingLiveRun: false, includeControls: true).1
     }
 
-    private static func terminalOutput(from root: [String: Any]) -> String? {
-        guard let output = root["output"] as? String, !output.isEmpty else { return nil }
-        return output
+    private static func absentEvidence(_ sessionID: String, status: String? = nil) -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
     }
 
-    private static func canonicalUnknown(_ root: [String: Any]) -> Bool {
-        guard let admission = root["admission_id"] as? String,
-              !admission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let generation = root["execution_generation"] as? Int, generation >= 0 else { return false }
-        return true
+    private static func unknownEvidence(_ sessionID: String, runID: String? = nil,
+                                        status: String? = nil) -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
+                           unavailableRunID: runID, serverStatus: status)
+    }
+
+    private static func activeEvidence(_ sessionID: String, runID: String,
+                                       controls: GatewayPendingControlSnapshot? = nil,
+                                       status: String? = nil) -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID, evidence: .active(runID),
+                           pendingControls: controls, serverStatus: status)
     }
 
     private func clearFailedRunProbes(runID: String) {
@@ -960,26 +953,21 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func approveNativeTurn(runID: String, choice: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {
-        do {
-            _ = try await perform(try requests.approveRun(
-                runID: runID, choice: choice, requestID: requestID,
-                executionGeneration: executionGeneration))
-            return nil
-        } catch let error as APIError {
-            if case .http(let code, _) = error {
-                if code == 409 { return "not_pending" }
-                if code == 400 { return "rejected" }
-            }
-            throw error
-        }
+        try await submitRunControl(try requests.approveRun(
+            runID: runID, choice: choice, requestID: requestID,
+            executionGeneration: executionGeneration))
     }
 
     func clarifyNativeTurn(runID: String, answer: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {
+        try await submitRunControl(try requests.clarifyRun(
+            runID: runID, answer: answer, requestID: requestID,
+            executionGeneration: executionGeneration))
+    }
+
+    private func submitRunControl(_ request: URLRequest) async throws -> String? {
         do {
-            _ = try await perform(try requests.clarifyRun(
-                runID: runID, answer: answer, requestID: requestID,
-                executionGeneration: executionGeneration))
+            _ = try await perform(request)
             return nil
         } catch let error as APIError {
             if case .http(let code, _) = error {

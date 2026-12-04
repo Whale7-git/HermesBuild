@@ -79,12 +79,24 @@ struct SessionPresentationState: Equatable {
     let showsNotice: Bool
     let needsVerification: Bool
     let hasError: Bool
+    let isReady: Bool
     let notice: String?
+    let noticeText: String
+    let reasoning: String
+
+    var showsReasoning: Bool {
+        !reasoning.isEmpty && !(showsProgress && title.hasPrefix("正在执行 "))
+    }
+
+    var showsTranscriptFooter: Bool {
+        showsReasoning || notice != nil
+    }
 
     init(activity: ChatActivity, transcriptAvailable: Bool,
          routineRecovery: Bool, requiresAction: Bool,
          verificationPending: Bool, errorPresent: Bool,
-         warningPresent: Bool, notice: String?) {
+         warningPresent: Bool, notice: String?,
+         noticeText: String? = nil, reasoning: String = "") {
         let compactRecovery = transcriptAvailable && routineRecovery && !requiresAction
             && activity != .stopping && activity != .needsLogin
             && activity != .waitingForApproval && activity != .waitingForClarify
@@ -96,7 +108,9 @@ struct SessionPresentationState: Equatable {
             showsNotice = false
             needsVerification = false
             hasError = false
+            isReady = false
             self.notice = nil
+            self.noticeText = title
         } else {
             title = activity.title
             showsProgress = activity.showsProgress
@@ -104,7 +118,10 @@ struct SessionPresentationState: Equatable {
             showsNotice = warningPresent
             needsVerification = verificationPending
             hasError = errorPresent
+            isReady = activity == .ready
             self.notice = notice
+            self.noticeText = noticeText ?? title
         }
+        self.reasoning = reasoning
     }
 }

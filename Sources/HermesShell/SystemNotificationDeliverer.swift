@@ -4,12 +4,7 @@ import Foundation
 import UserNotifications
 #endif
 
-enum TaskNotificationAuthorization: String, Equatable, Sendable {
-    case notDetermined
-    case denied
-    case authorized
-    case provisional
-}
+enum TaskNotificationAuthorization: String, Equatable, Sendable { case notDetermined, denied, authorized, provisional }
 
 protocol TaskNotificationDelivering: AnyObject {
     func deliver(_ notification: TaskNotification, sound: Bool) async
@@ -18,9 +13,7 @@ protocol TaskNotificationDelivering: AnyObject {
     func remove(identifier: String) async
 }
 
-extension TaskNotificationDelivering {
-    func remove(identifier: String) async {}
-}
+extension TaskNotificationDelivering { func remove(identifier: String) async {} }
 
 #if canImport(UserNotifications)
 
@@ -28,19 +21,13 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
                                          UNUserNotificationCenterDelegate {
 
     static let shared = SystemNotificationDeliverer()
-
-    func install() {
-        UNUserNotificationCenter.current().delegate = self
-    }
+    func install() { UNUserNotificationCenter.current().delegate = self }
 
     func deliver(_ notification: TaskNotification, sound: Bool) async {
         var status = await authorizationStatus()
-        if status == .notDetermined {
-            status = await requestAuthorization()
-        }
+        if status == .notDetermined { status = await requestAuthorization() }
         guard status == .authorized || status == .provisional else {
-            await RuntimeLogRecorder.shared.record(.warning, "notify",
-                "skip delivery kind=\(notification.kind) status=\(status.rawValue)")
+            await RuntimeLogRecorder.shared.record(.warning, "notify", "skip delivery kind=\(notification.kind) status=\(status.rawValue)")
             return
         }
 
@@ -52,18 +39,12 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
             Self.sessionIDKey: notification.sessionID,
             Self.instanceIDKey: notification.instanceID,
             Self.accountScopeKey: notification.accountScope
-        ]
+       ]
 
-        let request = UNNotificationRequest(identifier: notification.stableID,
-                                            content: content,
-                                            trigger: nil)
+        let request = UNNotificationRequest(identifier: notification.stableID, content: content, trigger: nil)
         do {
             try await UNUserNotificationCenter.current().add(request)
-        } catch {
-            await RuntimeLogRecorder.shared.record(
-                .error, "notify",
-                "delivery failed kind=\(notification.kind) err=\(error.localizedDescription)")
-        }
+        } catch { await RuntimeLogRecorder.shared.record(.error, "notify", "delivery failed kind=\(notification.kind) err=\(error.localizedDescription)") }
     }
 
     func remove(identifier: String) async {
@@ -73,8 +54,7 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
-    static let sessionIDKey = "sessionID"
-    static let instanceIDKey = "instanceID"
+    static let sessionIDKey = "sessionID", instanceIDKey = "instanceID"
     static let accountScopeKey = "accountScope"
 
     func authorizationStatus() async -> TaskNotificationAuthorization {
@@ -90,34 +70,23 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
     func requestAuthorization() async -> TaskNotificationAuthorization {
         do {
-            _ = try await UNUserNotificationCenter.current()
-                .requestAuthorization(options: [.alert, .badge, .sound])
-        } catch {
-            await RuntimeLogRecorder.shared.record(.error, "notify",
-                "authorization request failed err=\(error.localizedDescription)")
-        }
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
+        } catch { await RuntimeLogRecorder.shared.record(.error, "notify", "authorization request failed err=\(error.localizedDescription)") }
         return await authorizationStatus()
     }
 
     // MARK: - 前台策略
 
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        []
-    }
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
 
-    func userNotificationCenter(
-        _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async -> Void {
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let sessionID = info[Self.sessionIDKey] as? String, !sessionID.isEmpty,
               let instanceID = info[Self.instanceIDKey] as? String, !instanceID.isEmpty,
               let accountScope = info[Self.accountScopeKey] as? String, !accountScope.isEmpty else { return }
-        NotificationNavigation.shared.open(sessionID: sessionID,
-            instanceID: instanceID, accountScope: accountScope)
+        NotificationNavigation.shared.open(sessionID: sessionID, instanceID: instanceID, accountScope: accountScope)
     }
 
     // MARK: - 文案
@@ -151,17 +120,10 @@ final class SystemNotificationDeliverer: TaskNotificationDelivering {
     static let shared = SystemNotificationDeliverer()
     private(set) var delivered: [TaskNotification] = []
     private(set) var removedIdentifiers: [String] = []
-
     func install() {}
-
-    func deliver(_ notification: TaskNotification, sound: Bool) async {
-        delivered.append(notification)
-    }
-
+    func deliver(_ notification: TaskNotification, sound: Bool) async { delivered.append(notification) }
     func authorizationStatus() async -> TaskNotificationAuthorization { .authorized }
-
     func requestAuthorization() async -> TaskNotificationAuthorization { .authorized }
-
     func remove(identifier: String) async { removedIdentifiers.append(identifier) }
 }
 

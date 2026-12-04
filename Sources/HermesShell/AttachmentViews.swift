@@ -179,49 +179,34 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     func importFiles(_ result: Result<[URL], Error>) {
-        guard !isImporting, !draftRecoveryUnreadable else { return }
         let urls: [URL]
         do { urls = try result.get() }
         catch {
             if (error as NSError).code != NSUserCancelledError { errorMessage = error.localizedDescription }
             return
         }
-        guard !urls.isEmpty else { return }
-        guard urls.count + batch.items.count <= batch.maxCount else {
-            errorMessage = "最多添加 \(batch.maxCount) 个附件"; return
-        }
-        let generation = importGeneration
-        let sessionID = batch.sessionID
-        isImporting = true
+        guard let session = beginImport(count: urls.count) else { return }
         importTask = Task { [weak self] in
             for url in urls {
                 do {
                     let data = try await Task.detached(priority: .userInitiated) { try AttachmentFileImport.read(url) }.value
                     try Task.checkCancellation()
-                    guard let self, self.importGeneration == generation, self.batch.sessionID == sessionID else { return }
+                    guard let self, self.importGeneration == session.generation,
+                          self.batch.sessionID == session.sessionID else { return }
                     let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                     try self.addDraft(name: url.lastPathComponent, mime: mime, data: data)
                 } catch is CancellationError { break }
                 catch {
-                    guard let self, self.importGeneration == generation else { return }
+                    guard let self, self.importGeneration == session.generation else { return }
                     self.errorMessage = error.localizedDescription
                 }
             }
-            guard let self, self.importGeneration == generation else { return }
-            self.isImporting = false
-            self.importTask = nil
+            self?.finishImport(generation: session.generation)
         }
     }
 
     func importPhotos(_ items: [PhotosPickerItem]) {
-        guard !isImporting, !draftRecoveryUnreadable else { return }
-        guard !items.isEmpty else { return }
-        guard items.count + batch.items.count <= batch.maxCount else {
-            errorMessage = "最多添加 \(batch.maxCount) 个附件"; return
-        }
-        let generation = importGeneration
-        let sessionID = batch.sessionID
-        isImporting = true
+        guard let session = beginImport(count: items.count) else { return }
         importTask = Task { [weak self] in
             for item in items {
                 do {
@@ -250,7 +235,8 @@ private struct AttachmentPickerFile: Transferable {
                     }
                     guard !data.isEmpty else { continue }
                     try Task.checkCancellation()
-                    guard let self, self.importGeneration == generation, self.batch.sessionID == sessionID else { return }
+                    guard let self, self.importGeneration == session.generation,
+                          self.batch.sessionID == session.sessionID else { return }
                     let type = item.supportedContentTypes.first
                     let mime = type?.preferredMIMEType ?? "application/octet-stream"
                     let ext = type?.preferredFilenameExtension ?? "bin"
@@ -258,14 +244,28 @@ private struct AttachmentPickerFile: Transferable {
                     try self.addDraft(name: name, mime: mime, data: data)
                 } catch is CancellationError { break }
                 catch {
-                    guard let self, self.importGeneration == generation else { return }
+                    guard let self, self.importGeneration == session.generation else { return }
                     self.errorMessage = error.localizedDescription
                 }
             }
-            guard let self, self.importGeneration == generation else { return }
-            self.isImporting = false
-            self.importTask = nil
+            self?.finishImport(generation: session.generation)
         }
+    }
+
+    private func beginImport(count: Int) -> (generation: UUID, sessionID: String)? {
+        guard !isImporting, !draftRecoveryUnreadable, count > 0 else { return nil }
+        guard count + batch.items.count <= batch.maxCount else {
+            errorMessage = "最多添加 \(batch.maxCount) 个附件"
+            return nil
+        }
+        isImporting = true
+        return (importGeneration, batch.sessionID)
+    }
+
+    private func finishImport(generation: UUID) {
+        guard importGeneration == generation else { return }
+        isImporting = false
+        importTask = nil
     }
 
     func importCameraImage(_ data: Data?) {
@@ -283,17 +283,17 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     nonisolated static func exceedsPixelLimit(_ data: Data) -> Bool {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.doubleValue > 0, height.doubleValue > 0 else { return false }
-        return width.doubleValue * height.doubleValue > 100_000_000
+        exceedsPixelLimit(CGImageSourceCreateWithData(
+            data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary))
     }
 
     nonisolated static func exceedsPixelLimit(at url: URL) -> Bool {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL,
-              [kCGImageSourceShouldCache: false] as CFDictionary),
+        exceedsPixelLimit(CGImageSourceCreateWithURL(
+            url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary))
+    }
+
+    nonisolated private static func exceedsPixelLimit(_ source: CGImageSource?) -> Bool {
+        guard let source,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
               let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
@@ -384,8 +384,6 @@ private struct AttachmentPickerFile: Transferable {
 struct AttachmentComposerBar: View {
     @ObservedObject var model: AttachmentComposerModel
     var isLocked = false
-    var showsPicker = true
-    var showsItems = true
     var launchPicker = 0
     var onLaunchPickerReset: () -> Void = {}
     var launchPickerIntent: HomeAttachmentIntent?
@@ -407,28 +405,20 @@ struct AttachmentComposerBar: View {
     }
     var body: some View {
         VStack(alignment:.leading, spacing:8) {
-            if showsPicker {
-                HStack {
-                    Menu {
-                        Button { choosingPhotos = true } label: { Label("从相册选择", systemImage: "photo.on.rectangle") }
-                        if CameraPicker.isAvailable {
-                            Button { openCamera() } label: { Label("拍照", systemImage: "camera") }
-                        }
-                        Button { choosingFiles = true } label: { Label("选择文件", systemImage: "folder") }
-                    } label: {
-                        Image(systemName: "paperclip")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(model.batch.items.isEmpty ? Color.secondary : AppTheme.accent)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
-                    }
-                    .accessibilityLabel("添加附件")
-                    .accessibilityHint("选择照片、拍照或文件")
-                    .disabled(isLocked || model.draftRecoveryUnreadable || model.isImporting || model.batch.items.count >= model.batch.maxCount)
+            HStack {
+                Button { askAttachmentSource = true } label: {
+                    Image(systemName: "paperclip")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(model.batch.items.isEmpty ? Color.secondary : AppTheme.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
+                .accessibilityLabel("添加附件")
+                .accessibilityHint("选择照片、拍照或文件")
+                .disabled(isLocked || model.draftRecoveryUnreadable || model.isImporting || model.batch.items.count >= model.batch.maxCount)
             }
-            if showsItems, model.isImporting { ProgressView("正在读取附件…").font(.caption) }
-            if showsItems, !model.batch.items.isEmpty {
+            if model.isImporting { ProgressView("正在读取附件…").font(.caption) }
+            if !model.batch.items.isEmpty {
                 ScrollView(.horizontal) {
                     HStack(alignment:.top, spacing:8) {
                         ForEach(model.batch.items) { draft in
@@ -452,7 +442,7 @@ struct AttachmentComposerBar: View {
                     }
                 }
             }
-            if showsItems, let error = model.errorMessage {
+            if let error = model.errorMessage {
                 HStack(alignment:.top) {
                     Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
                     Spacer(minLength:4)
@@ -461,7 +451,7 @@ struct AttachmentComposerBar: View {
                     }
                 }
             }
-            if showsItems, model.lastPersistenceResult?.failure != nil && !model.draftRecoveryUnreadable {
+            if model.lastPersistenceResult?.failure != nil && !model.draftRecoveryUnreadable {
                 HStack {
                     Text("附件草稿尚未保存")
                         .font(.caption)
@@ -473,7 +463,7 @@ struct AttachmentComposerBar: View {
                 }
                 .padding(.vertical, 4)
             }
-            if showsItems, model.draftRecoveryUnreadable {
+            if model.draftRecoveryUnreadable {
                 HStack {
                     Button("重试恢复") { model.retryDraftRecovery() }
                     Spacer()
@@ -688,119 +678,28 @@ private struct AttachmentPreviewAccessibility: ViewModifier {
     }
 }
 
-struct SecureAttachmentPreview: View {
-    private static let maxRetainedOriginalBytes = 40 * 1024 * 1024
+enum ImageSaveDisclosure {
+    static func text(savedOriginal: Bool) -> String {
+        let saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
+        return saveNotice
+    }
+}
 
+struct SecureAttachmentPreview: View {
     let attachment: UploadedAttachment
     let sessionID: String
     let loader: AttachmentPreviewLoader
     var isActive = true
-    @StateObject private var sharing = ImageOriginalShare()
-    @StateObject private var saver = ImageOriginalSaver()
-    @State private var image: UIImage?
-    @State private var errorMessage: String?
-    @State private var originalData: Data?
-    @State private var originalTooLarge = false
-    @State private var attempt = 0
-    private var saveNotice: String? {
-        guard let savedOriginal = saver.savedOriginal else { return nil }
-        let saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
-        return saveNotice
-    }
-    private var identity: String { "\(loader.policy.baseURL.absoluteString)|\(sessionID)|\(attachment.path)|\(attempt)|\(isActive)" }
+
     var body: some View {
-        Group {
-            if let image {
-                ZoomableImagePage(image: image, accessibilityLabel: attachment.name) { saveOverlay }
-            } else if let errorMessage {
-                ContentUnavailableView {
-                    Label("无法预览", systemImage: "photo.badge.exclamationmark")
-                } description: { Text(errorMessage) } actions: {
-                    Button("重试") { attempt += 1 }.frame(minHeight: 44)
-                }
-            } else { ProgressView("正在安全读取图片…") }
-        }
-        .task(id:identity) {
-            image = nil; errorMessage = nil; originalData = nil; originalTooLarge = false
-            guard isActive else { return }
-            do {
-                let data = try await loader.imageData(sessionID:sessionID, attachment:attachment)
-                let decoded = await Task.detached(priority:.userInitiated) { Self.thumbnail(data) }.value
-                try Task.checkCancellation()
-                guard let decoded else { throw AttachmentError.unsupportedPreview }
-                if data.count > Self.maxRetainedOriginalBytes { originalTooLarge = true } else { originalData = data }
-                image = decoded
-            } catch is CancellationError { }
-            catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
-        }
-        .onChange(of: isActive) { _, active in if !active { retireWork() } }
-        .onDisappear { retireWork() }
-        .sheet(item: $sharing.file) { file in
-            ShareSheet(items: [file.url], lifetime: file.lifetime) { sharing.file = nil }
-        }
-        .alert(saver.error != nil ? "未能保存图片" : "未能分享原图",
-            isPresented: Binding(get: { saver.error != nil || sharing.error != nil }, set: {
-                if !$0 { saver.error = nil; sharing.error = nil }
-            })) {
-            Button("知道了", role: .cancel) { saver.error = nil; sharing.error = nil }
-        } message: { Text(saver.error ?? sharing.error ?? "") }
-    }
-
-    private func retireWork() {
-            image = nil
-            originalData = nil
-            originalTooLarge = false
-            saver.cancel()
-            sharing.cancelPreparation()
-    }
-
-    @ViewBuilder private var saveOverlay: some View {
-        VStack(alignment:.trailing, spacing:8) {
-            ImagePreviewActions(saved: saver.saved, saving: saver.saving, sharing: sharing.preparing,
-                savedLabel: saver.notice ?? "已保存到相册",
-                save: {
-                    guard let image else { return }
-                    let cached = originalData
-                    saver.save(displayed: image) {
-                        if let cached { return cached }
-                        return try? await loader.imageData(
-                            sessionID: sessionID, attachment: attachment)
-                    }
-                }, share: {
-                    let cached = originalData
-                    sharing.prepare(name: attachment.name) {
-                        if let cached { return cached }
-                        return try await loader.imageData(sessionID:sessionID, attachment:attachment)
-                    }
-                })
-            if let saveNotice {
-                Text(saveNotice)
-                    .font(.caption2)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-            if originalTooLarge {
-                Text("原图较大，保存时会重新下载")
-                    .font(.caption2)
-                    .padding(.horizontal,8).padding(.vertical,4)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-        }
-    }
-
-    nonisolated private static func thumbnail(_ data: Data) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let height = properties[kCGImagePropertyPixelHeight] as? NSNumber,
-              width.doubleValue > 0, height.doubleValue > 0,
-              width.doubleValue * height.doubleValue <= 100_000_000 else { return nil }
-        let options: [CFString:Any] = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-                                      kCGImageSourceCreateThumbnailWithTransform:true,
-                                      kCGImageSourceThumbnailMaxPixelSize:1600,
-                                      kCGImageSourceShouldCacheImmediately:true]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else { return nil }
-        return UIImage(cgImage:image)
+        HistoryAttachmentPreview(
+            path: attachment.path,
+            baseURL: loader.policy.baseURL,
+            sessionID: sessionID,
+            authorization: loader.policy.authorization,
+            isActive: isActive,
+            retainsOriginal: true,
+            accessibilityLabel: attachment.name)
     }
 }
 

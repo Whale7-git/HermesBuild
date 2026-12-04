@@ -3,9 +3,9 @@ import Foundation
 enum GatewayModelCatalog {
 
     static func options(_ data: Data) throws -> ModelCatalog {
-        let root = try catalogRoot(data, what: "模型目录")
+        let root = try GatewayJSON.root(data, what: "模型目录")
         if let raw = root["error"], !(raw is NSNull) {
-            let text = catalogString(raw)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let text = GatewayJSON.string(raw)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !text.isEmpty { throw GatewayDecodeError.server(text) }
         }
         guard let providers = root["providers"] as? [Any] else {
@@ -21,8 +21,8 @@ enum GatewayModelCatalog {
             let models = catalogModels(provider["models"])
             guard !models.isEmpty else { continue }
 
-            let slug = catalogIdentifier(provider["slug"])
-            let name = catalogIdentifier(provider["name"])
+            let slug = gatewayIdentifier(provider["slug"])
+            let name = gatewayIdentifier(provider["name"])
             let providerID = slug ?? name
             var entries: [[String: Any]] = []
             entries.reserveCapacity(models.count)
@@ -43,9 +43,9 @@ enum GatewayModelCatalog {
         }
 
         var out: [String: Any] = ["groups": groups]
-        if let model = catalogString(root["model"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let model = GatewayJSON.string(root["model"])?.trimmingCharacters(in: .whitespacesAndNewlines),
            !model.isEmpty {
-            let provider = catalogIdentifier(root["provider"])
+            let provider = gatewayIdentifier(root["provider"])
             if indexed.contains(catalogKey(provider: provider, model: model)) {
                 out["default_model"] = model
                 if let provider { out["active_provider"] = provider }
@@ -63,8 +63,7 @@ enum GatewayModelCatalog {
     }
 
     static func hasUsableModels(_ data: Data) -> Bool {
-        guard let object = try? JSONSerialization.jsonObject(with: data),
-              let root = object as? [String: Any],
+        guard let root = GatewayJSON.object(data),
               let providers = root["providers"] as? [Any] else {
             return false
         }
@@ -78,25 +77,8 @@ enum GatewayModelCatalog {
 
 // MARK: - 宽松取值
 
-private func catalogRoot(_ data: Data, what: String) throws -> [String: Any] {
-    guard let object = try? JSONSerialization.jsonObject(with: data) else {
-        throw GatewayDecodeError.malformed("\(what)不是合法 JSON")
-    }
-    guard let root = object as? [String: Any] else {
-        throw GatewayDecodeError.notObject(what)
-    }
-    return root
-}
-
-private func catalogString(_ value: Any?) -> String? {
-    guard let value, !(value is NSNull) else { return nil }
-    if let text = value as? String { return text }
-    if let number = value as? NSNumber { return number.stringValue }
-    return nil
-}
-
 private func catalogIdentifier(_ value: Any?) -> String? {
-    guard let text = catalogString(value)?.trimmingCharacters(in: .whitespacesAndNewlines),
+    guard let text = GatewayJSON.string(value)?.trimmingCharacters(in: .whitespacesAndNewlines),
           !text.isEmpty else { return nil }
     return text
 }

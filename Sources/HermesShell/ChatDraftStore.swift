@@ -16,100 +16,92 @@ struct ChatDraftStore {
     private let legacyKey: String?
 
     init(instanceID: String, sessionID: String, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.fileStore = nil
-        self.sessionID = sessionID
-        self.key = "HermesNative.chatDraft.v1." + Self.encodedTuple([instanceID, sessionID])
-        self.legacyKey = nil
+        self.init(instanceID: instanceID, accountScope: Optional<String>.none,
+                  sessionID: sessionID, legacyBaseURL: nil, defaults: defaults, fileStore: nil)
     }
 
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        self.fileStore = nil
-        self.sessionID = sessionID
-        self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
-        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
-            self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
-        } else {
-            self.legacyKey = nil
-        }
+        self.init(instanceID: instanceID, accountScope: Optional(accountScope),
+                  sessionID: sessionID, legacyBaseURL: legacyBaseURL,
+                  defaults: defaults, fileStore: nil)
     }
 
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard,
          fileStore: LocalDataFileStore) {
+        self.init(instanceID: instanceID, accountScope: Optional(accountScope),
+                  sessionID: sessionID, legacyBaseURL: legacyBaseURL,
+                  defaults: defaults, fileStore: fileStore)
+    }
+
+    private init(instanceID: String, accountScope: String?, sessionID: String,
+                 legacyBaseURL: String?, defaults: UserDefaults,
+                 fileStore: LocalDataFileStore?) {
         self.defaults = defaults
         self.fileStore = fileStore
         self.sessionID = sessionID
-        self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
-        if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
-            self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
+        if let accountScope {
+            self.key = ScopedKey.chatDraft(scope: StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
+            let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL
+            self.legacyKey = legacy.map { ScopedKey.legacyChatDraft(instanceID: $0, sessionID: sessionID) }
         } else {
+            self.key = ScopedKey.legacyChatDraft(instanceID: instanceID, sessionID: sessionID)
             self.legacyKey = nil
         }
     }
 
-    private static func encodedTuple(_ values: [String]) -> String {
-        if let data = try? JSONEncoder().encode(values) { return data.base64EncodedString() }
-        let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
-        return "len:" + Data(fallback.utf8).base64EncodedString()
+    private func loadBlob(
+        suffix: String,
+        file: (LocalDataFileStore) -> (value: Data?, result: LocalStoreWriteResult)
+   ) -> (value: Data?, result: LocalStoreWriteResult) {
+        if let fileStore { return file(fileStore) }
+        return (defaults.data(forKey: key + suffix), .ok)
+    }
+
+    private func saveBlob(
+        _ value: Data?,
+        suffix: String,
+        maxBytes: Int? = nil,
+        file: (LocalDataFileStore) -> LocalStoreWriteResult
+   ) -> LocalStoreWriteResult {
+        if let fileStore { return file(fileStore) }
+        guard maxBytes.map({ (value?.count ?? 0) <= $0 }) ?? true else { return .failed(.payloadTooLarge) }
+        if let value { defaults.set(value, forKey: key + suffix) }
+        else { defaults.removeObject(forKey: key + suffix) }
+        return defaults.data(forKey: key + suffix) == value ? .ok : .failed(.diskWrite)
     }
 
     func loadPending() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadPending() }
-        return (defaults.data(forKey: key + ".pending"), .ok)
-    }
+        loadBlob(suffix: ".pending") { $0.loadPending() } }
 
     @discardableResult
     func savePending(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.savePending(value) }
-        if let value { defaults.set(value, forKey: key + ".pending") }
-        else { defaults.removeObject(forKey: key + ".pending") }
-        return defaults.data(forKey: key + ".pending") == value ? .ok : .failed(.diskWrite)
-    }
+        saveBlob(value, suffix: ".pending") { $0.savePending(value) } }
 
     func loadActiveRun() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadActiveRun() }
-        return (defaults.data(forKey: key + ".activeRun"), .ok)
-    }
+        loadBlob(suffix: ".activeRun") { $0.loadActiveRun() } }
 
     @discardableResult
     func saveActiveRun(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveActiveRun(value) }
-        if let value { defaults.set(value, forKey: key + ".activeRun") }
-        else { defaults.removeObject(forKey: key + ".activeRun") }
-        return defaults.data(forKey: key + ".activeRun") == value
-            ? .ok : .failed(.diskWrite)
-    }
+        saveBlob(value, suffix: ".activeRun") { $0.saveActiveRun(value) } }
 
     func loadRunOutcome() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadRunOutcome() }
-        return (defaults.data(forKey: key + ".outcome"), .ok)
-    }
+        loadBlob(suffix: ".outcome") { $0.loadRunOutcome() } }
 
     @discardableResult
     func saveRunOutcome(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveRunOutcome(value) }
-        if let value { defaults.set(value, forKey: key + ".outcome") }
-        else { defaults.removeObject(forKey: key + ".outcome") }
-        return defaults.data(forKey: key + ".outcome") == value ? .ok : .failed(.diskWrite)
-    }
+        saveBlob(value, suffix: ".outcome") { $0.saveRunOutcome(value) } }
 
     func loadCheckpoint() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadCheckpoint() }
-        return (defaults.data(forKey: key + ".checkpoint"), .ok)
-    }
+        loadBlob(suffix: ".checkpoint") { $0.loadCheckpoint() } }
 
     @discardableResult
     func saveCheckpoint(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveCheckpoint(value) }
-        guard (value?.count ?? 0) <= LocalDataFileStore.maxCheckpointBytes else {
-            return .failed(.payloadTooLarge)
+        saveBlob(value, suffix: ".checkpoint",
+                 maxBytes: LocalDataFileStore.maxCheckpointBytes) {
+            $0.saveCheckpoint(value)
         }
-        if let value { defaults.set(value, forKey: key + ".checkpoint") }
-        else { defaults.removeObject(forKey: key + ".checkpoint") }
-        return defaults.data(forKey: key + ".checkpoint") == value ? .ok : .failed(.diskWrite)
     }
 
     func loadRunArchives() -> (value: [StoredRunArchive], result: LocalStoreWriteResult) {
@@ -131,9 +123,7 @@ struct ChatDraftStore {
         guard !record.runID.isEmpty, !record.payload.isEmpty,
               let single = try? JSONEncoder().encode(record) else { return .failed(.encoding) }
         guard single.count <= LocalDataFileStore.maxRunArchiveBytes else { return .failed(.payloadTooLarge) }
-        if let old = loaded.value.first(where: { $0.runID == record.runID }) {
-            return old == record ? .ok : .failed(.corruptFile)
-        }
+        if let old = loaded.value.first(where: { $0.runID == record.runID }) { return old == record ? .ok : .failed(.corruptFile) }
         guard let bytes = try? JSONEncoder().encode(loaded.value + [record]) else { return .failed(.encoding) }
         defaults.set(bytes, forKey: key + ".runArchives")
         return defaults.data(forKey: key + ".runArchives") == bytes ? .ok : .failed(.diskWrite)
@@ -152,45 +142,31 @@ struct ChatDraftStore {
     }
 
     func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
-        guard let fileStore else { return (nil, .failed(.diskWrite)) }
-        return fileStore.loadOutboxAttachment(turnID: turnID)
+        fileStore?.loadOutboxAttachment(turnID: turnID) ?? (nil, .failed(.diskWrite))
     }
 
     func loadOutboxAttachments() -> (values: [String: Data], result: LocalStoreWriteResult) {
-        guard let fileStore else { return ([:], .failed(.diskWrite)) }
-        return fileStore.loadOutboxAttachments()
+        fileStore?.loadOutboxAttachments() ?? ([:], .failed(.diskWrite))
     }
 
-    func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool {
-        fileStore?.isOutboxAttachmentFile(fileName, turnID: turnID) == true
-    }
+    func isOutboxAttachmentFile(_ fileName: String, turnID: String) -> Bool { fileStore?.isOutboxAttachmentFile(fileName, turnID: turnID) == true }
 
     @discardableResult
     func saveOutboxAttachment(turnID: String, value: Data?) -> LocalStoreWriteResult {
-        guard let fileStore else { return .failed(.diskWrite) }
-        return fileStore.saveOutboxAttachment(turnID: turnID, value: value)
+        fileStore?.saveOutboxAttachment(turnID: turnID, value: value) ?? .failed(.diskWrite)
     }
 
     func loadAttachmentDraft() -> (value: Data?, result: LocalStoreWriteResult) {
-        if let fileStore { return fileStore.loadAttachmentDraft() }
-        return (defaults.data(forKey: key + ".attachments"), .ok)
-    }
+        loadBlob(suffix: ".attachments") { $0.loadAttachmentDraft() } }
 
     @discardableResult
     func saveAttachmentDraft(_ value: Data?) -> LocalStoreWriteResult {
-        if let fileStore { return fileStore.saveAttachmentDraft(value) }
-        if let value { defaults.set(value, forKey: key + ".attachments") }
-        else { defaults.removeObject(forKey: key + ".attachments") }
-        return defaults.data(forKey: key + ".attachments") == value
-            ? .ok : .failed(.diskWrite)
-    }
+        saveBlob(value, suffix: ".attachments") { $0.saveAttachmentDraft(value) } }
 
     func load() -> String { loadDraftResult().value }
 
     func loadDraftResult() -> (value: String, result: LocalStoreWriteResult) {
-        guard let fileStore else {
-            return (defaults.string(forKey: key) ?? "", .ok)
-        }
+        guard let fileStore else { return (defaults.string(forKey: key) ?? "", .ok) }
         let loaded = fileStore.loadDraft()
         if let value = loaded.value { return (value, loaded.result) }
         return migrateDraftIfAvailable(loaded)
@@ -213,16 +189,10 @@ struct ChatDraftStore {
 
     func validateStoredData() -> LocalStoreWriteResult {
         guard fileStore != nil else { return .ok }
-        let draft = loadDraftResult()
-        if !draft.result.succeeded { return draft.result }
-        let queue = loadQueuedResult()
-        if !queue.result.succeeded { return queue.result }
-        let pending = loadPending().result
-        if !pending.succeeded { return pending }
-        let active = loadActiveRun().result
-        guard active.succeeded else { return active }
-        let attachments = loadAttachmentDraft().result
-        return attachments.succeeded ? loadRunArchives().result : attachments
+        let results = [loadDraftResult().result, loadQueuedResult().result,
+                       loadPending().result, loadActiveRun().result,
+                       loadAttachmentDraft().result, loadRunArchives().result]
+        return results.first { !$0.succeeded } ?? .ok
     }
 
     func attachmentDraftFits(_ value: Data?) -> Bool {
@@ -234,9 +204,7 @@ struct ChatDraftStore {
     func loadQueued() -> Data? { loadQueuedResult().value }
 
     func loadQueuedResult() -> (value: Data?, result: LocalStoreWriteResult) {
-        guard let fileStore else {
-            return (defaults.data(forKey: key + Self.queuedSuffix), .ok)
-        }
+        guard let fileStore else { return (defaults.data(forKey: key + Self.queuedSuffix), .ok) }
         let loaded = fileStore.loadQueue()
         if let value = loaded.value { return (value, loaded.result) }
         return migrateQueueIfAvailable(loaded)
@@ -265,8 +233,7 @@ struct ChatDraftStore {
     }
 
     func loadQueueUserPaused() -> Bool {
-        defaults.bool(forKey: key + ".queueUserPaused")
-    }
+        defaults.bool(forKey: key + ".queueUserPaused") }
 
     @discardableResult
     func saveQueueUserPaused(_ paused: Bool) -> LocalStoreWriteResult {
@@ -276,18 +243,14 @@ struct ChatDraftStore {
         return defaults.bool(forKey: name) == paused ? .ok : .failed(.diskWrite)
     }
 
-    func remove() {
-        defaults.removeObject(forKey: key)
-        defaults.removeObject(forKey: key + Self.queuedSuffix)
-        defaults.removeObject(forKey: key + ".pending")
-        defaults.removeObject(forKey: key + ".activeRun")
-        defaults.removeObject(forKey: key + ".checkpoint")
-        defaults.removeObject(forKey: key + ".outcome")
-        defaults.removeObject(forKey: key + ".runArchives")
-        defaults.removeObject(forKey: key + ".attachments")
-        defaults.removeObject(forKey: key + ".queueUserPaused")
+    @discardableResult
+    func remove() -> LocalStoreWriteResult {
+        for suffix in ["", Self.queuedSuffix, ".pending", ".activeRun", ".checkpoint",
+                       ".outcome", ".runArchives", ".attachments", ".queueUserPaused"] {
+            defaults.removeObject(forKey: key + suffix)
+        }
         if let legacy = legacyKey { defaults.removeObject(forKey: legacy) }
-        _ = fileStore?.remove()
+        return fileStore?.remove() ?? .ok
     }
 
     @discardableResult
@@ -308,31 +271,17 @@ struct ChatDraftStore {
             guard tuple.count >= 2, tuple[0] == instanceID, tuple[1] == accountScope else { continue }
             defaults.removeObject(forKey: name)
         }
-        return LocalDataFileStore.removeAll(instanceID: instanceID, accountScope: accountScope,
-                                            rootDirectory: fileRootDirectory)
+        return LocalDataFileStore.removeAll(instanceID: instanceID, accountScope: accountScope, rootDirectory: fileRootDirectory)
     }
 
     @discardableResult
     static func removeSession(instanceID: String, accountScope: String, sessionID: String,
                               defaults: UserDefaults = .standard,
                               fileRootDirectory: URL = LocalDataFileStore.defaultRoot) -> LocalStoreWriteResult {
-        let key = "HermesNative.chatDraft.v2." + encodedTuple([instanceID, accountScope, sessionID])
-        defaults.removeObject(forKey: key)
-        defaults.removeObject(forKey: key + queuedSuffix)
-        defaults.removeObject(forKey: key + ".pending")
-        defaults.removeObject(forKey: key + ".activeRun")
-        defaults.removeObject(forKey: key + ".checkpoint")
-        defaults.removeObject(forKey: key + ".outcome")
-        defaults.removeObject(forKey: key + ".runArchives")
-        defaults.removeObject(forKey: key + ".attachments")
-        defaults.removeObject(forKey: key + ".queueUserPaused")
-        if let legacyBaseURL = legacyBaseURL(instanceID: instanceID) {
-            let legacyKey = legacyPrefix + encodedTuple([legacyBaseURL, sessionID])
-            defaults.removeObject(forKey: legacyKey)
-        }
-        let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
-                                           sessionID: sessionID, rootDirectory: fileRootDirectory)
-        return fileStore.remove()
+        let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID, rootDirectory: fileRootDirectory)
+        return ChatDraftStore(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
+            legacyBaseURL: nil, defaults: defaults, fileStore: fileStore).remove()
     }
 
     private static let prefix = "HermesNative.chatDraft.v2."
@@ -341,7 +290,7 @@ struct ChatDraftStore {
 
     private func migrateDraftIfAvailable(
         _ loaded: (value: String?, result: LocalStoreWriteResult)
-    ) -> (value: String, result: LocalStoreWriteResult) {
+   ) -> (value: String, result: LocalStoreWriteResult) {
         guard loaded.value == nil,
               let legacy = defaults.string(forKey: key), !legacy.isEmpty else {
             return ("", loaded.result)
@@ -355,7 +304,7 @@ struct ChatDraftStore {
 
     private func migrateQueueIfAvailable(
         _ loaded: (value: Data?, result: LocalStoreWriteResult)
-    ) -> (value: Data?, result: LocalStoreWriteResult) {
+   ) -> (value: Data?, result: LocalStoreWriteResult) {
         guard loaded.value == nil,
               let legacy = defaults.data(forKey: key + Self.queuedSuffix) else {
             return (nil, loaded.result)
@@ -368,18 +317,9 @@ struct ChatDraftStore {
     }
 
     private static func decodeTuple(_ name: String) -> [String]? {
-        let recordName = name.hasSuffix(".runArchives") ? String(name.dropLast(".runArchives".count)) : name
-        let base = recordName.hasSuffix(".outcome") ? String(recordName.dropLast(8))
-            : (recordName.hasSuffix(".checkpoint") ? String(recordName.dropLast(11))
-            : (recordName.hasSuffix(".pending") ? String(recordName.dropLast(8))
-            : (recordName.hasSuffix(".activeRun") ? String(recordName.dropLast(10)) : recordName)))
-        let name = base.hasSuffix(queuedSuffix) ? String(base.dropLast(queuedSuffix.count)) : base
-        let encoded: String
-        if name.hasPrefix(prefix) { encoded = String(name.dropFirst(prefix.count)) }
-        else if name.hasPrefix(legacyPrefix) { encoded = String(name.dropFirst(legacyPrefix.count)) }
-        else { return nil }
-        guard let data = Data(base64Encoded: encoded),
-              let value = try? JSONDecoder().decode([String].self, from: data) else { return nil }
-        return value
+        let suffixes = [".queueUserPaused", ".runArchives", ".checkpoint", ".attachments", ".activeRun", ".pending", ".outcome", queuedSuffix]
+        guard let encoded = ScopedKey.tupleSuffix(
+            name, prefixes: [prefix, legacyPrefix], suffixes: suffixes) else { return nil }
+        return ScopedKey.decodeLegacyTuple(encoded)
     }
 }

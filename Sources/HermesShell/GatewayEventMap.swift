@@ -15,6 +15,10 @@ enum GatewayEventMap {
         return mapped(frame, body: body)
     }
 
+    static func map(_ frame: SSEFrame, body: [String: Any]) -> [SSEFrame] {
+        mapped(frame, body: body)
+    }
+
     static func transportFrame(_ frame: SSEFrame) -> TransportFrame {
         if let fields = FastJSONObject.scalarObject(frame.data) {
             let name = rawEventName(of: frame, jsonName: fields.string("event"))
@@ -108,12 +112,8 @@ enum GatewayEventMap {
                     .filter { !$0.isEmpty && allowed.contains($0.lowercased()) }
                 if !usable.isEmpty { payload["choices"] = usable }
             }
-            if let requestID = text(body["prompt_id"]) ?? text(body["request_id"]),
-               !requestID.isEmpty {
-                payload["request_id"] = requestID
-            }
-            if let generation = body["execution_generation"] as? Int {
-                payload["execution_generation"] = generation
+            payload.merge(controlIdentity(body, requestKeys: ["prompt_id", "request_id"])) {
+                _, new in new
             }
             if let command = text(body["command"]), !command.isEmpty, command != detail {
                 payload["command"] = command
@@ -128,12 +128,7 @@ enum GatewayEventMap {
                 let usable = choices.compactMap { text($0) }.filter { !$0.isEmpty }
                 if !usable.isEmpty { payload["choices"] = usable }
             }
-            if let requestID = text(body["prompt_id"]), !requestID.isEmpty {
-                payload["request_id"] = requestID
-            }
-            if let generation = body["execution_generation"] as? Int {
-                payload["execution_generation"] = generation
-            }
+            payload.merge(controlIdentity(body, requestKeys: ["prompt_id"])) { _, new in new }
             if let multi = body["multi_select"] as? Bool {
                 payload["multi_select"] = multi
             }
@@ -323,10 +318,8 @@ private extension GatewayEventMap {
     }
 
     static func object(from data: String) -> [String: Any]? {
-        guard let raw = data.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: raw),
-              let object = root as? [String: Any] else { return nil }
-        return object
+        guard let raw = data.data(using: .utf8) else { return nil }
+        return GatewayJSON.object(raw)
     }
 
     static func text(_ value: Any?) -> String? {
@@ -362,5 +355,17 @@ private extension GatewayEventMap {
             if let tid = text(body[key]), !tid.isEmpty { return tid }
         }
         return nil
+    }
+
+    static func controlIdentity(_ body: [String: Any], requestKeys: [String]) -> [String: Any] {
+        var identity: [String: Any] = [:]
+        if let requestID = requestKeys.lazy.compactMap({ text(body[$0]) })
+            .first(where: { !$0.isEmpty }) {
+            identity["request_id"] = requestID
+        }
+        if let generation = body["execution_generation"] as? Int {
+            identity["execution_generation"] = generation
+        }
+        return identity
     }
 }
