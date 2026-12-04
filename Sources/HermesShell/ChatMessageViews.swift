@@ -448,30 +448,12 @@ struct ChatMessageRow: View {
     private var replyActionButtons: some View {
         if showsCopy {
             Button(action: onCopyReply) {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        Label("复制", systemImage: "square.on.square")
-                            .frame(minHeight: 44)
-                    } else {
-                        Image(systemName: "square.on.square")
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                }
-                    .contentShape(Rectangle())
+                AdaptiveReplyActionLabel(title: "复制", symbol: "square.on.square")
             }
             .accessibilityLabel("复制本轮已加载的回复")
             .accessibilityHint("复制当前已加载的回复；不自动加载历史内容")
             Button(action: onQuote) {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        Label("引用", systemImage: "quote.bubble")
-                            .frame(minHeight: 44)
-                    } else {
-                        Image(systemName: "quote.bubble")
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                }
-                    .contentShape(Rectangle())
+                AdaptiveReplyActionLabel(title: "引用", symbol: "quote.bubble")
             }
             .accessibilityLabel("引用回复")
             .accessibilityHint("将本条回复作为草稿引用，不立即发送")
@@ -479,17 +461,7 @@ struct ChatMessageRow: View {
         if ChatReadingShortcutPolicy.showInline(
             text: message.content, isStreaming: isStreaming, showsCopy: showsCopy) {
             Button(action: onOpenReader) {
-                Group {
-                    if dynamicTypeSize.isAccessibilitySize {
-                        Label("阅读", systemImage: "text.page")
-                            .frame(minHeight: AppTheme.minimumTouchSize)
-                    } else {
-                        Image(systemName: "text.page")
-                            .frame(minWidth: AppTheme.minimumTouchSize,
-                                   minHeight: AppTheme.minimumTouchSize)
-                    }
-                }
-                .contentShape(Rectangle())
+                AdaptiveReplyActionLabel(title: "阅读", symbol: "text.page")
             }
             .accessibilityLabel("专注阅读这条长回复")
             .accessibilityHint("在独立阅读界面查看回答和章节目录")
@@ -542,6 +514,23 @@ struct ChatMessageRow: View {
         onCopy(TranscriptExporter.markdown(for: message))
     }
 
+}
+
+private struct AdaptiveReplyActionLabel: View {
+    let title: String
+    let symbol: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                Label(title, systemImage: symbol).frame(minHeight: AppTheme.minimumTouchSize)
+            } else {
+                Image(systemName: symbol).frame(minWidth: AppTheme.minimumTouchSize,
+                    minHeight: AppTheme.minimumTouchSize)
+            }
+        }.contentShape(Rectangle())
+    }
 }
 
 private func chatFindHighlighted(_ content: AttributedString, query: String,
@@ -708,6 +697,40 @@ private struct ChatCodeBlockStyle: StructuredText.CodeBlockStyle {
     }
 }
 
+private struct ToolDisclosureHeader: View {
+    let symbol: String
+    let tint: Color
+    let title: String
+    let titleTint: Color
+    let detail: String?
+    let expanded: Bool
+    let reduceMotion: Bool
+    var pulsating = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: symbol).font(.footnote).foregroundStyle(tint)
+                .symbolEffect(.pulse, options: .repeating, isActive: pulsating && !reduceMotion)
+                .contentTransition(.symbolEffect(.replace))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.footnote.weight(.medium)).foregroundStyle(titleTint).lineLimit(1)
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }.layoutPriority(1)
+            Spacer(minLength: 6)
+            Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary).rotationEffect(.degrees(expanded ? 90 : 0))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: expanded)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)。\(expanded ? "收起" : "展开")详情")
+        .accessibilityHint(detail ?? "")
+    }
+}
+
 struct ChatToolGroup: View {
     let tools: [ChatTool]
     var allowsRunning = false
@@ -736,36 +759,18 @@ struct ChatToolGroup: View {
             Button {
                 expanded.toggle()
             } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: running ? "gearshape.2" : (failed ? "exclamationmark.circle" : (unresolved ? "questionmark.circle" : "checkmark.circle")))
-                        .font(.footnote)
-                        .foregroundStyle(running ? AppTheme.accent : (failed ? AppTheme.warning : (unresolved ? Color.secondary : AppTheme.success)))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(needsDetails || summary.isEmpty ? title : "\(title) · \(summary)")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(failed ? AppTheme.warning : Color.secondary)
-                            .lineLimit(1)
-                        if needsDetails && !detail.isEmpty {
-                            Text(detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    .layoutPriority(1)
-                    Spacer(minLength: 6)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: expanded)
-                }
-                .contentShape(Rectangle())
-                .frame(minHeight: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(title)。\(expanded ? "收起" : "展开")详情")
-            .accessibilityHint(detail)
+                ToolDisclosureHeader(
+                    symbol: running ? "gearshape.2"
+                        : (failed ? "exclamationmark.circle"
+                            : (unresolved ? "questionmark.circle" : "checkmark.circle")),
+                    tint: running ? AppTheme.accent
+                        : (failed ? AppTheme.warning
+                            : (unresolved ? .secondary : AppTheme.success)),
+                    title: needsDetails || summary.isEmpty ? title : "\(title) · \(summary)",
+                    titleTint: failed ? AppTheme.warning : .secondary,
+                    detail: needsDetails ? detail : nil,
+                    expanded: expanded, reduceMotion: reduceMotion)
+            }.buttonStyle(.plain).accessibilityHint(detail)
 
             if expanded {
                 VStack(spacing: 0) {
@@ -829,44 +834,22 @@ struct ChatProcessRow: View {
             : (subtitle.isEmpty ? status : "\(status) · \(subtitle)")
         return VStack(alignment: .leading, spacing: 0) {
             Button { expanded.toggle() } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: running ? "ellipsis.bubble.fill"
-                          : (failed ? "exclamationmark.circle.fill"
-                             : (unresolved ? "questionmark.circle" : "checkmark.circle")))
-                        .font(.footnote)
-                        .foregroundStyle(running ? AppTheme.accent
-                                         : (failed ? AppTheme.warning
-                                            : (unresolved ? Color.secondary : AppTheme.success)))
-                        .symbolEffect(.pulse, options: .repeating, isActive: running && !reduceMotion)
-                        .contentTransition(.symbolEffect(.replace))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(running ? AppTheme.accent
-                                             : (failed ? AppTheme.warning : Color.secondary))
-                            .lineLimit(1)
-                        if !detail.isEmpty
-                           && (expanded || dynamicTypeSize.isAccessibilitySize
-                               || failed || (!running && unresolved)) {
-                            Text(detail)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: expanded)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(title)。\(expanded ? "收起" : "展开")详情")
-            .accessibilityHint("\(detail)。最终回答在下方")
+                ToolDisclosureHeader(
+                    symbol: running ? "ellipsis.bubble.fill"
+                        : (failed ? "exclamationmark.circle.fill"
+                            : (unresolved ? "questionmark.circle" : "checkmark.circle")),
+                    tint: running ? AppTheme.accent
+                        : (failed ? AppTheme.warning
+                            : (unresolved ? .secondary : AppTheme.success)),
+                    title: title,
+                    titleTint: running ? AppTheme.accent
+                        : (failed ? AppTheme.warning : .secondary),
+                    detail: !detail.isEmpty && (expanded
+                        || dynamicTypeSize.isAccessibilitySize || failed
+                        || (!running && unresolved)) ? detail : nil,
+                    expanded: expanded, reduceMotion: reduceMotion,
+                    pulsating: running)
+            }.buttonStyle(.plain).accessibilityHint(detail)
 
             if expanded {
                 VStack(alignment: .leading, spacing: 10) {

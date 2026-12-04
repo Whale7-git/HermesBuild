@@ -19,10 +19,7 @@ struct SessionRefreshList<Content: View>: View {
     @ViewBuilder var body: some View {
         if let scrollID {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    content
-                }
-                .scrollTargetLayout()
+                LazyVStack(alignment: .leading, spacing: 4) { content }.scrollTargetLayout()
             }
             .scrollPosition(id: scrollID, anchor: .top)
             .onScrollPhaseChange { _, phase in
@@ -38,18 +35,11 @@ struct SessionRefreshList<Content: View>: View {
             .refreshable { await refresh() }
         } else {
             List {
-                content
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                content.listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
             }
-            .listStyle(.plain)
-            .listRowSpacing(4)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 0)
-            .scrollBounceBehavior(.always, axes: .vertical)
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable { await refresh() }
+            .listStyle(.plain).listRowSpacing(4).scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0).scrollBounceBehavior(.always, axes: .vertical)
+            .scrollDismissesKeyboard(.interactively).refreshable { await refresh() }
         }
     }
 }
@@ -67,42 +57,37 @@ struct SessionRefreshList<Content: View>: View {
 
     var body: some View {
         SessionRefreshList(refresh: { await model.refresh(query: query, scope: scope, service: service) }) {
-                if model.scope == scope {
-                    searchStatus
-                    if model.hits.isEmpty && !model.loading && model.errorText == nil {
-                        HermesEmptyState(symbol: "magnifyingglass",
-                                         title: "没有匹配的对话",
-                                         message: needle.isEmpty
-                                            ? (searchesFullHistory ? "输入关键词搜索标题与完整正文。" : "输入关键词搜索会话标题与摘要。")
-                                            : (searchesFullHistory ? "「\(needle)」没有命中标题或正文，试试更短的关键词。"
-                                                : "「\(needle)」没有命中标题或摘要，试试更短的关键词。"))
-                            .padding(.top, 48)
-                            .padding(.bottom, 24)
-                    }
-                    if !model.hits.isEmpty {
-                        Text("\(model.hits.count) 个结果")
-                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                            .padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 6)
-                        ForEach(model.hits) { hit in
-                            SessionRowContainer(showsSeparator: hit.id != model.hits.last?.id) {
-                                Button { onSelect(hit.session) } label: {
-                                    HStack(alignment: .top, spacing: 0) {
-                                        SessionRowContent(title: hit.session.displayTitle,
-                                            preview: hit.preview, date: hit.session.updatedDate,
-                                            pinned: hit.session.pinned == true,
-                                            running: hit.session.isStreaming == true,
-                                            badge: badge(for: hit), highlight: needle)
-                                            .padding(.horizontal, 12)
-                                            .accessibilityLabel(searchRowLabel(for: hit))
-                                        SessionCompletionDot(
-                                            completed: app.completedSessionIDs.contains(hit.session.sessionId))
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
+            if model.scope == scope {
+                searchStatus
+                if model.hits.isEmpty && !model.loading && model.errorText == nil {
+                    HermesEmptyState(symbol: "magnifyingglass", title: "没有找到匹配会话",
+                        message: needle.isEmpty
+                            ? (searchesFullHistory ? "输入关键词搜索标题与完整正文。" : "输入关键词搜索会话标题与摘要。")
+                            : (searchesFullHistory ? "「\(needle)」没有命中标题或正文，试试更短的关键词。"
+                                : "「\(needle)」没有命中标题或摘要，试试更短的关键词。"))
+                        .padding(.top, 48).padding(.bottom, 24)
+                }
+                if !model.hits.isEmpty {
+                    Text("\(model.hits.count) 个结果").font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary).padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 6)
+                    Text("搜索结果暂不定位到命中消息；打开会话后可继续阅读。")
+                        .font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 24).padding(.bottom, 6)
+                    ForEach(model.hits) { hit in
+                        SessionRowContainer(showsSeparator: hit.id != model.hits.last?.id) {
+                            Button { onSelect(hit.session) } label: {
+                                SessionRowContent(title: hit.session.displayTitle,
+                                    preview: hit.preview, date: hit.session.updatedDate,
+                                    pinned: hit.session.pinned == true,
+                                    running: hit.session.isStreaming == true,
+                                    completed: app.completedSessionIDs.contains(hit.session.sessionId),
+                                    badge: badge(for: hit), highlight: needle)
+                                    .padding(.horizontal, 12)
+                                    .accessibilityLabel(searchRowLabel(for: hit))
+                            }.buttonStyle(.plain)
                         }
                     }
-                } else { ProgressView().padding(24) }
+                }
+            } else { ProgressView().padding(24) }
         }
         .task(id: scope) { search() }
         .onChange(of: query) { _, _ in search() }
@@ -161,58 +146,43 @@ struct SessionRefreshList<Content: View>: View {
 
     var body: some View {
         SessionRefreshList(refresh: { await model.reload(scope: scope, service: service) }) {
-                if model.scope == scope {
-                    ForEach(model.sessions) { session in
-                        SessionRowContainer(showsSeparator: session.id != model.sessions.last?.id) {
-                            Button { onSelect(session) } label: {
-                                SessionRowContent(title: session.displayTitle,
-                                    preview: archivePreview(for: session), date: session.updatedDate,
-                                    pinned: session.pinned == true)
-                                    .padding(.horizontal, 12)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .contextMenu {
-                            Button { restore(session) } label: {
-                                Label("恢复到会话列表", systemImage: "arrow.uturn.backward")
-                            }
-                        }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button { restore(session) } label: {
-                                Label("恢复", systemImage: "arrow.uturn.backward")
-                            }
-                            .tint(AppTheme.accent)
-                        }
-                        .accessibilityAction(named: "恢复") { restore(session) }
+            if model.scope == scope {
+                ForEach(model.sessions) { session in
+                    SessionRowContainer(showsSeparator: session.id != model.sessions.last?.id) {
+                        Button { onSelect(session) } label: {
+                            SessionRowContent(title: session.displayTitle,
+                                preview: archivePreview(for: session), date: session.updatedDate,
+                                pinned: session.pinned == true)
+                                .padding(.horizontal, 12)
+                        }.buttonStyle(.plain)
                     }
-                    if model.loading {
-                        ProgressView("正在读取归档…").font(.footnote).padding(24)
-                    } else {
-                        if let error = model.errorText {
-                            Label(error, systemImage: "exclamationmark.circle")
-                                .font(.footnote).foregroundStyle(.orange).padding(.horizontal, 24).padding(.top, 12)
-                        } else if model.sessions.isEmpty {
-                            HermesEmptyState(symbol: "archivebox",
-                                             title: "没有归档会话",
-                                             message: "归档的对话会保留在这里，可随时恢复。")
-                                .padding(.top, 48)
-                                .padding(.bottom, 24)
-                        }
-                        if model.nextOffset != nil {
-                            Button(model.errorText == nil ? "加载更多" : "重试加载") {
-                                Task { await model.loadMore(service: service) }
-                            }
-                            .font(.footnote.weight(.medium))
-                            .frame(maxWidth: .infinity, minHeight: 48)
+                    .contextMenu { Button("恢复到会话列表", systemImage: "arrow.uturn.backward") { restore(session) } }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button("恢复", systemImage: "arrow.uturn.backward") { restore(session) }.tint(AppTheme.accent)
+                    }
+                    .accessibilityAction(named: "恢复") { restore(session) }
+                }
+                if model.loading {
+                    ProgressView("正在读取归档…").font(.footnote).padding(24)
+                } else {
+                    if let error = model.errorText {
+                        Label(error, systemImage: "exclamationmark.circle").font(.footnote)
+                            .foregroundStyle(.orange).padding(.horizontal, 24).padding(.top, 12)
+                    } else if model.sessions.isEmpty {
+                        HermesEmptyState(symbol: "archivebox", title: "没有归档会话",
+                            message: "归档的对话会保留在这里，可随时恢复。").padding(.top, 48).padding(.bottom, 24)
+                    }
+                    if model.nextOffset != nil {
+                        Button(model.errorText == nil ? "加载更多归档" : "重试加载") {
+                            Task { await model.loadMore(service: service) }
+                        }.font(.footnote.weight(.medium)).frame(maxWidth: .infinity, minHeight: 48)
                             .padding(.horizontal, 24)
-                        } else if !model.sessions.isEmpty {
-                            Text("已载入全部 \(model.sessions.count) 个归档")
-                                .font(.caption).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 20)
-                        }
+                    } else if !model.sessions.isEmpty {
+                        Text("已载入全部 \(model.sessions.count) 个归档").font(.caption)
+                            .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 20)
                     }
-                } else { ProgressView().padding(24) }
+                }
+            } else { ProgressView().padding(24) }
         }
         .task(id: scope) { await model.reload(scope: scope, service: service) }
         .onDisappear { model.reset() }

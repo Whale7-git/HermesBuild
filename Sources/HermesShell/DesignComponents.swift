@@ -111,11 +111,13 @@ struct SessionRowContainer<Content: View>: View {
 struct SessionRowContent: View {
     let title: String
     var preview: String? = nil
+    var context: String? = nil
     var date: Date? = nil
     var pinned = false
     var running = false
     var task: SessionTaskSummary? = nil
     var selected = false
+    var completed = false
     var badge: String? = nil
     var highlight: String? = nil
 
@@ -139,6 +141,10 @@ struct SessionRowContent: View {
                             .accessibilityLabel(task?.title ?? "正在运行")
                     }
                     Spacer(minLength: 6)
+                    if completed {
+                        Circle().fill(AppTheme.accent).frame(width: 6, height: 6)
+                            .accessibilityLabel("有新回复")
+                    }
                     if let date {
                         Text(ChatPresentation.shortAge(date))
                             .font(.caption2)
@@ -166,6 +172,9 @@ struct SessionRowContent: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                }
+                if let context, !context.isEmpty {
+                    Text(context).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             .frame(minHeight: 48, alignment: .topLeading)
