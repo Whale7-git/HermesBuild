@@ -602,23 +602,6 @@ final class NativeChatModel: ObservableObject {
         return "消息已保存；本地恢复记录需要重新验证。"
     }
 
-    func commitOutboxSnapshot(_ next: [ChatQueuedTurn]) -> LocalStoreWriteResult {
-        let result = messageOutbox.commit(next, to: draftStore)
-        if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
-        return result
-    }
-
-    func failClosedOutboxEntryAfterPersistenceFailure(id: String) {
-        messageOutbox.failClosedAfterPersistenceFailure(id: id)
-    }
-
-    @discardableResult
-    func reconcileOutboxAttachmentStages(sessionID: String,
-                                         to store: ChatDraftStore) -> LocalStoreWriteResult {
-        guard store.supportsProtectedOutboxAttachments else { return .ok }
-        return messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
-    }
-
     @discardableResult
     func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
         guard !queueRecoveryUnreadable else { return false }
@@ -737,7 +720,8 @@ final class NativeChatModel: ObservableObject {
 
     func reconcileAttachmentStagesIfRecoveryReadable() {
         guard !recoveryRecordsUnreadable, let store = draftStore else { return }
-        _ = reconcileOutboxAttachmentStages(sessionID: sessionID, to: store)
+        guard store.supportsProtectedOutboxAttachments else { return }
+        _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
     }
 
     func restoreKeyedQueuedPendingIfNeeded() {
@@ -783,7 +767,8 @@ final class NativeChatModel: ObservableObject {
             return .failed(pendingRecoveryUnreadable ? .corruptFile : .diskWrite)
         }
         let result = messageOutbox.preparePending(pending, in: draftStore)
-        recordPendingWrite(result)
+        if result.succeeded { recordSuccessfulLocalWrite(record: .pendingSend) }
+        else { recordLocalWrite(result, record: .pendingSend) }
         return result
     }
 
@@ -792,11 +777,6 @@ final class NativeChatModel: ObservableObject {
         if result.succeeded { recordSuccessfulLocalWrite(record: .activeRun) }
         else { recordLocalWrite(result, record: .activeRun) }
         return result
-    }
-
-    private func recordPendingWrite(_ result: LocalStoreWriteResult) {
-        if result.succeeded { recordSuccessfulLocalWrite(record: .pendingSend) }
-        else { recordLocalWrite(result, record: .pendingSend) }
     }
 
     @discardableResult
@@ -1431,20 +1411,6 @@ final class NativeChatModel: ObservableObject {
                           observedAt: Date = Date()) {
         localRecordIssues[record] = LocalDataIssue(
             kind: record.kind, failure: failure, observedAt: observedAt)
-    }
-
-    func repairOutboxPersistence() -> (
-        pending: LocalStoreWriteResult,
-        queue: LocalStoreWriteResult,
-        pendingUnreadable: Bool,
-        acceptedUnreadable: Bool,
-        pendingUnreadableFailure: LocalStoreWriteFailure?,
-        acceptedUnreadableFailure: LocalStoreWriteFailure?,
-        needsAttention: Bool,
-        repairedPendingFailure: LocalStoreWriteFailure?,
-        repairedAcceptedFailure: LocalStoreWriteFailure?
-    ) {
-        messageOutbox.repairPersistence(in: draftStore)
     }
 
     func recordVerifiedLocalRetry(_ result: LocalStoreWriteResult, kind: LocalDataKind) {

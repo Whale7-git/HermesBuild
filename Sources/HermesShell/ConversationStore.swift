@@ -137,14 +137,6 @@ struct ConversationStore {
             sessionID: sessionID, output: output, to: store)
     }
 
-    func archivesAreReadable(from store: ChatDraftStore, scope: String, sessionID: String) -> Bool {
-        let verified = store.loadRunArchives()
-        return verified.result.succeeded && verified.value.allSatisfy { saved in
-            (try? JSONDecoder().decode(RunReplyArchive.self, from: saved.payload))?
-                .valid(scope: scope, sessionID: sessionID, runID: saved.runID) == true
-        }
-    }
-
     mutating func detachArchivedProjection(runID: String) {
         guard let archived = archives.first(where: { $0.runID == runID }) else { return }
         let archivedMessages = Set(archived.messages.map(\.id))

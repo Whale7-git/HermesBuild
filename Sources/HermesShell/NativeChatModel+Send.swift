@@ -43,7 +43,9 @@ extension NativeChatModel {
             if localBatch != nil, let store = draftStore {
                 let rollback = store.saveOutboxAttachment(turnID: id, value: nil)
                 if !rollback.succeeded {
-                    _ = reconcileOutboxAttachmentStages(sessionID: sessionID, to: store)
+                    if store.supportsProtectedOutboxAttachments {
+                        _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
+                    }
                     self.error = "消息未保存；本地附件暂存也未能清理，请检查本地存储。"
                 }
             }
@@ -145,7 +147,7 @@ extension NativeChatModel {
         next[index].delivery = .uncertain
         next[index].automaticAfterStreamID = nil
         if !commitQueueMutation(next) {
-            failClosedOutboxEntryAfterPersistenceFailure(id: id)
+            messageOutbox.failClosedAfterPersistenceFailure(id: id)
         }
         pauseQueueForRecovery()
     }
@@ -861,7 +863,8 @@ extension NativeChatModel {
     @discardableResult
     private func commitQueueMutation(_ next: [ChatQueuedTurn]) -> Bool {
         guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
-        let result = commitOutboxSnapshot(next)
+        let result = messageOutbox.commit(next, to: draftStore)
+        if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
         guard result.succeeded else {
             recordLocalWrite(result, kind: .queue)
             outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
@@ -1082,7 +1085,7 @@ extension NativeChatModel {
         guard !runtimeRetired, !queueRecoveryUnreadable, !pendingRecoveryUnreadable else {
             return .failed(.corruptFile)
         }
-        let repaired = repairOutboxPersistence()
+        let repaired = messageOutbox.repairPersistence(in: draftStore)
         guard repaired.pending.succeeded else {
             recordLocalWrite(repaired.pending, record: .pendingSend)
             return repaired.pending
