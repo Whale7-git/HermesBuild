@@ -354,6 +354,7 @@ final class GatewayRunStore {
                 }
                 rows[index].queued = false
                 rows[index].unresolved = false
+                rows[index].superseded = false
                 supersedeOlderUnresolved(rows: &rows, keeping: runID)
                 if let submissionKey { rows[index].submissionKey = submissionKey }
                 rows[index].order = order
@@ -419,12 +420,13 @@ final class GatewayRunStore {
                 in: rows
             ) else { return false }
             if let index = rows.firstIndex(where: { $0.runID == runID }) {
-                guard !rows[index].released, !rows[index].historySettled else {
+                guard !rows[index].unresolved,
+                      !rows[index].superseded,
+                      !rows[index].released,
+                      !rows[index].historySettled else {
                     return false
                 }
                 rows[index].queued = false
-                rows[index].unresolved = false
-                supersedeOlderUnresolved(rows: &rows, keeping: runID)
                 if let submissionKey { rows[index].submissionKey = submissionKey }
                 rows[index].order = order
                 return true
