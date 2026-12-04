@@ -813,8 +813,8 @@ extension NativeChatModel {
               pendingSend == nil, streamID == nil else { return }
         switch observedRun {
         case .unknown(let value):
-            if !value.isEmpty {
-                settleUnknownRun(value)
+            if let runID = value, !runID.isEmpty {
+                settleUnknownRun(runID)
             } else {
                 observedRun = .none
             }
