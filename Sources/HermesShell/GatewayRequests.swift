@@ -45,8 +45,9 @@ struct GatewayRequests {
     }
 
     func patchSession(sessionID: String, title: String?, pinned: Bool?, archived: Bool?) throws -> URLRequest {
-        try sessionRequest(sessionID, method: "PATCH",
-            body: compact(["title": title, "pinned": pinned, "archived": archived]))
+        try sessionRequest(sessionID,
+            body: compact(["title": title, "pinned": pinned, "archived": archived]),
+            method: "PATCH")
     }
 
     func deleteSession(sessionID: String) throws -> URLRequest {

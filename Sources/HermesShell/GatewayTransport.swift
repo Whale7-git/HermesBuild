@@ -27,7 +27,7 @@ final class GatewayURLTransport: GatewayTransport {
     private let streamSession: URLSession
 
     init() {
-        func session(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
+        func makeSession(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
             let config = URLSessionConfiguration.default
             #if !canImport(FoundationNetworking)
             config.waitsForConnectivity = true
@@ -40,9 +40,9 @@ final class GatewayURLTransport: GatewayTransport {
             config.urlCache = nil
             return URLSession(configuration: config, delegate: GatewayRedirectPolicy(), delegateQueue: nil)
         }
-        session = session(requestTimeout: 30, resourceTimeout: 45)
-        uploadSession = session(requestTimeout: 120, resourceTimeout: 120)
-        streamSession = session(requestTimeout: 60, resourceTimeout: 3600)
+        session = makeSession(requestTimeout: 30, resourceTimeout: 45)
+        uploadSession = makeSession(requestTimeout: 120, resourceTimeout: 120)
+        streamSession = makeSession(requestTimeout: 60, resourceTimeout: 3600)
     }
 
     deinit {

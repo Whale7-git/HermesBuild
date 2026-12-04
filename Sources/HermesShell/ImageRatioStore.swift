@@ -159,7 +159,7 @@ final class ImageRatioStore {
         let cutoff = Date().timeIntervalSince1970 - limits.maxAge
         table = table.filter { $0.value.at >= cutoff }
         guard table.count > limits.entries else { return }
-        table = Dictionary(uniqueKeysWithValues: table.sorted { $0.value.at > $1.value.at }.prefix(limits.entries))}
+        table = Dictionary(uniqueKeysWithValues: table.sorted { $0.value.at > $1.value.at }.prefix(limits.entries).map { ($0.key, $0.value) })}
     private func persist(_ table: [String: Record], scope: String) {
         let records = table.values.sorted { $0.at > $1.at }
         guard !records.isEmpty else {

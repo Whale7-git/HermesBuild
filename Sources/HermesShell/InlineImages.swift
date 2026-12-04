@@ -143,7 +143,7 @@ struct InlineImageView: View {
         box.background(AppTheme.softFill).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(AppTheme.hairline)).contentShape(Rectangle()).onTapGesture(perform: activate).task(id: "\(sourceIdentity)|\(attempt)") {
             guard !awaitingConsent else { return }
             await load()
-        }.accessibilityLabel(accessibilityText).accessibilityIdentifier("hermes-chat-image").accessibilityValue(awaitingConsent ? "需要确认外部连接" : image != nil ? "已加载" : failed ? "加载失败" : "正在加载").accessibilityAddTraits(.isButton).accessibilityAction(perform: activate)}
+        }.accessibilityLabel(accessibilityText).accessibilityIdentifier("hermes-chat-image").accessibilityValue(awaitingConsent ? "需要确认外部连接" : image != nil ? "已加载" : failed ? "加载失败" : "正在加载").accessibilityAddTraits(.isButton).accessibilityAction { activate() }}
 
     private func activate() {
         if awaitingConsent {
