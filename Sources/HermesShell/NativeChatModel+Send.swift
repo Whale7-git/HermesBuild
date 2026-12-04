@@ -743,11 +743,11 @@ extension NativeChatModel {
             pauseQueueForRecovery()
             return false
         }
-        guard api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: run) else {
+        let runIndexSaved = api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: run)
+        if !runIndexSaved {
             outboxStorageHealth = .degraded(reason: "queued Run index not saved")
             pauseQueueForRecovery()
             scheduleAutomaticReconciliation()
-            return false
         }
         if !settleAcceptedReceipt(receipt) {
             submissionDisposition = .acceptedUnretired
@@ -774,7 +774,7 @@ extension NativeChatModel {
         resumeAcceptedSubmission(AdmittedRunReceipt(
             runID: run,
             sessionVerified: !api.separatesRunAndHistory))
-        return true
+        return runIndexSaved
     }
 
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
