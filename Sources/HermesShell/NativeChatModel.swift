@@ -559,7 +559,12 @@ enum PendingReconcileResult: Equatable {
         set { messageOutbox.recoveryPaused = newValue }
     }
     func pauseQueueForRecovery() { queueRecoveryPaused = true }
-    func pauseQueueForRunRecovery() { if api.carriesRunSubmissionIdentity && api.separatesRunAndHistory { requestOutboxDispatch() } else { pauseQueueForRecovery() } }
+    func pauseQueueForRunRecovery() {
+        pauseQueueForRecovery()
+        if api.carriesRunSubmissionIdentity && api.separatesRunAndHistory {
+            requestOutboxDispatch()
+        }
+    }
     func resumeQueueAfterRecovery() {
         guard !recoveryOnly else { return }
         queueRecoveryPaused = false
