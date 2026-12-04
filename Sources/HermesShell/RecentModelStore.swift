@@ -88,6 +88,10 @@ final class RecentModelStore {
     }
 
     private static func storageKey(_ scope: String) -> String {
-        "hermes.recentModels." + scope
+        let parts = scope.split(separator: "|", maxSplits: 1,
+                                omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return "hermes.recentModels." + scope }
+        return ScopedKey.recentModels(scope: StorageScope(
+            instanceID: String(parts[0]), accountScope: String(parts[1])))
     }
 }

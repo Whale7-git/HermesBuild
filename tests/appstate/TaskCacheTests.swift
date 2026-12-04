@@ -86,8 +86,81 @@ extension AppStateTests {
         // has no authority to retire a receipt based on a history snapshot.
     }
 
+    @MainActor static func storageLifecycleTests() async throws {
+        let suite = "HermesStorageLifecycle-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("HermesStorageLifecycle-" + UUID().uuidString, isDirectory: true)
+        let historyRoot = root.appendingPathComponent("history", isDirectory: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let scope = StorageScope(
+            instanceID: "lifecycle-instance", accountScope: "lifecycle-account")
+        let draft = ChatDraftStore(
+            instanceID: scope.instanceID, accountScope: scope.accountScope,
+            sessionID: "scope-draft", defaults: defaults)
+        draft.save("retired")
+        let task = SessionTaskObservation(signals: [.needsVerification])
+        precondition(SessionTaskStore.save(
+            ["session": task], instanceID: scope.instanceID,
+            accountScope: scope.accountScope, defaults: defaults))
+        precondition(CreatedSessionRecoveryStore.remember(
+            "recovering", instanceID: scope.instanceID,
+            accountScope: scope.accountScope, defaults: defaults))
+        let completionKey = ScopedKey.completedSessions(scope: scope)
+        let acknowledgementKey = ScopedKey.taskAcknowledgements(scope: scope)
+        defaults.set(["session"], forKey: completionKey)
+        defaults.set(Data("ack".utf8), forKey: acknowledgementKey)
+        let clock = SessionRefreshClock(defaults: defaults)
+        clock.recordSuccess(scope: scope.displayScope)
+
+        let report = await StorageLifecycle.removeScope(
+            scope, defaults: defaults, sessionRefreshClock: clock,
+            rootDirectory: root, historyRootDirectory: historyRoot)
+        precondition(report.succeeded)
+        precondition(draft.load().isEmpty)
+        precondition(defaults.stringArray(forKey: completionKey) == nil
+                     && defaults.data(forKey: acknowledgementKey) == nil)
+        precondition(clock.lastSuccess(scope: scope.displayScope) == nil)
+        precondition(SessionTaskStore.load(
+            instanceID: scope.instanceID, accountScope: scope.accountScope,
+            defaults: defaults).isEmpty)
+        precondition(CreatedSessionRecoveryStore.known(
+            instanceID: scope.instanceID, accountScope: scope.accountScope,
+            defaults: defaults).isEmpty)
+
+        let sessionScope = StorageScope(
+            instanceID: "lifecycle-instance", accountScope: "lifecycle-account",
+            sessionID: "deleted-session")
+        let sessionDraft = ChatDraftStore(
+            instanceID: sessionScope.instanceID, accountScope: sessionScope.accountScope,
+            sessionID: sessionScope.sessionID!, defaults: defaults)
+        sessionDraft.save("deleted")
+        ChatReadingPositionStore(
+            instanceID: sessionScope.instanceID, accountScope: sessionScope.accountScope,
+            sessionID: sessionScope.sessionID!, defaults: defaults).save(
+                ChatReadingPosition(rowID: "row", offsetInRow: 1, following: false))
+        ChatCellStateStore(
+            instanceID: sessionScope.instanceID, accountScope: sessionScope.accountScope,
+            sessionID: sessionScope.sessionID!, defaults: defaults).saveCollapsed(["row"])
+        let sessionReport = await StorageLifecycle.removeSession(
+            sessionScope, defaults: defaults, rootDirectory: root,
+            historyRootDirectory: historyRoot)
+        precondition(sessionReport.succeeded && sessionDraft.load().isEmpty)
+        precondition(ChatReadingPositionStore(
+            instanceID: sessionScope.instanceID, accountScope: sessionScope.accountScope,
+            sessionID: sessionScope.sessionID!, defaults: defaults).load() == nil)
+        precondition(ChatCellStateStore(
+            instanceID: sessionScope.instanceID, accountScope: sessionScope.accountScope,
+            sessionID: sessionScope.sessionID!, defaults: defaults).loadCollapsed().isEmpty)
+        print("STORAGE_LIFECYCLE_PASS scope records, completion, acknowledgement and session cleanup")
+    }
+
     @MainActor static func taskCacheTests() async throws {
         try sessionRecoveryEvidenceTests()
+        try await storageLifecycleTests()
         let a = HermesInstance(name: "Cache A", baseURL: "https://task-cache-a.test", backend: .gateway, apiKey: "test-fixture")
         let b = HermesInstance(name: "Cache B", baseURL: "https://task-cache-b.test", backend: .gateway, apiKey: "test-fixture")
         try InstanceStore.save([a, b], credentials: credentials)

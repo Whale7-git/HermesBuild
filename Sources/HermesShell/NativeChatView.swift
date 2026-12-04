@@ -29,21 +29,19 @@ final class ChatSessionObjects: ObservableObject {
             accountScope: accountScope, sessionID: sessionID)
         self.runtimeKey = key
         let scope = instanceID + "|" + accountScope
-        let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
-                                           sessionID: sessionID)
-        let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-            sessionID: sessionID, legacyBaseURL: api.gatewayBaseURL.absoluteString,
-            fileStore: fileStore)
+        let storage = SessionStorageBundle(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
+            legacyBaseURL: api.gatewayBaseURL.absoluteString)
         let model = registry.claim(key, presentation: lease) {
-            NativeChatModel(sessionID: sessionID, api: api, draftStore: store,
+            NativeChatModel(sessionID: sessionID, api: api, draftStore: storage.draftStore,
                             historyStore: historyStore, displayScope: scope)
         }
         self.model = model
-        self.draftStore = store
+        self.draftStore = storage.draftStore
         self.timeline = ChatTimelineProjection(model: model)
         self.imageRatios = ImageRatioStore.shared.snapshot(scope: scope, sessionID: sessionID)
         self.initialReadingPosition = readingStore.load()
-        self.initialDraft = model.draftRecoveryUnreadable ? "" : store.load()
+        self.initialDraft = model.draftRecoveryUnreadable ? "" : storage.draftStore.load()
         self.draftChanges = model.$draft.prepend(model.draft).eraseToAnyPublisher()
         model.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -136,13 +134,12 @@ struct NativeChatView: View {
         self.readingStore = readingStore
         _readerPositionStore = State(initialValue: ChatReaderPositionStore(
             instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        let attachmentDraftStore = ChatDraftStore(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
-            legacyBaseURL: api.gatewayBaseURL.absoluteString,
-            fileStore: LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
-                                          sessionID: sessionID))
         _attachments = StateObject(wrappedValue: AttachmentComposerModel(
-            api: api, sessionID: sessionID, draftStore: attachmentDraftStore))
+            api: api, sessionID: sessionID, draftStore: ChatDraftStore(
+                instanceID: instanceID, accountScope: accountScope, sessionID: sessionID,
+                legacyBaseURL: api.gatewayBaseURL.absoluteString,
+                fileStore: LocalDataFileStore(
+                    instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))))
         _objects = StateObject(wrappedValue: ChatSessionObjects(
             sessionID: sessionID, api: api, instanceID: instanceID, accountScope: accountScope,
             readingStore: readingStore, historyStore: historyStore, registry: registry))

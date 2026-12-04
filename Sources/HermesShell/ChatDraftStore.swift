@@ -19,7 +19,7 @@ struct ChatDraftStore {
         self.defaults = defaults
         self.fileStore = nil
         self.sessionID = sessionID
-        self.key = "HermesNative.chatDraft.v1." + Self.encodedTuple([instanceID, sessionID])
+        self.key = ScopedKey.legacyChatDraft(instanceID: instanceID, sessionID: sessionID)
         self.legacyKey = nil
     }
 
@@ -28,9 +28,10 @@ struct ChatDraftStore {
         self.defaults = defaults
         self.fileStore = nil
         self.sessionID = sessionID
-        self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
+        self.key = ScopedKey.chatDraft(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
-            self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
+            self.legacyKey = ScopedKey.legacyChatDraft(instanceID: legacy, sessionID: sessionID)
         } else {
             self.legacyKey = nil
         }
@@ -42,18 +43,13 @@ struct ChatDraftStore {
         self.defaults = defaults
         self.fileStore = fileStore
         self.sessionID = sessionID
-        self.key = "HermesNative.chatDraft.v2." + Self.encodedTuple([instanceID, accountScope, sessionID])
+        self.key = ScopedKey.chatDraft(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         if let legacy = Self.legacyBaseURL(instanceID: instanceID) ?? legacyBaseURL {
-            self.legacyKey = "HermesNative.chatDraft.v1." + Self.encodedTuple([legacy, sessionID])
+            self.legacyKey = ScopedKey.legacyChatDraft(instanceID: legacy, sessionID: sessionID)
         } else {
             self.legacyKey = nil
         }
-    }
-
-    private static func encodedTuple(_ values: [String]) -> String {
-        if let data = try? JSONEncoder().encode(values) { return data.base64EncodedString() }
-        let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
-        return "len:" + Data(fallback.utf8).base64EncodedString()
     }
 
     func loadPending() -> (value: Data?, result: LocalStoreWriteResult) {
@@ -316,7 +312,8 @@ struct ChatDraftStore {
     static func removeSession(instanceID: String, accountScope: String, sessionID: String,
                               defaults: UserDefaults = .standard,
                               fileRootDirectory: URL = LocalDataFileStore.defaultRoot) -> LocalStoreWriteResult {
-        let key = "HermesNative.chatDraft.v2." + encodedTuple([instanceID, accountScope, sessionID])
+        let key = ScopedKey.chatDraft(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         defaults.removeObject(forKey: key)
         defaults.removeObject(forKey: key + queuedSuffix)
         defaults.removeObject(forKey: key + ".pending")
@@ -327,7 +324,8 @@ struct ChatDraftStore {
         defaults.removeObject(forKey: key + ".attachments")
         defaults.removeObject(forKey: key + ".queueUserPaused")
         if let legacyBaseURL = legacyBaseURL(instanceID: instanceID) {
-            let legacyKey = legacyPrefix + encodedTuple([legacyBaseURL, sessionID])
+            let legacyKey = ScopedKey.legacyChatDraft(
+                instanceID: legacyBaseURL, sessionID: sessionID)
             defaults.removeObject(forKey: legacyKey)
         }
         let fileStore = LocalDataFileStore(instanceID: instanceID, accountScope: accountScope,
@@ -368,18 +366,10 @@ struct ChatDraftStore {
     }
 
     private static func decodeTuple(_ name: String) -> [String]? {
-        let recordName = name.hasSuffix(".runArchives") ? String(name.dropLast(".runArchives".count)) : name
-        let base = recordName.hasSuffix(".outcome") ? String(recordName.dropLast(8))
-            : (recordName.hasSuffix(".checkpoint") ? String(recordName.dropLast(11))
-            : (recordName.hasSuffix(".pending") ? String(recordName.dropLast(8))
-            : (recordName.hasSuffix(".activeRun") ? String(recordName.dropLast(10)) : recordName)))
-        let name = base.hasSuffix(queuedSuffix) ? String(base.dropLast(queuedSuffix.count)) : base
-        let encoded: String
-        if name.hasPrefix(prefix) { encoded = String(name.dropFirst(prefix.count)) }
-        else if name.hasPrefix(legacyPrefix) { encoded = String(name.dropFirst(legacyPrefix.count)) }
-        else { return nil }
-        guard let data = Data(base64Encoded: encoded),
-              let value = try? JSONDecoder().decode([String].self, from: data) else { return nil }
-        return value
+        let suffixes = [".queueUserPaused", ".runArchives", ".checkpoint",
+                        ".attachments", ".activeRun", ".pending", ".outcome", queuedSuffix]
+        guard let encoded = ScopedKey.tupleSuffix(
+            name, prefixes: [prefix, legacyPrefix], suffixes: suffixes) else { return nil }
+        return ScopedKey.decodeLegacyTuple(encoded)
     }
 }

@@ -256,14 +256,13 @@ final class AppState: ObservableObject {
         }
         guard conversationRuntimes.detached.count < 4 else { return false }
         guard let model = conversationRuntimes.restoreForRecovery(key, make: {
-            let files = LocalDataFileStore(instanceID: key.instanceID,
-                accountScope: key.accountScope, sessionID: key.sessionID)
-            let store = ChatDraftStore(instanceID: key.instanceID, accountScope: key.accountScope,
-                sessionID: key.sessionID, fileStore: files)
+            let storage = SessionStorageBundle(
+                instanceID: key.instanceID, accountScope: key.accountScope,
+                sessionID: key.sessionID)
             let history = ChatHistoryStore(instanceID: key.instanceID,
                 sessionID: key.sessionID, accountScope: key.accountScope)
             return NativeChatModel(sessionID: key.sessionID, api: candidate.api,
-                draftStore: store, historyStore: history,
+                draftStore: storage.draftStore, historyStore: history,
                 displayScope: key.instanceID + "|" + key.accountScope)
         }) else { return false }
         bindRuntime(model, key: key)
@@ -857,30 +856,19 @@ final class AppState: ObservableObject {
         let requestAPI = api
         let instanceID = historyInstanceID
         let accountScope = historyAccountScope
-        let cache = ChatHistoryStore(instanceID: instanceID, sessionID: sessionID,
-                                     accountScope: accountScope)
         sessionActionBusy = true
         sessionActionError = nil
         defer { if isCurrent(scope) { sessionActionBusy = false } }
         do {
             try await requestAPI.deleteSession(sessionID: sessionID)
-            discardLocalState(for: sessionID, instanceID: instanceID, accountScope: accountScope)
-            guard isCurrent(scope) else {
-                trackCleanup(Task { [weak self] in
-                let result = await cache.remove()
-                self?.recordHistoryCleanupResult(result)
-            })
-                return
-            }
+            await discardLocalState(
+                for: sessionID, instanceID: instanceID, accountScope: accountScope)
+            guard isCurrent(scope) else { return }
             invalidateListRefresh()
             loadingSessions = false
             if currentSessionID == sessionID { currentSessionID = nil }
             sessions.removeAll { $0.sessionId == sessionID }
             dropTaskAcknowledgements(sessionID: sessionID)
-            trackCleanup(Task { [weak self] in
-                let result = await cache.remove()
-                self?.recordHistoryCleanupResult(result)
-            })
         } catch {
             guard isCurrent(scope) else { return }
             sessionActionError = HermesErrorPresentation.userMessage(for: error)
@@ -979,13 +967,8 @@ final class AppState: ObservableObject {
             ids: ids,
             operation: { api, id in
                 try await api.deleteSession(sessionID: id)
-                discardLocalState(for: id, instanceID: instanceID, accountScope: accountScope)
-                let cache = ChatHistoryStore(
-                    instanceID: instanceID, sessionID: id, accountScope: accountScope)
-                self.trackCleanup(Task { [weak self] in
-                    let result = await cache.remove()
-                    self?.recordHistoryCleanupResult(result)
-                })
+                await self.discardLocalState(
+                    for: id, instanceID: instanceID, accountScope: accountScope)
             },
             apply: { removed in
                 if let currentSessionID, removed.contains(currentSessionID) {
@@ -1066,6 +1049,17 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func scheduleScopeCleanup(_ scope: StorageScope) {
+        let clock = sessionRefreshClock
+        trackCleanup(Task { [weak self] in
+            let report = await StorageLifecycle.removeScope(scope, sessionRefreshClock: clock)
+            guard let self else { return }
+            self.recordCleanupResult(LocalStoreWriteResult(failure: report.localFailure))
+            self.recordHistoryCleanupResult(report.history)
+            if !report.defaultsSucceeded { self.recordCleanupResult(.failed(.diskWrite)) }
+        })
+    }
+
     var historyInstanceID: String {
         ChatHistoryIdentity.instanceID(id: active.id, baseURL: active.baseURL)
     }
@@ -1077,9 +1071,8 @@ final class AppState: ObservableObject {
     // MARK: - 会话完成标记（本地）
 
     private var completedDefaultsKey: String {
-        let parts = [historyInstanceID, historyAccountScope]
-        let digest = (try? JSONEncoder().encode(parts))?.base64EncodedString() ?? ""
-        return "HermesSessions.completed.v1." + digest
+        ScopedKey.completedSessions(scope: StorageScope(
+            instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
     private func loadCompletions() {
@@ -1117,21 +1110,8 @@ final class AppState: ObservableObject {
     // MARK: - 任务确认（本地）
 
     private var taskAckDefaultsKey: String {
-        Self.taskAckDefaultsKey(instanceID: historyInstanceID, accountScope: historyAccountScope)
-    }
-
-    private static func taskAckDefaultsKey(instanceID: String, accountScope: String) -> String {
-        let parts = [instanceID, accountScope]
-        let digest = (try? JSONEncoder().encode(parts))?.base64EncodedString() ?? ""
-        return "HermesTaskAck.v1." + digest
-    }
-
-    private func removeTaskAcknowledgements(instanceID: String, accountScope: String) {
-        UserDefaults.standard.removeObject(
-            forKey: Self.taskAckDefaultsKey(instanceID: instanceID, accountScope: accountScope))
-        if instanceID == historyInstanceID && accountScope == historyAccountScope {
-            taskAcknowledgements = []
-        }
+        ScopedKey.taskAcknowledgements(scope: StorageScope(
+            instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
     private func prepareTaskAcknowledgements() {
@@ -1414,7 +1394,8 @@ final class AppState: ObservableObject {
         conversationRuntimes.retireScope(instanceID: instance)
         #endif
         let previous = ChatHistoryIdentity.rotate(instanceID: instance)
-        GatewayRunStore.removeAll(instanceID: instance, accountScope: previous)
+        let retired = StorageScope(instanceID: instance, accountScope: previous)
+        scheduleScopeCleanup(retired)
         api = Self.makeBackend(for: active)
         loadCompletions()
         loadSessionTasks()
@@ -1423,20 +1404,6 @@ final class AppState: ObservableObject {
         sessions = []
         hasLoadedSessions = false
         resetScopeView()
-        ImageRatioStore.shared.remove(scope: instance + "|" + previous)
-        ChatAttachmentPlaceholderStore.shared.removeScope(instance + "|" + previous)
-        RecentModelStore.shared.remove(scope: instance + "|" + previous)
-        sessionRefreshClock.remove(scope: instance + "|" + previous)
-        recordCleanupResult(ChatDraftStore.removeAll(
-            instanceID: instance, accountScope: previous))
-        ChatReadingPositionStore.removeAll(instanceID: instance, accountScope: previous)
-        ChatReaderPositionStore.removeAll(instanceID: instance, accountScope: previous)
-        ChatCellStateStore.removeAll(instanceID: instance, accountScope: previous)
-        SessionTaskStore.remove(instanceID: instance, accountScope: previous)
-        trackCleanup(Task { [weak self] in
-            let result = await ChatHistoryStore.remove(instanceID: instance, accountScope: previous)
-            self?.recordHistoryCleanupResult(result)
-        })
     }
 
     func clearCachedHistory() async {
@@ -1450,41 +1417,35 @@ final class AppState: ObservableObject {
         #endif
         forgetSessionList(scope: scope)
         resetScopeView()
-        ImageRatioStore.shared.remove(scope: scope)
-        ChatAttachmentPlaceholderStore.shared.removeScope(scope)
-        RecentModelStore.shared.remove(scope: scope)
-        sessionRefreshClock.remove(scope: scope)
-        recordCleanupResult(ChatDraftStore.removeAll(
-            instanceID: instance, accountScope: account))
-        ChatReadingPositionStore.removeAll(instanceID: instance, accountScope: account)
-        ChatReaderPositionStore.removeAll(instanceID: instance, accountScope: account)
-        ChatCellStateStore.removeAll(instanceID: instance, accountScope: account)
-        SessionTaskStore.remove(instanceID: instance, accountScope: account)
-        removeTaskAcknowledgements(instanceID: instance, accountScope: account)
+        let cleanup = await StorageLifecycle.removeScope(
+            StorageScope(instanceID: instance, accountScope: account),
+            sessionRefreshClock: sessionRefreshClock)
+        recordCleanupResult(LocalStoreWriteResult(failure: cleanup.localFailure))
+        recordHistoryCleanupResult(cleanup.history)
+        if !cleanup.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
+        taskAcknowledgements = []
         taskAckDirty = true
         taskAckLoaded = false
+        taskDerivedDirty = true
         sessionTaskPersistenceWarning = nil
         sessionTaskObservations = [:]
-        let historyCleanup = await ChatHistoryStore.remove(
-            instanceID: instance, accountScope: account)
-        recordHistoryCleanupResult(historyCleanup)
         clearingHistory = false
         resetRequestTaskSignalIndex()
     }
 
-    private func discardLocalState(for sessionID: String, instanceID: String, accountScope: String) {
+    private func discardLocalState(
+        for sessionID: String, instanceID: String, accountScope: String
+    ) async {
         #if canImport(UIKit)
         conversationRuntimes.retire(.init(instanceID: instanceID,
             accountScope: accountScope, sessionID: sessionID))
         #endif
-        recordCleanupResult(ChatDraftStore.removeSession(
-            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        ChatReadingPositionStore(instanceID: instanceID, accountScope: accountScope,
-                                 sessionID: sessionID).remove()
-        ChatReaderPositionStore(instanceID: instanceID, accountScope: accountScope,
-                                sessionID: sessionID).remove()
-        ChatCellStateStore(instanceID: instanceID, accountScope: accountScope,
-                           sessionID: sessionID).remove()
+        let report = await StorageLifecycle.removeSession(
+            StorageScope(instanceID: instanceID, accountScope: accountScope,
+                         sessionID: sessionID))
+        recordCleanupResult(LocalStoreWriteResult(failure: report.localFailure))
+        recordHistoryCleanupResult(report.history)
+        if !report.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
         if instanceID == historyInstanceID && accountScope == historyAccountScope {
             sessionTaskObservations.removeValue(forKey: sessionID)
             persistSessionTaskObservations(
@@ -1749,24 +1710,8 @@ final class AppState: ObservableObject {
         } else if keyChanged && !endpointChanged {
             let instance = ChatHistoryIdentity.instanceID(id: id, baseURL: primary)
             let account = ChatHistoryIdentity.rotate(instanceID: instance)
-            GatewayRunStore.removeAll(instanceID: instance, accountScope: account)
-            let scope = instance + "|" + account
-            ImageRatioStore.shared.remove(scope: scope)
-            ChatAttachmentPlaceholderStore.shared.removeScope(scope)
-            RecentModelStore.shared.remove(scope: scope)
-            sessionRefreshClock.remove(scope: scope)
-            forgetSessionList(scope: scope)
-            recordCleanupResult(ChatDraftStore.removeAll(
-                instanceID: instance, accountScope: account))
-            ChatReadingPositionStore.removeAll(instanceID: instance, accountScope: account)
-            ChatReaderPositionStore.removeAll(instanceID: instance, accountScope: account)
-            ChatCellStateStore.removeAll(instanceID: instance, accountScope: account)
-            SessionTaskStore.remove(instanceID: instance, accountScope: account)
-            removeTaskAcknowledgements(instanceID: instance, accountScope: account)
-            trackCleanup(Task { [weak self] in
-                let report = await ChatHistoryStore.remove(instanceID: instance, accountScope: account)
-                self?.recordHistoryCleanupResult(report)
-            })
+            forgetSessionList(scope: instance + "|" + account)
+            scheduleScopeCleanup(StorageScope(instanceID: instance, accountScope: account))
         }
         errorText = warning
         return .success
@@ -1823,22 +1768,8 @@ final class AppState: ObservableObject {
             #endif
             let previous = ChatHistoryIdentity.rotate(instanceID: instance)
             GatewayRunStore.removeAll(instanceID: instance)
-            ImageRatioStore.shared.remove(scope: instance + "|" + previous)
-            ChatAttachmentPlaceholderStore.shared.removeScope(instance + "|" + previous)
-            RecentModelStore.shared.remove(scope: instance + "|" + previous)
-            sessionRefreshClock.remove(scope: instance + "|" + previous)
             forgetSessionList(scope: instance + "|" + previous)
-            recordCleanupResult(ChatDraftStore.removeAll(
-                instanceID: instance, accountScope: previous))
-            ChatReadingPositionStore.removeAll(instanceID: instance, accountScope: previous)
-            ChatReaderPositionStore.removeAll(instanceID: instance, accountScope: previous)
-            ChatCellStateStore.removeAll(instanceID: instance, accountScope: previous)
-            SessionTaskStore.remove(instanceID: instance, accountScope: previous)
-            removeTaskAcknowledgements(instanceID: instance, accountScope: previous)
-            trackCleanup(Task { [weak self] in
-            let result = await ChatHistoryStore.remove(instanceID: instance, accountScope: previous)
-            self?.recordHistoryCleanupResult(result)
-        })
+            scheduleScopeCleanup(StorageScope(instanceID: instance, accountScope: previous))
         }
         instances = updated
         let next = instances.firstIndex { $0.id == oldID } ?? 0
@@ -2048,11 +1979,10 @@ final class AppState: ObservableObject {
                                           accountScope: accountScope)
                 return false
             }
-            let store = ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-                sessionID: sid, legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString,
-                fileStore: LocalDataFileStore(instanceID: instanceID,
-                    accountScope: accountScope, sessionID: sid))
-            let saved = store.save(text)
+            let storage = SessionStorageBundle(
+                instanceID: instanceID, accountScope: accountScope, sessionID: sid,
+                legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString)
+            let saved = storage.draftStore.save(text)
             guard saved.succeeded else {
                 retainKnownCreatedSession(sid, instanceID: instanceID,
                                           accountScope: accountScope)

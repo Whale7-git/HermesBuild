@@ -89,9 +89,8 @@ struct RootView: View {
         let instanceID = app.historyInstanceID
         let accountScope = app.historyAccountScope
         let id = "__home-composer__"
-        return ChatDraftStore(instanceID: instanceID, accountScope: accountScope,
-            sessionID: id, fileStore: LocalDataFileStore(
-                instanceID: instanceID, accountScope: accountScope, sessionID: id))
+        return SessionStorageBundle(
+            instanceID: instanceID, accountScope: accountScope, sessionID: id).draftStore
     }
 
     private func drawerWidth(_ width: CGFloat) -> CGFloat { min(340, width * 0.86) }

@@ -972,6 +972,21 @@ actor ConcurrencyProbe {
         transport.status = "running"
         GatewayRunStore.removeAll(instanceID: "instance", accountScope: "account", defaults: defaults)
         check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == nil, "account retirement cleans recovery records")
+        let suffixOnlyScope = "instance|suffix-only"
+        let suffixOnlyBase = "HermesNative.gatewayRuns.v1." + suffixOnlyScope
+        defaults.set(["pending"], forKey: suffixOnlyBase + ".unresolved")
+        defaults.set(["terminal"], forKey: suffixOnlyBase + ".terminals")
+        defaults.set(["released"], forKey: suffixOnlyBase + ".userReleased")
+        defaults.set(["settled"], forKey: suffixOnlyBase + ".historySettled")
+        defaults.set(Data("settlements".utf8), forKey: suffixOnlyBase + ".historySettlements")
+        defaults.set("retired-generation", forKey: "HermesNative.gatewayRunGeneration.v1." + suffixOnlyScope)
+        GatewayRunStore.removeAll(instanceID: "instance", defaults: defaults)
+        check(defaults.dictionaryRepresentation().keys.allSatisfy {
+            !$0.hasPrefix(suffixOnlyBase)
+        }, "instance retirement finds accounts from suffix-only records")
+        check(defaults.string(
+            forKey: "HermesNative.gatewayRunGeneration.v1." + suffixOnlyScope
+        ) != "retired-generation", "instance retirement rotates suffix-only account generation")
         let retired = GatewayRunStore(scope: "instance|account", defaults: defaults)
         retired.remember(runID: "old", sessionID: "a")
         GatewayRunStore.removeAll(instanceID: "instance", accountScope: "account", defaults: defaults)

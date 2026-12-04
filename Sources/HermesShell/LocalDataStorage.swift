@@ -113,8 +113,10 @@ struct LocalDataFileStore: Sendable {
          destinationRemoveVerifier: @escaping DestinationRemoveVerifier = { _ in true }) {
         root = rootDirectory
         self.sessionID = sessionID
-        scopeHash = Self.digest([instanceID, accountScope, sessionID])
-        namespaceHash = Self.digest([instanceID, accountScope])
+        let scope = StorageScope(instanceID: instanceID, accountScope: accountScope,
+                                 sessionID: sessionID)
+        scopeHash = scope.sessionHash
+        namespaceHash = scope.namespaceHash
         self.destinationReadBackVerifier = destinationReadBackVerifier
         self.destinationRemoveVerifier = destinationRemoveVerifier
     }
@@ -175,7 +177,8 @@ struct LocalDataFileStore: Sendable {
 
     static func inspectRecoverySessions(instanceID: String, accountScope: String,
                                         rootDirectory: URL = defaultRoot) -> RecoveryIndexInspection {
-        let namespace = digest([instanceID, accountScope])
+        let namespace = StorageScope(instanceID: instanceID,
+                                     accountScope: accountScope).namespaceHash
         let prefix = "recovery-index-\(namespace)-"
         var result = RecoveryIndexInspection()
         let names: [String]
@@ -251,7 +254,8 @@ struct LocalDataFileStore: Sendable {
     private var runArchivePrefix: String { "run-archive-\(namespaceHash)-" }
 
     func runArchiveURL(runID: String) -> URL {
-        root.appendingPathComponent(runArchivePrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
+        root.appendingPathComponent(
+            runArchivePrefix + ScopedKey.legacyDigest([runID]) + "-" + scopeHash + ".json")
     }
 
     private func runArchiveFiles() throws -> [URL] {
@@ -315,7 +319,8 @@ struct LocalDataFileStore: Sendable {
 
     private var gatewayOutputPrefix: String { "gateway-output-\(namespaceHash)-" }
     func gatewayOutputURL(runID: String) -> URL {
-        root.appendingPathComponent(gatewayOutputPrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
+        root.appendingPathComponent(
+            gatewayOutputPrefix + ScopedKey.legacyDigest([runID]) + "-" + scopeHash + ".json")
     }
 
     func loadGatewayOutput(runID: String) -> (value: String?, result: LocalStoreWriteResult) {
@@ -344,7 +349,8 @@ struct LocalDataFileStore: Sendable {
     private var outboxAttachmentPrefix: String { "outbox-attachment-\(namespaceHash)-" }
 
     func outboxAttachmentURL(turnID: String) -> URL {
-        root.appendingPathComponent(outboxAttachmentPrefix + Self.digest([turnID]) + "-" + scopeHash + ".json")
+        root.appendingPathComponent(
+            outboxAttachmentPrefix + ScopedKey.legacyDigest([turnID]) + "-" + scopeHash + ".json")
     }
 
     func loadOutboxAttachment(turnID: String) -> (value: Data?, result: LocalStoreWriteResult) {
@@ -529,7 +535,8 @@ struct LocalDataFileStore: Sendable {
 
     static func removeAll(instanceID: String, accountScope: String,
                           rootDirectory: URL) -> LocalStoreWriteResult {
-        let target = digest([instanceID, accountScope])
+        let target = StorageScope(instanceID: instanceID,
+                                  accountScope: accountScope).namespaceHash
         let manager = FileManager.default
         guard manager.fileExists(atPath: rootDirectory.path) else { return .ok }
         do {
@@ -553,7 +560,8 @@ struct LocalDataFileStore: Sendable {
 
     static func statistics(instanceID: String, accountScope: String,
                            rootDirectory: URL) -> Statistics {
-        let target = digest([instanceID, accountScope])
+        let target = StorageScope(instanceID: instanceID,
+                                  accountScope: accountScope).namespaceHash
         let manager = FileManager.default
         let names: [String]
         do {
@@ -684,7 +692,8 @@ struct LocalDataFileStore: Sendable {
                 if let previousEncoded {
                     if !Self.restoreCommittedValue(
                         previousEncoded, to: url, directory: directory) {
-                        keepBackup = Self.preserveBackup(backup, for: url, in: directory)
+                        let preserved = Self.preserveBackup(backup, for: url, in: directory)
+                        keepBackup = preserved || manager.fileExists(atPath: backup.path)
                     }
                 } else {
                     try? manager.removeItem(at: url)
@@ -696,14 +705,15 @@ struct LocalDataFileStore: Sendable {
             if let previousEncoded {
                 if !Self.restoreCommittedValue(
                     previousEncoded, to: url, directory: directory) {
-                    keepBackup = Self.preserveBackup(backup, for: url, in: directory)
+                    let preserved = Self.preserveBackup(backup, for: url, in: directory)
+                    keepBackup = preserved || manager.fileExists(atPath: backup.path)
                 }
             }
             return .failed(.diskWrite)
         }
     }
 
-    private static func preserveBackup(_ backup: URL, for url: URL, in directory: URL) -> Bool {
+    static func preserveBackup(_ backup: URL, for url: URL, in directory: URL) -> Bool {
         let manager = FileManager.default
         guard manager.fileExists(atPath: backup.path) else { return false }
         let recovery = directory.appendingPathComponent(
@@ -712,7 +722,7 @@ struct LocalDataFileStore: Sendable {
             try manager.moveItem(at: backup, to: recovery)
             return true
         } catch {
-            return true
+            return false
         }
     }
 
@@ -823,14 +833,4 @@ struct LocalDataFileStore: Sendable {
             || name.hasPrefix("outbox-attachment-\(namespaceHash)-")
     }
 
-    private static func digest(_ components: [String]) -> String {
-        let bytes = (try? JSONEncoder().encode(components)) ?? Data()
-        var first: UInt64 = 14695981039346656037
-        var second: UInt64 = 7809847782465536322
-        for byte in bytes {
-            first = (first ^ UInt64(byte)) &* 1099511628211
-            second = (second ^ UInt64(byte)) &* 14029467366897019727
-        }
-        return String(format: "%016llx%016llx", first, second)
-    }
 }

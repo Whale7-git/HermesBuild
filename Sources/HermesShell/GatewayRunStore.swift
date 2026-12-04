@@ -426,10 +426,13 @@ final class GatewayRunStore {
             defaults.set(UUID().uuidString, forKey: generationPrefix + accountScope)
         } else {
             let keys = defaults.dictionaryRepresentation().keys
+            let suffixes = [".historySettlements", ".historySettled", ".userReleased",
+                            ".unresolved", ".terminals"]
             let accounts = Set(keys.compactMap { key -> String? in
-                if key.hasPrefix(prefix) { return String(key.dropFirst(prefix.count)) }
-                if key.hasPrefix(generationPrefix) { return String(key.dropFirst(generationPrefix.count)) }
-                return nil
+                guard let account = ScopedKey.tupleSuffix(
+                    key, prefixes: [prefix, generationPrefix], suffixes: suffixes),
+                    !account.isEmpty else { return nil }
+                return account
             })
             for account in accounts {
                 defaults.removeObject(forKey: prefix + account)

@@ -89,8 +89,11 @@ final class ChatHistoryStore: Sendable {
         let instanceID: String
         let sessionID: String
         let accountScope: String
-        var namespace: String { ChatHistoryStore.digest([instanceID, accountScope]) }
-        var filename: String { ChatHistoryStore.digest([instanceID, accountScope, sessionID]) + ".json" }
+        var storageScope: StorageScope {
+            StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID)
+        }
+        var namespace: String { storageScope.namespaceHash }
+        var filename: String { storageScope.sessionHash + ".json" }
     }
 
     private struct Message: Codable {
@@ -289,7 +292,8 @@ final class ChatHistoryStore: Sendable {
                        rootDirectory: URL? = nil) async -> CleanupReport {
         await withCheckedContinuation { continuation in
             queue.async {
-                let namespace = digest([instanceID, accountScope])
+                let namespace = StorageScope(
+                    instanceID: instanceID, accountScope: accountScope).namespaceHash
                 retired.insert(namespace)
                 for key in pending.keys.filter({ pending[$0]?.namespace == namespace }) {
                     pending.removeValue(forKey: key)?.task.cancel()
@@ -672,7 +676,9 @@ final class ChatHistoryStore: Sendable {
               let file = try? JSONDecoder().decode(ResultFile.self, from: data),
               file.scope == scope, file.toolID == toolID, file.fingerprint == identifier,
               file.result.utf8.count <= policy.maxResultFileBytes,
-              digest([scope.instanceID, scope.accountScope, scope.sessionID, toolID, file.result]) == identifier
+              ScopedKey.legacyDigest(
+                [scope.instanceID, scope.accountScope, scope.sessionID, toolID, file.result]
+              ) == identifier
         else { return nil }
         return file.result
     }
@@ -681,7 +687,8 @@ final class ChatHistoryStore: Sendable {
                                     root: URL, policy: Policy) -> String? {
         let bytes = result.utf8.count
         guard bytes >= 1024 * 1024 && bytes <= policy.maxResultFileBytes else { return nil }
-        let identifier = digest([scope.instanceID, scope.accountScope, scope.sessionID, toolID, result])
+        let identifier = ScopedKey.legacyDigest(
+            [scope.instanceID, scope.accountScope, scope.sessionID, toolID, result])
         let url = resultURL(root: root, scope: scope, identifier: identifier)
         if readResult(identifier: identifier, toolID: toolID, scope: scope,
                       root: root, policy: policy) == result { return identifier }
@@ -784,16 +791,6 @@ final class ChatHistoryStore: Sendable {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    private static func digest(_ components: [String]) -> String {
-        let bytes = (try? JSONEncoder().encode(components)) ?? Data()
-        var first: UInt64 = 14695981039346656037
-        var second: UInt64 = 7809847782465536322
-        for byte in bytes {
-            first = (first ^ UInt64(byte)) &* 1099511628211
-            second = (second ^ UInt64(byte)) &* 14029467366897019727
-        }
-        return String(format: "%016llx%016llx", first, second)
-    }
 }
 
 private extension ChatHistoryRecord {

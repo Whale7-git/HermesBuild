@@ -16,13 +16,8 @@ struct ChatReadingPositionStore {
     private let key: String
     init(instanceID: String, accountScope: String, sessionID: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        key = "HermesNative.reading.v1." + Self.encodedTuple([instanceID, accountScope, sessionID])
-    }
-
-    private static func encodedTuple(_ values: [String]) -> String {
-        if let data = try? JSONEncoder().encode(values) { return data.base64EncodedString() }
-        let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
-        return "len:" + Data(fallback.utf8).base64EncodedString()
+        key = ScopedKey.reading(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
     }
     func load() -> ChatReadingPosition? {
         guard let data = defaults.data(forKey: key), data.count <= 8192,
@@ -42,10 +37,9 @@ struct ChatReadingPositionStore {
     static func removeAll(instanceID: String, accountScope: String,
                           defaults: UserDefaults = .standard) {
         for name in defaults.dictionaryRepresentation().keys {
-            guard name.hasPrefix(prefix) else { continue }
-            let encoded = String(name.dropFirst(prefix.count))
-            guard let data = Data(base64Encoded: encoded),
-                  let tuple = try? JSONDecoder().decode([String].self, from: data),
+            guard let encoded = ScopedKey.tupleSuffix(
+                name, prefixes: [prefix], suffixes: []),
+                  let tuple = ScopedKey.decodeLegacyTuple(encoded),
                   tuple.count >= 2, tuple[0] == instanceID, tuple[1] == accountScope else { continue }
             defaults.removeObject(forKey: name)
         }
@@ -126,14 +120,8 @@ struct ChatReaderPositionStore {
          defaults: UserDefaults = .standard, clock: @escaping () -> Date = Date.init) {
         self.defaults = defaults
         self.clock = clock
-        key = "HermesNative.reader.v1." + Self.encodedTuple(
-            [instanceID, accountScope, sessionID])
-    }
-
-    private static func encodedTuple(_ values: [String]) -> String {
-        if let data = try? JSONEncoder().encode(values) { return data.base64EncodedString() }
-        let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
-        return "len:" + Data(fallback.utf8).base64EncodedString()
+        key = ScopedKey.reader(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
     }
 
     func position(messageID: String, content: String) -> ChatReaderPosition? {
@@ -206,10 +194,9 @@ struct ChatReaderPositionStore {
                           defaults: UserDefaults = .standard) {
         let prefix = "HermesNative.reader.v1."
         for name in defaults.dictionaryRepresentation().keys {
-            guard name.hasPrefix(prefix) else { continue }
-            let encoded = String(name.dropFirst(prefix.count))
-            guard let data = Data(base64Encoded: encoded),
-                  let tuple = try? JSONDecoder().decode([String].self, from: data),
+            guard let encoded = ScopedKey.tupleSuffix(
+                name, prefixes: [prefix], suffixes: []),
+                  let tuple = ScopedKey.decodeLegacyTuple(encoded),
                   tuple.count >= 2, tuple[0] == instanceID,
                   tuple[1] == accountScope else { continue }
             defaults.removeObject(forKey: name)

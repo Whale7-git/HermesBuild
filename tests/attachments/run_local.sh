@@ -11,6 +11,7 @@ swiftc -swift-version 6 -warnings-as-errors \
   Sources/HermesShell/FastJSONObject.swift \
   Sources/HermesShell/AttachmentModels.swift \
   Sources/HermesShell/AttachmentHistory.swift \
+  Sources/HermesShell/StorageScope.swift \
   Sources/HermesShell/LocalDataStorage.swift \
   Sources/HermesShell/ChatDraftStore.swift \
   tests/attachments/LegacyAttachmentUploadCoordinator.swift tests/attachments/main.swift tests/attachments/PreviewTests.swift \

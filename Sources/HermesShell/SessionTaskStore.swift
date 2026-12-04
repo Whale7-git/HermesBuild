@@ -1,12 +1,9 @@
 import Foundation
 
 enum SessionTaskStore {
-    private static let prefix = "HermesSessions.tasks.v1."
-
     static func key(instanceID: String, accountScope: String) -> String {
-        let parts = [instanceID, accountScope]
-        let digest = (try? JSONEncoder().encode(parts))?.base64EncodedString() ?? ""
-        return prefix + digest
+        ScopedKey.sessionTasks(scope: StorageScope(
+            instanceID: instanceID, accountScope: accountScope))
     }
 
     enum LoadResult {

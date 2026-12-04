@@ -49,7 +49,14 @@ final class ChatAttachmentPlaceholderStore {
     }
 
     private static func storageKey(_ scope: String) -> String {
-        "HermesChat.attachmentPlaceholder.v3." + Data(scope.utf8).base64EncodedString()
+        let parts = scope.split(separator: "|", maxSplits: 1,
+                                omittingEmptySubsequences: false)
+        guard parts.count == 2 else {
+            return "HermesChat.attachmentPlaceholder.v3."
+                + Data(scope.utf8).base64EncodedString()
+        }
+        return ScopedKey.attachmentPlaceholder(scope: StorageScope(
+            instanceID: String(parts[0]), accountScope: String(parts[1])))
     }
 
     private func purgeLegacyTimestampRecords() {

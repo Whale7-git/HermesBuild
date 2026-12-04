@@ -45,6 +45,13 @@ final class SessionRefreshClock {
     }
 
     private func key(_ scope: String) -> String {
-        "Hermes.sessionRefresh.lastSuccess." + Data(scope.utf8).base64EncodedString()
+        let parts = scope.split(separator: "|", maxSplits: 1,
+                                omittingEmptySubsequences: false)
+        guard parts.count == 2 else {
+            return "Hermes.sessionRefresh.lastSuccess."
+                + Data(scope.utf8).base64EncodedString()
+        }
+        return ScopedKey.refreshClock(scope: StorageScope(
+            instanceID: String(parts[0]), accountScope: String(parts[1])))
     }
 }

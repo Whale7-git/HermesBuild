@@ -297,6 +297,77 @@ import Foundation
         precondition(reopened.loadRunArchives().result.succeeded && reopened.loadRunArchives().value.isEmpty)
         precondition(otherAccount.loadRunArchives().value == [archiveA], "archive cleanup is scoped")
         print("RUN_ARCHIVE_PASS multi-run persistence, immutable handoff, readback failure, corruption and isolation")
+
+        // Shared scope encoders must retain the exact bytes of every prior key
+        // and digest. These fixtures are deliberately constants, not recomputed
+        // with the production helper under test.
+        precondition(
+            ScopedKey.legacyTuple(["instance", "account", "session"])
+                == "WyJpbnN0YW5jZSIsImFjY291bnQiLCJzZXNzaW9uIl0=",
+            "legacy tuple bytes remain stable")
+        precondition(
+            ScopedKey.legacyDigest(["instance", "account", "session"])
+                == "ac1f2c4515770d9d54134c3e79479e96",
+            "legacy FNV digest remains stable")
+        precondition(
+            ScopedKey.legacyDigest(Data(
+                ScopedKey.legacyTuple(["instance", "account", "session"]).utf8))
+                == "6fad9749d42f72bbdf867c951dd7e8f8",
+            "encoded tuple string digest remains stable")
+        precondition(
+            StorageScope(instanceID: "instance", accountScope: "account",
+                         sessionID: "session").sessionHash
+                == "ac1f2c4515770d9d54134c3e79479e96",
+            "session file keys keep their JSON component digest bytes")
+
+        // Account cleanup must recognize every suffix, including the two
+        // record kinds that were previously skipped (attachments and pause).
+        let cleanupInstance = "suffix-cleanup-instance"
+        let cleanupAccount = "suffix-cleanup-account"
+        let suffixStore = ChatDraftStore(
+            instanceID: cleanupInstance, accountScope: cleanupAccount,
+            sessionID: "suffix-session", defaults: defaults)
+        let keepStore = ChatDraftStore(
+            instanceID: cleanupInstance, accountScope: "keep-account",
+            sessionID: "suffix-session", defaults: defaults)
+        suffixStore.save("draft")
+        suffixStore.saveQueued(Data("queue".utf8))
+        suffixStore.savePending(Data("pending".utf8))
+        suffixStore.saveActiveRun(Data("active".utf8))
+        suffixStore.saveCheckpoint(Data("checkpoint".utf8))
+        suffixStore.saveRunOutcome(Data("outcome".utf8))
+        suffixStore.saveRunArchive(StoredRunArchive(runID: "run", payload: Data("archive".utf8)))
+        suffixStore.saveAttachmentDraft(Data("attachments".utf8))
+        suffixStore.saveQueueUserPaused(true)
+        keepStore.saveAttachmentDraft(Data("kept".utf8))
+        keepStore.saveQueueUserPaused(true)
+        ChatDraftStore.removeAll(
+            instanceID: cleanupInstance, accountScope: cleanupAccount,
+            defaults: defaults, fileRootDirectory: root)
+        precondition(suffixStore.load().isEmpty && suffixStore.loadQueued() == nil
+                     && suffixStore.loadPending().value == nil
+                     && suffixStore.loadActiveRun().value == nil
+                     && suffixStore.loadCheckpoint().value == nil
+                     && suffixStore.loadRunOutcome().value == nil
+                     && suffixStore.loadRunArchives().value.isEmpty
+                     && suffixStore.loadAttachmentDraft().value == nil
+                     && !suffixStore.loadQueueUserPaused(),
+                     "account cleanup removes every draft-record suffix")
+        precondition(keepStore.loadAttachmentDraft().value == Data("kept".utf8)
+                     && keepStore.loadQueueUserPaused(),
+                     "account cleanup preserves every peer suffix")
+
+        // A failed backup move must stay reportable rather than claiming the
+        // previous bytes were protected.
+        let backup = root.appendingPathComponent("preserve-backup-source")
+        let blockedDirectory = root.appendingPathComponent("not-a-directory")
+        try Data("backup".utf8).write(to: backup)
+        try Data("blocked".utf8).write(to: blockedDirectory)
+        precondition(
+            !LocalDataFileStore.preserveBackup(
+                backup, for: root.appendingPathComponent("target"), in: blockedDirectory),
+            "failed backup preservation returns false")
+
         precondition(fileDraft.load().isEmpty && fileDraft.loadQueued() == nil)
         precondition(otherAccount.load() == "另一个账号", "account cleanup never crosses namespaces")
         print("DRAFT_PASS round-trip, file verification, atomic overwrite, migration, corruption and scope isolation")
