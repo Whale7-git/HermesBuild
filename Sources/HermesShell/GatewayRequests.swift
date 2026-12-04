@@ -45,19 +45,14 @@ struct GatewayRequests {
     }
 
     func createSession(title: String? = nil, model: String? = nil) throws -> URLRequest {
-        var body: [String: Any] = [:]
-        if let title { body["title"] = title }
-        if let model { body["model"] = model }
-        return try make("api/sessions", body: body)
+        let body: [String: Any?] = ["title": title, "model": model]
+        return try make("api/sessions", body: body.compactMapValues { $0 })
     }
 
     func patchSession(sessionID: String, title: String?, pinned: Bool?, archived: Bool?) throws -> URLRequest {
         let id = try Self.validatedID(sessionID)
-        var body: [String: Any] = [:]
-        if let title { body["title"] = title }
-        if let pinned { body["pinned"] = pinned }
-        if let archived { body["archived"] = archived }
-        return try make("api/sessions/\(id)", body: body, method: "PATCH")
+        let body: [String: Any?] = ["title": title, "pinned": pinned, "archived": archived]
+        return try make("api/sessions/\(id)", body: body.compactMapValues { $0 }, method: "PATCH")
     }
 
     func deleteSession(sessionID: String) throws -> URLRequest {
@@ -72,9 +67,8 @@ struct GatewayRequests {
 
     func setModel(sessionID: String, model: String, provider: String?) throws -> URLRequest {
         let id = try Self.validatedID(sessionID)
-        var body: [String: Any] = ["model": model]
-        if let provider { body["provider"] = provider }
-        return try make("api/sessions/\(id)/model", body: body)
+        let body: [String: Any?] = ["model": model, "provider": provider]
+        return try make("api/sessions/\(id)/model", body: body.compactMapValues { $0 })
     }
 
     // MARK: - 运行
