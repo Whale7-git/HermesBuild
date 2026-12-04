@@ -27,41 +27,22 @@ final class GatewayURLTransport: GatewayTransport {
     private let streamSession: URLSession
 
     init() {
-        let cfg = URLSessionConfiguration.default
-        #if !canImport(FoundationNetworking)
-        cfg.waitsForConnectivity = true
-        #endif
-        cfg.timeoutIntervalForRequest = 30
-        cfg.timeoutIntervalForResource = 45
-        cfg.httpShouldSetCookies = false
-        cfg.httpCookieStorage = nil
-        cfg.urlCredentialStorage = nil
-        cfg.urlCache = nil
-        session = URLSession(configuration: cfg, delegate: GatewayRedirectPolicy(), delegateQueue: nil)
-
-        let uploadCfg = URLSessionConfiguration.default
-        #if !canImport(FoundationNetworking)
-        uploadCfg.waitsForConnectivity = true
-        #endif
-        uploadCfg.timeoutIntervalForRequest = 120
-        uploadCfg.timeoutIntervalForResource = 120
-        uploadCfg.httpShouldSetCookies = false
-        uploadCfg.httpCookieStorage = nil
-        uploadCfg.urlCredentialStorage = nil
-        uploadCfg.urlCache = nil
-        uploadSession = URLSession(configuration: uploadCfg, delegate: GatewayRedirectPolicy(), delegateQueue: nil)
-
-        let streamCfg = URLSessionConfiguration.default
-        #if !canImport(FoundationNetworking)
-        streamCfg.waitsForConnectivity = true
-        #endif
-        streamCfg.timeoutIntervalForRequest = 60
-        streamCfg.timeoutIntervalForResource = 3600
-        streamCfg.httpShouldSetCookies = false
-        streamCfg.httpCookieStorage = nil
-        streamCfg.urlCredentialStorage = nil
-        streamCfg.urlCache = nil
-        streamSession = URLSession(configuration: streamCfg, delegate: GatewayRedirectPolicy(), delegateQueue: nil)
+        func session(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) -> URLSession {
+            let config = URLSessionConfiguration.default
+            #if !canImport(FoundationNetworking)
+            config.waitsForConnectivity = true
+            #endif
+            config.timeoutIntervalForRequest = requestTimeout
+            config.timeoutIntervalForResource = resourceTimeout
+            config.httpShouldSetCookies = false
+            config.httpCookieStorage = nil
+            config.urlCredentialStorage = nil
+            config.urlCache = nil
+            return URLSession(configuration: config, delegate: GatewayRedirectPolicy(), delegateQueue: nil)
+        }
+        session = session(requestTimeout: 30, resourceTimeout: 45)
+        uploadSession = session(requestTimeout: 120, resourceTimeout: 120)
+        streamSession = session(requestTimeout: 60, resourceTimeout: 3600)
     }
 
     deinit {
@@ -70,24 +51,24 @@ final class GatewayURLTransport: GatewayTransport {
         streamSession.invalidateAndCancel()
     }
 
-    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func response(for request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
         return (data, http)
     }
 
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await response(for: request, session: session)
+    }
+
     func uploadData(for request: URLRequest,
                     onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> (Data, HTTPURLResponse) {
-        guard let onProgress else {
-            let (data, response) = try await uploadSession.data(for: request)
-            guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }
-            return (data, http)
-        }
+        guard let onProgress else { return try await response(for: request, session: uploadSession) }
         let relay = AttachmentUploadProgressRelay()
-        let session = URLSession(configuration: uploadSession.configuration,
-                                 delegate: relay, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        return try await AttachmentUploadTransport.send(request, session: session,
+        let upload = URLSession(configuration: uploadSession.configuration,
+                                delegate: relay, delegateQueue: nil)
+        defer { upload.finishTasksAndInvalidate() }
+        return try await AttachmentUploadTransport.send(request, session: upload,
                                                         relay: relay, onProgress: onProgress)
     }
 
