@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 #if !canImport(SwiftUI)
 protocol ObservableObject:AnyObject {}
-enum PublicationProbe { static var assignments = 0 }
+enum PublicationProbe { @MainActor static var assignments = 0 }
 @propertyWrapper struct Published<Value> {
     private var value: Value
     init(wrappedValue: Value) { value = wrappedValue }
@@ -161,7 +161,7 @@ typealias HermesBackend = NativeChatService
     func branchSession(sessionID:String, keepCount:Int?, title:String?) async throws -> String { "branched" }
 }
 @main struct AppStateTests {
-    static let credentials = MemoryInstanceCredentials()
+    @MainActor static let credentials = MemoryInstanceCredentials()
     @MainActor static func firstLaunchSetupTests() async throws {
         let defaults = UserDefaults.standard
         let keys = ["hermes.instances", "hermes.activeInstance", "hermes.credentials.pendingCleanup.v1"]
