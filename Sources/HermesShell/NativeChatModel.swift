@@ -553,6 +553,8 @@ enum PendingReconcileResult: Equatable {
             guard hasFreshKeyedAdmission else { return true }
             return recoveryRecordsUnreadable
                 || outboxStorageHealth != .ok
+                || messageOutbox.stageCleanupBlocksNetworkMutation
+                || messageOutbox.attachmentOwnershipUnverified
         }
         set { messageOutbox.recoveryPaused = newValue }
     }
@@ -939,23 +941,6 @@ enum PendingReconcileResult: Equatable {
             && (mayDeferOlderRun || keyedGatewayAdmission || !observedRun.isUnknown)
             && (mayDeferOlderRun || keyedGatewayAdmission || !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }))
             && (mayDeferOlderRun || keyedGatewayAdmission || activeTurnRecovery == nil || running)
-    }
-    /// A fresh keyed message owns its own Run, idempotency key and request.
-    /// Older Run/receipt state and attachment-stage cleanup cannot make an
-    /// unrelated text message unsendable. Disk, authentication and transport
-    /// readiness remain hard requirements.
-    func canSubmitFreshKeyedMessage(_ turn: ChatQueuedTurn) -> Bool {
-        guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory else {
-            return false
-        }
-        guard !readOnly, !runtimeRetired, !suspended, !authenticationRequired,
-              !recoveryRecordsUnreadable, outboxStorageHealth == .ok,
-              !sendingWhileRunning else {
-            return false
-        }
-        if turn.stagedAttachments.isEmpty { return true }
-        return !messageOutbox.stageCleanupBlocksNetworkMutation
-            && !messageOutbox.attachmentOwnershipUnverified
     }
     var canDeferOlderRunToServerFIFO: Bool { api.carriesRunSubmissionIdentity && api.separatesRunAndHistory && serverFIFOAdmissionVerified && !pendingControlsAreIncomplete }
     func refreshServerFIFOAuthority() {

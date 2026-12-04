@@ -675,7 +675,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             submissionKey: key))
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
         indexAcceptedRun(receipt.runID, sessionID: sessionID,
-                         submissionKey: key)
+                         submissionKey: submissionKey)
         return receipt.runID
     }
 
