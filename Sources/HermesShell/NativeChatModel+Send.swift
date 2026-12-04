@@ -437,6 +437,19 @@ extension NativeChatModel {
         buffer = turn
         flush()
 
+        if pending.origin == .systemPlaceholder {
+            ChatAttachmentPlaceholderStore.shared.rememberLocal(
+                scope: displayScope,
+                sessionID: sessionID,
+                id: pending.id)
+            placeholderCandidates.append(PlaceholderCandidate(
+                localID: pending.id,
+                historyEnd: pending.historyEnd,
+                knownIDs: pending.knownIDs,
+                text: pending.text,
+                attachmentPaths: Set(pending.attachments.map(\.path))))
+        }
+
         let key = api.carriesRunSubmissionIdentity ? pending.submissionKey : nil
         do {
             let received: AdmittedRunReceipt
