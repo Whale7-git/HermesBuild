@@ -120,12 +120,14 @@ struct SessionRowContent: View {
     var completed = false
     var badge: String? = nil
     var highlight: String? = nil
+    var symbol: String? = nil
+    var symbolTint: Color? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: pinned ? "pin.fill" : "bubble.left.and.bubble.right")
+            Image(systemName: symbol ?? (pinned ? "pin.fill" : "bubble.left.and.bubble.right"))
                 .font(.caption.weight(.medium))
-                .foregroundStyle(selected ? AppTheme.accent : Color.secondary)
+                .foregroundStyle(symbolTint ?? (selected ? AppTheme.accent : Color.secondary))
                 .frame(width: 28, height: 32)
 
             VStack(alignment: .leading, spacing: 2) {

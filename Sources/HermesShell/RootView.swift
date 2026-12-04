@@ -64,6 +64,9 @@ struct RootView: View {
     @State private var homeSelectedModel: ModelOption?
     @State private var homeModelPickerOpen = false
     @State private var boundHomeDraft: (scope: String, store: ChatDraftStore)?
+    @AppStorage("chatReturnSends") private var homeReturnSends = true
+    @State private var homeComposing = false
+    @State private var homeStorageWarning = false
 
     private var textSelectionActive: Bool { !textSelectionOwners.isEmpty }
     private var browserAllInstances: Bool { browserRoute.last == .all }
@@ -568,19 +571,86 @@ struct RootView: View {
     private var homeComposer: some View {
         let scope = homeScope
         return Group {
-            HomeConversationComposer(text: $homeText, focused: $homeFocused,
-                isCurrentScope: { scope == app.historyInstanceID + "|" + app.historyAccountScope },
-                draftStore: homeDraftStore, modelLabel: homeSelectedModel?.label ?? "默认模型",
-                creating: app.creating, needsSetup: app.needsInstanceSetup,
-                onSubmit: { transferHomeDraft(sendImmediately: true) },
-                onChooseModel: { homeFocused = false; homeModelPickerOpen = true },
-                onAttach: { transferHomeDraft(sendImmediately: false) })
-                .id(scope)
+            VStack(alignment: .leading, spacing: 4) {
+                VStack(spacing: 0) {
+                    ChatDraftEditor(text: $homeText, focused: $homeFocused,
+                        editable: !app.creating && !app.needsInstanceSetup,
+                        returnSends: homeReturnSends, canSubmit: homeCanSubmit,
+                        onSubmit: submitHome, onComposition: { homeComposing = $0 })
+                        .frame(maxWidth: .infinity, minHeight: 30, alignment: .center)
+                        .padding(.horizontal, 15).padding(.top, 7).padding(.bottom, 1)
+                    HStack(spacing: 4) {
+                        Button { transferHomeDraft(sendImmediately: false) } label: {
+                            Image(systemName: "plus").font(.body.weight(.medium)).frame(width: 44, height: 44)
+                        }.foregroundStyle(.primary)
+                            .disabled(app.creating || app.needsInstanceSetup)
+                            .accessibilityLabel("添加附件")
+                        Spacer(minLength: 8)
+                        Button { homeFocused = false; homeModelPickerOpen = true } label: {
+                            HStack(spacing: 4) {
+                                Text(homeSelectedModel?.label ?? "默认模型").lineLimit(1)
+                                    .truncationMode(.middle)
+                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                            }.font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                                .frame(maxWidth: 148, minHeight: 44).contentShape(Rectangle())
+                        }.disabled(app.creating || app.needsInstanceSetup)
+                            .accessibilityLabel("选择首条消息的模型，当前\(homeSelectedModel?.label ?? "默认模型")")
+                        Button(action: submitHome) {
+                            Group {
+                                if app.creating { ProgressView().tint(AppTheme.onAction) }
+                                else { Image(systemName: "arrow.up").font(.headline.weight(.semibold)) }
+                            }.frame(width: 34, height: 34)
+                                .foregroundStyle(homeCanSubmit ? AppTheme.onAction : Color.secondary)
+                                .background(homeCanSubmit || app.creating
+                                    ? AppTheme.action : AppTheme.softFill, in: Circle())
+                                .frame(width: 44, height: 44).contentShape(Circle())
+                        }.disabled(!homeCanSubmit)
+                            .accessibilityLabel(app.creating ? "正在创建会话" : "发送首条消息")
+                    }.padding(.leading, 6).padding(.trailing, 7).padding(.bottom, 3)
+                }.background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 27, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 27, style: .continuous)
+                            .strokeBorder(AppTheme.hairline.opacity(0.6), lineWidth: 0.75)
+                            .allowsHitTesting(false)
+                    }
+                if homeStorageWarning {
+                    Text("首页草稿暂时无法保存到设备；离开前请复制内容。").font(.caption2)
+                        .foregroundStyle(AppTheme.warning).padding(.horizontal, 12)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }.padding(.horizontal, 12)
+                .task(id: homeText) {
+                    do { try await Task.sleep(nanoseconds: 450_000_000) } catch { return }
+                    guard !Task.isCancelled,
+                          scope == app.historyInstanceID + "|" + app.historyAccountScope else { return }
+                    homeStorageWarning = !homeDraftStore.save(homeText).succeeded
+                }
+                .onDisappear {
+                    if scope == app.historyInstanceID + "|" + app.historyAccountScope {
+                        homeStorageWarning = !homeDraftStore.save(homeText).succeeded
+                    }
+                }
+                .onChange(of: homeFocused) { _, focused in
+                    if !focused && scope == app.historyInstanceID + "|" + app.historyAccountScope {
+                        homeStorageWarning = !homeDraftStore.save(homeText).succeeded
+                    }
+                }
             if let error = app.homeSendError {
                 Text(error).font(.caption).foregroundStyle(AppTheme.warning)
                     .padding(.horizontal, 22).accessibilityIdentifier("home-send-error")
             }
         }
+    }
+
+    private var homeCanSubmit: Bool {
+        HomeTurnPolicy.canSubmit(text: homeText, creating: app.creating,
+            needsSetup: app.needsInstanceSetup) && !homeComposing
+    }
+
+    private func submitHome() {
+        guard homeCanSubmit else { return }
+        homeFocused = false
+        transferHomeDraft(sendImmediately: true)
     }
 
     @ViewBuilder private var homeModelPicker: some View {

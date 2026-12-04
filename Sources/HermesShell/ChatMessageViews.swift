@@ -924,70 +924,12 @@ struct ChatToolDetail: View {
             .accessibilityLabel("\(tool.name)，\(tool.isError ? "执行失败" : (tool.done ? "已完成" : (allowsRunning ? "执行中" : "状态未确认")))。\(expanded ? "收起" : "展开")详情")
 
             if expanded {
-                if let omitted = tool.uncachedArgsBytes {
-                    Text("工具参数未完整缓存（原始约 \(omitted) 字节）。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                if !tool.args.isEmpty {
-                    HStack {
-                        sectionLabel("参数")
-                        Spacer()
-                        Button("复制") { copied(tool.args) }
-                            .font(.caption2)
-                            .buttonStyle(.plain)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .accessibilityLabel(tool.uncachedArgsBytes == nil ? "复制工具参数" : "复制已缓存工具参数")
-                    }
-                    Text(String(tool.args.prefix(4000)))
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .lineLimit(8)
-                    Button(tool.uncachedArgsBytes == nil ? "查看完整参数" : "查看已缓存参数") {
-                        payload = ToolPayloadPresentation(title: tool.name + " · 参数",
-                            text: tool.args, omittedBytes: tool.uncachedArgsBytes)
-                    }
-                    .font(.caption).buttonStyle(.plain).foregroundStyle(AppTheme.accent)
-                    .frame(minHeight: 44, alignment: .leading)
-                }
-                if let omitted = tool.uncachedResultBytes {
-                    Text("本地没有完整缓存这项工具结果（原始约 \(omitted) 字节）。请联网刷新历史，重新加载这一项。")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
-                if !tool.result.isEmpty {
-                    HStack {
-                        sectionLabel("结果")
-                        Spacer()
-                        Button { copied(tool.result) } label: {
-                            Label("复制", systemImage: "doc.on.doc")
-                                .font(.caption2)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(tool.uncachedResultBytes == nil ? "复制工具结果" : "复制已缓存工具结果")
-                    }
-                    Text(String(tool.result.prefix(16000)))
-                        .font(.system(.caption, design: .monospaced))
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .lineLimit(20)
-                    Button(tool.uncachedResultBytes == nil ? "查看完整结果" : "查看已缓存结果") {
-                        payload = ToolPayloadPresentation(title: tool.name + " · 结果",
-                            text: tool.result, omittedBytes: tool.uncachedResultBytes)
-                    }
-                        .font(.caption)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(AppTheme.accent)
-                        .frame(minHeight: 44, alignment: .leading)
-                } else if tool.done && tool.uncachedResultBytes == nil {
-                    Text("执行结束；此接口未返回结果正文。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                payloadSection("参数", value: tool.args, omitted: tool.uncachedArgsBytes,
+                    limit: 4000, icon: "doc.text", titleSuffix: "参数")
+                payloadSection("结果", value: tool.result, omitted: tool.uncachedResultBytes,
+                    limit: 16000, icon: "doc.on.doc", titleSuffix: "结果")
+                if tool.result.isEmpty && tool.done && tool.uncachedResultBytes == nil {
+                    Text("执行结束；此接口未返回结果正文。").font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
@@ -998,8 +940,33 @@ struct ChatToolDetail: View {
     }
 
     private func sectionLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
+        Text(text).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func payloadSection(_ label: String, value: String, omitted: Int?,
+                                             limit: Int, icon: String, titleSuffix: String) -> some View {
+        if let omitted {
+            Text(label == "参数" ? "工具参数未完整缓存（原始约 \(omitted) 字节）。"
+                : "本地没有完整缓存这项工具结果（原始约 \(omitted) 字节）。请联网刷新历史，重新加载这一项。")
+                .font(.caption2).foregroundStyle(label == "参数" ? Color.secondary : Color.orange)
+        }
+        if !value.isEmpty {
+            HStack {
+                sectionLabel(label); Spacer()
+                Button { copied(value) } label: {
+                    Label("复制", systemImage: icon).font(.caption2)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel(omitted == nil ? "复制工具\(label)" : "复制已缓存工具\(label)")
+            }
+            Text(String(value.prefix(limit)))
+                .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                .lineSpacing(3).textSelection(.enabled).lineLimit(label == "参数" ? 8 : 20)
+            Button(omitted == nil ? "查看完整\(titleSuffix)" : "查看已缓存\(titleSuffix)") {
+                payload = ToolPayloadPresentation(title: "\(tool.name) · \(titleSuffix)",
+                    text: value, omittedBytes: omitted)
+            }.font(.caption).buttonStyle(.plain).foregroundStyle(AppTheme.accent)
+                .frame(minHeight: 44, alignment: .leading)
+        }
     }
 }

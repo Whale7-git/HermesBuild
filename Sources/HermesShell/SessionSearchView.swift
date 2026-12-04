@@ -27,15 +27,15 @@ struct SessionRefreshList<Content: View>: View {
                 case .interacting: onUserScroll?(.interacting)
                 case .decelerating: onUserScroll?(.decelerating)
                 case .idle: onUserScroll?(.idle)
-                default: break // tracking and programmatic animations do not claim ownership
+                default: break
                 }
             }
             .scrollBounceBehavior(.always, axes: .vertical)
-            .scrollDismissesKeyboard(.interactively)
-            .refreshable { await refresh() }
+            .scrollDismissesKeyboard(.interactively).refreshable { await refresh() }
         } else {
             List {
-                content.listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                content.listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
             .listStyle(.plain).listRowSpacing(4).scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0).scrollBounceBehavior(.always, axes: .vertical)
@@ -51,7 +51,6 @@ struct SessionRefreshList<Content: View>: View {
     let onSelect: (SessionSummary) -> Void
     @ObservedObject var app: AppState
     @ObservedObject var model: SessionSearchModel
-
     private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var searchesFullHistory: Bool { app.api.capabilities.searchesFullBody }
 
@@ -75,14 +74,12 @@ struct SessionRefreshList<Content: View>: View {
                     ForEach(model.hits) { hit in
                         SessionRowContainer(showsSeparator: hit.id != model.hits.last?.id) {
                             Button { onSelect(hit.session) } label: {
-                                SessionRowContent(title: hit.session.displayTitle,
-                                    preview: hit.preview, date: hit.session.updatedDate,
-                                    pinned: hit.session.pinned == true,
+                                SessionRowContent(title: hit.session.displayTitle, preview: hit.preview,
+                                    date: hit.session.updatedDate, pinned: hit.session.pinned == true,
                                     running: hit.session.isStreaming == true,
                                     completed: app.completedSessionIDs.contains(hit.session.sessionId),
                                     badge: badge(for: hit), highlight: needle)
-                                    .padding(.horizontal, 12)
-                                    .accessibilityLabel(searchRowLabel(for: hit))
+                                    .padding(.horizontal, 12).accessibilityLabel(searchRowLabel(for: hit))
                             }.buttonStyle(.plain)
                         }
                     }
@@ -94,24 +91,19 @@ struct SessionRefreshList<Content: View>: View {
         .onDisappear { model.cancel() }
     }
 
-    @ViewBuilder
-    private var searchStatus: some View {
+    @ViewBuilder private var searchStatus: some View {
         if model.loading && model.hits.isEmpty {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text("正在搜索…").font(.subheadline).foregroundStyle(.secondary)
-            }
-            .padding(24)
+            }.padding(24)
         }
         if let error = model.errorText {
             VStack(alignment: .leading, spacing: 12) {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .font(.footnote).foregroundStyle(.orange)
-                Button("重试搜索") {
-                    Task { await model.refresh(query: query, scope: scope, service: service) }
-                }.frame(minHeight: 44)
-            }
-            .padding(24)
+                Label(error, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
+                Button("重试搜索") { Task { await model.refresh(query: query, scope: scope, service: service) } }
+                    .frame(minHeight: 44)
+            }.padding(24)
         }
     }
 
@@ -133,7 +125,6 @@ struct SessionRefreshList<Content: View>: View {
         if app.completedSessionIDs.contains(hit.session.sessionId) { label = label + Text("，有新回复") }
         return label
     }
-
     private func search() { model.update(query: query, scope: scope, service: service) }
 }
 
@@ -150,21 +141,18 @@ struct SessionRefreshList<Content: View>: View {
                 ForEach(model.sessions) { session in
                     SessionRowContainer(showsSeparator: session.id != model.sessions.last?.id) {
                         Button { onSelect(session) } label: {
-                            SessionRowContent(title: session.displayTitle,
-                                preview: archivePreview(for: session), date: session.updatedDate,
-                                pinned: session.pinned == true)
+                            SessionRowContent(title: session.displayTitle, preview: archivePreview(session),
+                                date: session.updatedDate, pinned: session.pinned == true)
                                 .padding(.horizontal, 12)
                         }.buttonStyle(.plain)
                     }
                     .contextMenu { Button("恢复到会话列表", systemImage: "arrow.uturn.backward") { restore(session) } }
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button("恢复", systemImage: "arrow.uturn.backward") { restore(session) }.tint(AppTheme.accent)
-                    }
-                    .accessibilityAction(named: "恢复") { restore(session) }
+                    }.accessibilityAction(named: "恢复") { restore(session) }
                 }
-                if model.loading {
-                    ProgressView("正在读取归档…").font(.footnote).padding(24)
-                } else {
+                if model.loading { ProgressView("正在读取归档…").font(.footnote).padding(24) }
+                else {
                     if let error = model.errorText {
                         Label(error, systemImage: "exclamationmark.circle").font(.footnote)
                             .foregroundStyle(.orange).padding(.horizontal, 24).padding(.top, 12)
@@ -188,14 +176,13 @@ struct SessionRefreshList<Content: View>: View {
         .onDisappear { model.reset() }
     }
 
-    private func archivePreview(for session: SessionSummary) -> String? {
+    private func archivePreview(_ session: SessionSummary) -> String? {
         if let text = session.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             return text
         }
         let count = session.messageCount ?? 0
         return count > 0 ? "\(count) 条消息" : nil
     }
-
     private func restore(_ session: SessionSummary) {
         Task {
             await app.restore(sessionID: session.sessionId)

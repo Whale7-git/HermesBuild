@@ -35,13 +35,9 @@ struct AddInstanceView: View {
                 Section {
                     TextField("实例名称", text: $name)
                     TextField("https://网关地址:8642", text: $baseURL)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
                 } header: { Text("地址") }
-                  footer: {
-                    Text("填写 Hermes Gateway 的地址和端口。")
-                }
+                  footer: { Text("填写 Hermes Gateway 的地址和端口。") }
 
                 if !legacyConnection {
                     Section {
@@ -63,26 +59,19 @@ struct AddInstanceView: View {
 
                 }
 
-                if let errorText {
-                    Section {
-                        Text(errorText).font(.caption).foregroundStyle(AppTheme.danger)
-                    }
-                }
+                if let errorText { Section { Text(errorText).font(.caption).foregroundStyle(AppTheme.danger) } }
             }
-            .navigationTitle(editingID == nil ? "添加实例" : "编辑实例")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(editingID == nil ? "添加实例" : "编辑实例").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { saveTask?.cancel(); onClose() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "正在验证…" : (editingID == nil ? "添加" : "保存")) { submit() }
-                        .fontWeight(.medium)
-                        .disabled(saving || legacyConnection)
+                        .fontWeight(.medium).disabled(saving || legacyConnection)
                 }
             }
-        }
-        .interactiveDismissDisabled(saving)
+        }.interactiveDismissDisabled(saving)
     }
 
     private func submit() {
@@ -104,8 +93,7 @@ struct AddInstanceView: View {
             }
             return
         }
-        let result = app.addInstance(name: name, url: baseURL, backend: .gateway,
-                                     apiKey: apiKey, webuiBaseURL: "")
+        let result = app.addInstance(name: name, url: baseURL, backend: .gateway, apiKey: apiKey, webuiBaseURL: "")
         switch result {
         case .success: onClose()
         case .failure(let message): errorText = message

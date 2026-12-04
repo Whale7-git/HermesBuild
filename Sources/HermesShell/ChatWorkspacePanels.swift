@@ -130,9 +130,8 @@ struct ChatTaskPanel: View {
         NavigationStack {
             List {
                 Section("当前会话") {
-                    Label(presentation.title,
-                          systemImage: presentation.showsProgress ? "waveform"
-                          : (presentation.showsWarning ? "exclamationmark.circle" : "bubble.left"))
+                    Label(presentation.title, systemImage: presentation.showsProgress ? "waveform"
+                        : (presentation.showsWarning ? "exclamationmark.circle" : "bubble.left"))
                     if model.pendingApproval != nil {
                         Label("需要你确认后继续；请回聊天页处理审批。", systemImage: "hand.raised")
                             .foregroundStyle(AppTheme.warning)
@@ -160,24 +159,17 @@ struct ChatTaskPanel: View {
                 }
                 Section {
                     HStack(spacing: 8) {
-                        Text("总计 \(counts.total)")
-                        Spacer(minLength: 0)
-                        Text("完成 \(counts.finished)")
+                        Text("总计 \(counts.total)"); Spacer(minLength: 0); Text("完成 \(counts.finished)")
                         Text("失败 \(counts.failed)")
                             .foregroundStyle(counts.failed > 0 ? AppTheme.warning : Color.secondary)
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     if counts.active > 0 || counts.unresolved > 0 {
                         Text("执行中 \(counts.active) · 状态未确认 \(counts.unresolved)")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Picker("工具状态", selection: $toolFilter) {
-                        ForEach(ChatTaskToolFilter.allCases) { kind in
-                            Text(kind.title).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                        ForEach(ChatTaskToolFilter.allCases) { Text($0.title).tag($0) }
+                    }.pickerStyle(.segmented)
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("搜索工具名称或 ID", text: $toolQuery)
@@ -251,12 +243,10 @@ struct ChatTaskPanel: View {
                     matchingTools = snapshot.matching(filter: toolFilter, query: toolQuery)
                 }
             }
-            .onChange(of: toolFilter) { _, _ in updateToolFilter() }
-            .onChange(of: toolQuery) { _, _ in updateToolFilter() }
-            .navigationTitle("任务与消息队列").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                Button("完成") { dismiss() }
-            } }
+                    .onChange(of: toolFilter) { _, _ in updateToolFilter() }
+                    .onChange(of: toolQuery) { _, _ in updateToolFilter() }
+                    .navigationTitle("任务与消息队列").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
     }
     private func updateToolFilter() {
@@ -297,17 +287,17 @@ struct ChatConversationInfo: View {
                             baseURL: baseURL, sessionID: sessionID, authorization: authorization,
                             imageRatios: ratios, imageRatioScope: scope)
                     }
-                    Button { onPanel(.attachments(1)) } label: { Label("图片", systemImage: "photo.on.rectangle") }
-                    Button { onPanel(.attachments(2)) } label: { Label("文件", systemImage: "doc") }
-                    Button { onPanel(.attachments(0)) } label: { Label("所有会话附件", systemImage: "paperclip") }
+                    menuButton("图片", symbol: "photo.on.rectangle", panel: .attachments(1))
+                    menuButton("文件", symbol: "doc", panel: .attachments(2))
+                    menuButton("所有会话附件", symbol: "paperclip", panel: .attachments(0))
                 } header: { Text("图片与文件") }
                   footer: { Text("仅展示已载入历史中的附件；附件页可主动加载更早记录并定位到原消息。") }
                 Section("浏览") {
-                    Button(action: onFind) { Label("在当前会话查找", systemImage: "magnifyingglass") }
-                    Button { onPanel(.navigation) } label: { Label("消息导航", systemImage: "list.bullet.rectangle") }
+                    Button("在当前会话查找", systemImage: "magnifyingglass", action: onFind)
+                    Button("消息导航", systemImage: "list.bullet.rectangle") { onPanel(.navigation) }
                         .disabled(model.transcript.messages.allSatisfy { $0.role != "user" })
-                    Button { onPanel(.usage) } label: { Label("上下文与用量", systemImage: "chart.bar") }
-                    Button { onPanel(.task) } label: { Label("任务与消息队列", systemImage: "waveform") }
+                    menuButton("上下文与用量", symbol: "chart.bar", panel: .usage)
+                    menuButton("任务与消息队列", symbol: "waveform", panel: .task)
                 }
                 Section {
                     Button { onExport(false) } label: { Label("导出已加载内容", systemImage: "square.and.arrow.up") }
@@ -329,4 +319,7 @@ struct ChatConversationInfo: View {
         }
     }
     private func refreshCatalog() { catalog = AttachmentCatalog.entries(model.transcript.messages) }
+    private func menuButton(_ title: String, symbol: String, panel: ChatPanel) -> some View {
+        Button(title, systemImage: symbol) { onPanel(panel) }
+    }
 }

@@ -67,26 +67,10 @@ struct SessionTaskCenterView: View {
     @ViewBuilder private func taskRow(_ summary: SessionTaskSummary, acknowledgeable: Bool) -> some View {
         if let session = sessionsByID[summary.sessionID] {
             HStack(alignment: .top, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: summary.icon)
-                        .foregroundStyle(summary.needsAttention ? AppTheme.warning : AppTheme.accent)
-                        .frame(width: 36, height: 36)
-                        .background(AppTheme.softFill,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(session.displayTitle).font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary).lineLimit(2)
-                        Text(summary.detail).font(.caption)
-                            .foregroundStyle(summary.needsAttention ? AppTheme.warning : Color.secondary)
-                        if let date = session.updatedDate {
-                            Text(ChatPresentation.shortAge(date)).font(.caption2.monospacedDigit())
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                }
-                .frame(minHeight: 64).contentShape(Rectangle())
+                SessionRowContent(title: session.displayTitle, date: session.updatedDate,
+                    running: summary.isRunning, task: summary, badge: summary.title,
+                    symbol: summary.icon,
+                    symbolTint: summary.needsAttention ? AppTheme.warning : AppTheme.accent)
                 .onTapGesture { onSelect(session) }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(session.displayTitle)，\(summary.title)，\(summary.detail)")

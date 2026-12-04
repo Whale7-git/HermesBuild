@@ -79,10 +79,11 @@ struct SessionListPane: View {
         VStack(spacing: 0) {
             header
             if !selecting || showsSearch || searching { searchField.disabled(selecting) }
-            if mode == .drawer && app.instances.count > 1 { instanceStrip }
+            if mode == .drawer && app.instances.count > 1 {
+                instanceMenu.padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 4)
+            }
             if !selecting && !searching && !searchFocused { quickActions }
             if selecting { selectionToolbar }
-            else if !searching && (filterPinnedOnly || showArchived) { filterRow }
             sessionContent
         }
         .frame(maxWidth: 640).frame(maxWidth: .infinity)
@@ -303,7 +304,7 @@ struct SessionListPane: View {
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(mode == .drawer ? "Hermes" : "对话").font(.title2.weight(.semibold)).tracking(-0.5)
-                if mode != .drawer || app.instances.count <= 1 { instanceMenu }
+                if !(mode == .drawer && app.instances.count > 1) { instanceMenu }
             }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
             Button(action: onNew) {
                 if app.creating { ProgressView().controlSize(.small).frame(width: 44, height: 44) }
@@ -362,59 +363,13 @@ struct SessionListPane: View {
                 toggleSelecting()
             }
             Divider()
+            Button(action: presentTaskCenter) {
+                Label("本实例任务中心", systemImage: "list.bullet.clipboard")
+            }
             Button("刷新对话", systemImage: "arrow.clockwise") { Task { await refreshCurrentList() } }
                 .disabled(refreshing)
             Button("设置", systemImage: "gearshape", action: onSettings)
         } label: { ChromeIcon(symbol: "ellipsis") }.accessibilityLabel("对话筛选与管理")
-    }
-
-    private func compactInstanceName(_ name: String) -> String {
-        guard let url = URLComponents(string: name), let host = url.host?.lowercased() else { return name }
-        let parts = host.split(separator: ".")
-        guard parts.count >= 3 else { return name }
-        let prefix = String(parts[0])
-        if prefix == "hermes-api", parts.count >= 4, let n = Int(parts[1]), n > 0 { return "\(n) 号" }
-        if prefix.hasPrefix("hermes-api-"), let n = Int(prefix.dropFirst(11)), n > 0 { return "\(n) 号" }
-        return name
-    }
-
-    private var instanceStrip: some View {
-        GeometryReader { geometry in
-            let widths = app.instances.map {
-                CGFloat(ChatDrawerRailLayout.readableChipWidth(for: compactInstanceName($0.name)))
-            }
-            ScrollViewReader { reader in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 7) {
-                        ForEach(Array(app.instances.enumerated()), id: \.element.id) { index, instance in
-                            Button {
-                                if index != app.activeIndex { app.switchTo(index) }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: index == app.activeIndex
-                                        ? "checkmark.circle.fill" : "server.rack").font(.caption2)
-                                    Text(compactInstanceName(instance.name))
-                                        .font(.caption.weight(index == app.activeIndex ? .semibold : .medium))
-                                        .lineLimit(1).truncationMode(.middle)
-                                }.foregroundStyle(index == app.activeIndex ? AppTheme.onAction : Color.primary)
-                                    .frame(width: widths[index], height: 44)
-                                    .background(index == app.activeIndex ? AppTheme.action : AppTheme.surface,
-                                        in: Capsule()).contentShape(Capsule())
-                            }.buttonStyle(.plain).id(instance.id)
-                                .accessibilityLabel("Hermes 实例：\(instance.name)")
-                                .accessibilityValue(index == app.activeIndex ? "当前实例" : "点击切换")
-                        }
-                    }.padding(.horizontal, AppTheme.pagePadding)
-                }.onAppear { reader.scrollTo(app.active.id, anchor: .center) }
-                    .onChange(of: app.active.id) { _, id in
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
-                            reader.scrollTo(id, anchor: .center)
-                        }
-                    }.onChange(of: geometry.size.width) { _, _ in
-                        reader.scrollTo(app.active.id, anchor: .center)
-                    }
-            }
-        }.frame(height: 44).padding(.top, 2).padding(.bottom, 4)
     }
 
     private var quickActions: some View {
@@ -433,23 +388,6 @@ struct SessionListPane: View {
                     }
                 }
             }
-            Button(action: presentTaskCenter) {
-                let summaries = app.visibleTaskSummaries
-                let attention = summaries.filter(\.needsAttention).count
-                HStack(spacing: 8) {
-                    Image(systemName: attention > 0 ? "exclamationmark.circle.fill" : "list.bullet.clipboard")
-                        .foregroundStyle(attention > 0 ? AppTheme.warning : Color.secondary)
-                    Text(attention > 0 ? "本实例 · \(attention) 项待处理" : "本实例任务中心")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    if !summaries.isEmpty {
-                        Text("\(summaries.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.accessibilityLabel("本实例任务中心，查看运行及待处理会话")
         }.foregroundStyle(.primary).buttonStyle(.plain)
             .padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 4)
     }
@@ -513,20 +451,6 @@ struct SessionListPane: View {
         query = ""; searchFocused = false; showsSearch = false; searchModel.cancel()
     }
 
-    private var filterRow: some View {
-        HStack(spacing: 6) {
-            chip("全部", active: !filterPinnedOnly && !showArchived) { resetFilters() }
-            chip("置顶", active: filterPinnedOnly && !showArchived) {
-                filterPinnedOnly = true; showArchived = false
-            }
-            if supportsArchive {
-                chip("归档", active: showArchived) { showArchived = true; filterPinnedOnly = false }
-            }
-            Spacer(minLength: 0)
-            if app.loadingSessions { ProgressView().controlSize(.small) }
-        }.padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 4)
-    }
-
     private var selectionToolbar: some View {
         HStack(spacing: 8) {
             selectionTextButton(allVisibleSelected ? "取消全选" : "全选（\(filtered.count)）",
@@ -547,16 +471,6 @@ struct SessionListPane: View {
                 .padding(.horizontal, 16).frame(height: 32).background(AppTheme.softFill, in: Capsule())
                 .frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(label).accessibilityHint(hint)
-    }
-
-    private func chip(_ text: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(text).font(.caption.weight(active ? .semibold : .regular))
-                .foregroundStyle(active ? AppTheme.onAction : Color.secondary)
-                .padding(.horizontal, 16).frame(height: 32)
-                .background(active ? AppTheme.action : Color.clear, in: Capsule())
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func warningLine(_ text: String, symbol: String, id: String) -> some View {
@@ -587,8 +501,7 @@ struct SessionListPane: View {
         ForEach(list) { session in
             SessionRowContainer(showsSeparator: mode == .page && session.id != list.last?.id) {
                 Button { selecting ? toggleSelection(session) : onSelect(session) } label: {
-                    selecting ? AnyView(row(session)) : AnyView(
-                        mode == .drawer ? AnyView(drawerRow(session)) : AnyView(row(session)))
+                    row(session)
                 }.buttonStyle(.plain).contextMenu { menu(for: session) }
                     .accessibilityAction(named: "选择") { toggleSelection(session) }
             }
@@ -601,28 +514,6 @@ struct SessionListPane: View {
                 }.tint(.orange)
             }
         }
-    }
-
-    private func drawerRow(_ session: SessionSummary) -> some View {
-        let selected = session.sessionId == selectedID
-        let task = app.taskSummary(for: session.sessionId)
-        return HStack(spacing: 9) {
-            Text(session.displayTitle).font(.subheadline.weight(selected ? .semibold : .regular))
-                .foregroundStyle(.primary).lineLimit(1)
-            Spacer(minLength: 6)
-            if session.isStreaming == true || task != nil {
-                Circle().fill(task?.needsAttention == true ? AppTheme.warning : AppTheme.success)
-                    .frame(width: 6, height: 6)
-            }
-            if session.pinned == true {
-                Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
-            }
-        }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-            .background(selected ? AppTheme.softFill : Color.clear,
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .padding(.horizontal, 12).contentShape(Rectangle())
-            .accessibilityLabel(session.displayTitle)
-            .accessibilityValue(selected ? "当前会话" : (session.pinned == true ? "已置顶" : ""))
     }
 
     private func row(_ session: SessionSummary) -> some View {

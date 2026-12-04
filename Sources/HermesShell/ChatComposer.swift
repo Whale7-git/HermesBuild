@@ -118,9 +118,7 @@ struct ChatComposer: View {
             if readOnly && !quietReadOnlyNotice { readOnlyNotice }
             else if !readOnly && readOnlyMessage != nil && !quietReadOnlyNotice { readOnlyNotice }
             inputCard
-        }
-        .background(AppTheme.canvas)
-        .animation(nil, value: text)
+        }.background(AppTheme.canvas).animation(nil, value: text)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
         .sensoryFeedback(.impact(weight: .light), trigger: stopTick)
         .task(id: persistedText) {
@@ -128,11 +126,7 @@ struct ChatComposer: View {
             do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
             guard !Task.isCancelled, canPersistDraft() else { return }
             let result = draftStore.save(persistedText)
-            if result.succeeded {
-                onLocalWriteSuccess()
-            } else {
-                onPersistenceResult(result)
-            }
+            result.succeeded ? onLocalWriteSuccess() : onPersistenceResult(result)
         }
         .onChange(of: draftSync.token) { _, _ in applyDraftSync() }
         .onChange(of: insertion.token) { _, _ in applyInsertion() }
@@ -143,9 +137,7 @@ struct ChatComposer: View {
             caretOffset = (next as NSString).length
             if let draftStore, canPersistDraft() { report(draftStore.save(next)) }
         }
-        .onDisappear {
-            if let draftStore, canPersistDraft() { report(draftStore.save(persistedText)) }
-        }
+        .onDisappear { if let draftStore, canPersistDraft() { report(draftStore.save(persistedText)) } }
         .onChange(of: readOnly) { _, value in
             if value { composing = false }
         }
@@ -194,12 +186,9 @@ struct ChatComposer: View {
         HStack(spacing: 8) {
             Image(systemName: loading || preparingSubmission ? "clock" : "info.circle")
             Text(readOnlyMessage ?? (loading ? "正在读取会话…" : "此会话只读"))
-        }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.top, 6)
+        }.font(.footnote).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .padding(.horizontal, 16).padding(.top, 6)
     }
 
     private var commandSuggestions: [ChatSlashCommand.Suggestion] {
@@ -229,45 +218,33 @@ struct ChatComposer: View {
                 Spacer(minLength: 4)
                 Text(pressure.severity == .critical ? "压缩" : "查看")
                     .font(.caption.weight(.medium))
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
             }
-            .frame(minHeight: 36)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(pressure.severity == .critical ? AppTheme.warning : Color.secondary)
-        .padding(.horizontal, 16)
-        .accessibilityLabel(pressure.message)
-        .accessibilityHint(pressure.severity == .critical ? "在输入框插入压缩命令" : "查看上下文用量")
+            .frame(minHeight: 36).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(pressure.severity == .critical
+            ? AppTheme.warning : Color.secondary).padding(.horizontal, 16)
+            .accessibilityLabel(pressure.message)
+            .accessibilityHint(pressure.severity == .critical ? "在输入框插入压缩命令" : "查看上下文用量")
     }
 
     private var inputCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !readOnly || showsAttachments, let attachments {
                 attachments
-                    .font(.footnote)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 7)
-                    .padding(.bottom, 4)
-                Rectangle().fill(AppTheme.hairline).frame(height: 0.5)
-                    .padding(.horizontal, 12)
+                    .font(.footnote).padding(.horizontal, 12).padding(.top, 7).padding(.bottom, 4)
+                Rectangle().fill(AppTheme.hairline).frame(height: 0.5).padding(.horizontal, 12)
             }
             if let quoteReference {
                 HStack(alignment: .top, spacing: 9) {
                     RoundedRectangle(cornerRadius: 2)
                         .fill(AppTheme.accent).frame(width: 3)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("引用 \(quoteReference.author)")
-                            .font(.caption.weight(.semibold))
+                        Text("引用 \(quoteReference.author)").font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         Button {
                             quoteExpanded.toggle()
                         } label: {
-                            Text(quoteReference.preview)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                            Text(quoteReference.preview).font(.footnote).foregroundStyle(.secondary)
                                 .lineLimit(quoteExpanded ? 8 : 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
@@ -282,20 +259,16 @@ struct ChatComposer: View {
                         quoteExpanded = false
                         if let draftStore, canPersistDraft() { report(draftStore.save(persistedText)) }
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                        Image(systemName: "xmark").font(.caption.weight(.semibold))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .disabled(preparingSubmission)
                     .accessibilityLabel("移除引用")
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 2)
+                .padding(.horizontal, 12).padding(.vertical, 2)
                 .background(AppTheme.softFill, in: RoundedRectangle(cornerRadius: AppTheme.radiusQuote))
-                .padding(.horizontal, 11)
-                .padding(.top, 7)
+                .padding(.horizontal, 11).padding(.top, 7)
             }
             if !commandSuggestions.isEmpty {
                 slashCommandMenu
@@ -309,14 +282,11 @@ struct ChatComposer: View {
                                     if caretOffset != offset { caretOffset = offset }
                                 },
                                 commandInsertion: commandInsertion)
-                    .opacity(readOnly ? 0.6 : 1)
-                    .frame(maxWidth: .infinity, minHeight: 30, alignment: .center)
+                    .opacity(readOnly ? 0.6 : 1).frame(maxWidth: .infinity, minHeight: 30, alignment: .center)
                     .padding(.vertical, 1)
 
             }
-            .padding(.horizontal, 13)
-            .padding(.top, 5)
-            .padding(.bottom, 0)
+            .padding(.horizontal, 13).padding(.top, 5).padding(.bottom, 0)
 
             if ChatComposerActionPolicy.showsActionRail(readOnly: readOnly, running: running) {
                 HStack(alignment: .center,
@@ -330,13 +300,10 @@ struct ChatComposer: View {
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .minimumScaleFactor(0.85)
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 10, weight: .semibold))
+                                Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
                             }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: 114, minHeight: 44)
-                            .contentShape(Rectangle())
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            .frame(maxWidth: 114, minHeight: 44).contentShape(Rectangle())
                         }
                         .disabled(preparingSubmission)
                         .layoutPriority(-1)
@@ -358,10 +325,8 @@ struct ChatComposer: View {
                         if ChatComposerActionPolicy.reservesSendSlot(
                             running: running, sendEnabled: sendEnabled,
                             hasReadyAttachments: hasReadyAttachments || preparingSubmission) {
-                            Color.clear.frame(width: AppTheme.minimumTouchSize,
-                                              height: AppTheme.minimumTouchSize)
-                                .accessibilityHidden(true)
-                                .allowsHitTesting(false)
+                            Color.clear.frame(width: AppTheme.minimumTouchSize, height: AppTheme.minimumTouchSize)
+                                .accessibilityHidden(true).allowsHitTesting(false)
                         }
                     } else {
                         Spacer(minLength: 0)
@@ -377,22 +342,18 @@ struct ChatComposer: View {
                         }
                     }
                 }
-                .padding(.leading, 5)
-                .padding(.trailing, 7)
-                .padding(.bottom, 2)
+                .padding(.leading, 5).padding(.trailing, 7).padding(.bottom, 2)
             }
         }
-        .background(AppTheme.surface,
-                    in: RoundedRectangle(cornerRadius: AppTheme.radiusComposer, style: .continuous))
+        .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: AppTheme.radiusComposer,
+            style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: AppTheme.radiusComposer, style: .continuous)
                 .strokeBorder(focused && !readOnly ? AppTheme.accent.opacity(0.26)
                               : AppTheme.hairline.opacity(0.6), lineWidth: 0.75)
                 .allowsHitTesting(false)
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 5)
+        .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 5)
     }
 
     private var slashCommandMenu: some View {

@@ -177,6 +177,57 @@ private final class AttachmentInteractionController: ObservableObject {
     }
 }
 
+private struct AttachmentInteractionHost: ViewModifier {
+    @ObservedObject var interaction: AttachmentInteractionController
+    let scope: String
+    let accountScope: String
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { interaction.activate(scope: scope) }
+            .onChange(of: scope) { _, next in interaction.activate(scope: next) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background, interaction.state.pending != nil { interaction.retire() }
+                else if phase == .active { interaction.activate(scope: scope) }
+            }
+            .onDisappear { interaction.retire() }
+            .sheet(item: $interaction.presentation) { route in
+                switch route.intent {
+                case .image:
+                    NavigationStack {
+                        HistoryAttachmentGallery(items: route.images.isEmpty ? [route.item] : route.images,
+                            selectedID: route.item.id, baseURL: route.baseURL, sessionID: route.sessionID,
+                            authorization: route.authorization, accountScope: accountScope)
+                            .background(AttachmentLifetimeKeeper(lifetime: route.lifetime)
+                                .frame(width: 0, height: 0))
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                                Button("完成") { interaction.requestDismissal(id: route.id) }
+                            } }
+                    }
+                case .preview:
+                    if let url = route.localURL {
+                        NavigationStack {
+                            AttachmentQuickLook(url: url, lifetime: route.lifetime)
+                                .navigationTitle(route.item.label)
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar { ToolbarItem(placement: .confirmationAction) {
+                                    Button("完成") { interaction.requestDismissal(id: route.id) }
+                                } }
+                        }
+                    }
+                case .share:
+                    if let url = route.localURL {
+                        ShareSheet(items: [url], lifetime: route.lifetime) {
+                            interaction.requestDismissal(id: route.id)
+                        }.presentationDetents([.medium, .large])
+                    }
+                }
+            }
+    }
+}
+
 struct AttachmentStrip: View {
     let paths: [String]
     let name: String
@@ -213,13 +264,11 @@ struct AttachmentStrip: View {
                                         }
                                         .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                    .buttonStyle(.plain).clipShape(RoundedRectangle(cornerRadius: 12))
                                     .accessibilityLabel("查看全部\(images.count)张图片，从第4张开始")
                                     .accessibilityHint("打开图集，还有\(images.count - 4)张图片")
                                 }
-                            }
-                            .accessibilityHint(covered ? "" : "打开图集")
+                            }.accessibilityHint(covered ? "" : "打开图集")
                     }
                 }
             }
@@ -231,44 +280,8 @@ struct AttachmentStrip: View {
                 }
             }
         }
-        .onAppear { interaction.activate(scope: scope) }
-        .onChange(of: scope) { _, next in interaction.activate(scope: next) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background, interaction.state.pending != nil { interaction.retire() }
-            else if phase == .active { interaction.activate(scope: scope) }
-        }
-        .onDisappear { interaction.retire() }
-        .sheet(item: $interaction.presentation) { route in
-            switch route.intent {
-            case .image:
-                NavigationStack {
-                    HistoryAttachmentGallery(items: route.images.isEmpty ? [route.item] : route.images,
-                        selectedID: route.item.id, baseURL: route.baseURL, sessionID: route.sessionID,
-                        authorization: route.authorization, accountScope: imageRatioScope)
-                        .background(AttachmentLifetimeKeeper(lifetime: route.lifetime).frame(width: 0, height: 0))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { interaction.requestDismissal(id: route.id) }
-                        } }
-                }
-            case .preview:
-                if let url = route.localURL {
-                    NavigationStack {
-                        AttachmentQuickLook(url: url, lifetime: route.lifetime)
-                            .navigationTitle(route.item.label)
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { interaction.requestDismissal(id: route.id) }
-                            } }
-                    }
-                }
-            case .share:
-                if let url = route.localURL {
-                    ShareSheet(items: [url], lifetime: route.lifetime) { interaction.requestDismissal(id: route.id) }
-                        .presentationDetents([.medium, .large])
-                }
-            }
-        }
+        .modifier(AttachmentInteractionHost(interaction: interaction, scope: scope,
+            accountScope: imageRatioScope))
     }
 
     private func imageTile(_ item: HistoryAttachment, tile: Bool) -> some View {
@@ -461,32 +474,8 @@ struct AttachmentMediaGrid: View {
                     }
             }
         }
-        .onAppear { interaction.activate(scope: scope) }
-        .onChange(of: scope) { _, next in interaction.activate(scope: next) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background, interaction.state.pending != nil { interaction.retire() }
-            else if phase == .active { interaction.activate(scope: scope) }
-        }
-        .onDisappear { interaction.retire() }
-        .sheet(item: $interaction.presentation) { route in
-            if route.intent == .image {
-                NavigationStack {
-                    HistoryAttachmentGallery(
-                        items: route.images.isEmpty ? [route.item] : route.images,
-                        selectedID: route.item.id, baseURL: route.baseURL,
-                        sessionID: route.sessionID, authorization: route.authorization,
-                        accountScope: accountScope)
-                        .background(AttachmentLifetimeKeeper(lifetime: route.lifetime)
-                            .frame(width: 0, height: 0))
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("完成") { interaction.requestDismissal(id: route.id) }
-                            }
-                        }
-                }
-            }
-        }
+        .modifier(AttachmentInteractionHost(interaction: interaction, scope: scope,
+            accountScope: accountScope))
     }
 
     private func open(_ item: HistoryAttachment) {

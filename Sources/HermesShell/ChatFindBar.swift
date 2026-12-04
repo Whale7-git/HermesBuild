@@ -17,6 +17,7 @@ struct ChatFindBar: View {
     let onLoadOlder: () -> Void
     let onReturnToOrigin: () -> Void
     let onClose: () -> Void
+    var compact = false
     @FocusState private var focused: Bool
     @State private var lastAnnouncement = ""
 
@@ -44,7 +45,7 @@ struct ChatFindBar: View {
             HStack(spacing: 2) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary).padding(.leading, 12)
-                TextField("查找已加载的正文", text: $query)
+                TextField(compact ? "在回答中查找" : "查找已加载的正文", text: $query)
                     .font(.subheadline).focused($focused)
                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                     .submitLabel(.search).onSubmit { focused = false; onStep(0) }
@@ -62,29 +63,28 @@ struct ChatFindBar: View {
                     Image(systemName: "xmark").frame(width: 44, height: 44)
                 }.accessibilityLabel("关闭会话内查找")
             }
-            Text(detail)
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                .frame(height: 18, alignment: .leading)
+            if !compact {
+                Text(detail)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(height: 18, alignment: .leading).padding(.horizontal, 12)
+                    .accessibilityLabel(queryTooLong ? detail : "搜索范围为已加载消息。" + detail)
+                HStack(spacing: 8) {
+                    if loadingOlder { ProgressView().controlSize(.small) }
+                    Button(action: { focused = false; onLoadOlder() }) {
+                        Label(olderLimitReached ? "已达历史上限" : "查找更早历史",
+                            systemImage: "clock.arrow.circlepath").font(.caption.weight(.medium))
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(!hasQuery || queryTooLong || !canLoadOlder || loadingOlder)
+                    .accessibilityHint(olderLimitReached ? "已达本地历史窗口上限" : "读取一页更早历史并继续查找")
+                    Spacer(minLength: 0)
+                    Button(action: { focused = false; onReturnToOrigin() }) {
+                        Label("返回原位置", systemImage: "bookmark").font(.caption.weight(.medium))
+                            .frame(minHeight: 44)
+                    }.disabled(!canReturnToOrigin)
+                }
                 .padding(.horizontal, 12)
-                .accessibilityLabel(queryTooLong ? detail : "搜索范围为已加载消息。" + detail)
-            HStack(spacing: 8) {
-                if loadingOlder { ProgressView().controlSize(.small) }
-                Button(action: { focused = false; onLoadOlder() }) {
-                    Label(olderLimitReached ? "已达历史上限" : "查找更早历史", systemImage: "clock.arrow.circlepath")
-                        .font(.caption.weight(.medium))
-                        .frame(minHeight: 44)
-                }
-                .disabled(!hasQuery || queryTooLong || !canLoadOlder || loadingOlder)
-                .accessibilityHint(olderLimitReached ? "已达本地历史窗口上限" : "读取一页更早历史并继续查找")
-                Spacer(minLength: 0)
-                Button(action: { focused = false; onReturnToOrigin() }) {
-                    Label("返回原位置", systemImage: "bookmark")
-                        .font(.caption.weight(.medium))
-                        .frame(minHeight: 44)
-                }
-                .disabled(!canReturnToOrigin)
             }
-            .padding(.horizontal, 12)
         }
         .buttonStyle(.plain).tint(AppTheme.accent)
         .background(AppTheme.surface, in: RoundedRectangle(cornerRadius: 18))

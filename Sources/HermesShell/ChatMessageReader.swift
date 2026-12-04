@@ -70,7 +70,15 @@ struct ChatMessageReader: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     readerHeader.padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
-                    if showFind { searchBar }
+                    if showFind {
+                        ChatFindBar(query: $findQuery, count: matchCount, index: findOrdinal,
+                            searching: searching, snippet: nil, hasMoreMatches: hasMoreSearchMatches,
+                            queryTooLong: searchQueryTooLong, canLoadOlder: false,
+                            loadingOlder: false, olderLimitReached: false,
+                            canReturnToOrigin: false, onStep: stepFind,
+                            onLoadOlder: {}, onReturnToOrigin: {},
+                            onClose: { closeSearch(); showFind = false }, compact: true)
+                    }
                 }.background(.bar).overlay(alignment: .bottom) {
                     Rectangle().fill(AppTheme.hairline).frame(height: 0.5)
                 }
@@ -151,39 +159,6 @@ struct ChatMessageReader: View {
         }.accessibilityElement(children: .combine)
     }
 
-    private var searchBar: some View {
-        HStack(spacing: 6) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
-                TextField("在回答中查找", text: $findQuery).font(.subheadline)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.search).onSubmit { stepFind(0) }
-                if !findQuery.isEmpty {
-                    Button { findQuery = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                    }.accessibilityLabel("清空查找")
-                }
-            }.padding(.horizontal, 10).frame(minHeight: 38)
-                .background(AppTheme.softFill, in: RoundedRectangle(cornerRadius: 10))
-            if searching {
-                ProgressView().controlSize(.small).frame(width: 54)
-            } else {
-                Text(searchQueryTooLong ? "过长" : (matchCount == 0 ? "0"
-                    : "\(findOrdinal + 1)/\(matchCount)" + (hasMoreSearchMatches ? "+" : "")))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle((searchQueryTooLong || matchCount == 0 && !findQuery.isEmpty)
-                        ? AppTheme.warning : Color.secondary)
-                    .frame(minWidth: 42).accessibilityLabel(findMatchAccessibilityLabel)
-            }
-            Button { stepFind(-1) } label: {
-                Image(systemName: "chevron.up").frame(width: 44, height: 44)
-            }.disabled(matchCount == 0 || searching || searchQueryTooLong).accessibilityLabel("上一处匹配")
-            Button { stepFind(1) } label: {
-                Image(systemName: "chevron.down").frame(width: 44, height: 44)
-            }.disabled(matchCount == 0 || searching || searchQueryTooLong).accessibilityLabel("下一处匹配")
-        }.buttonStyle(.plain).padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 8)
-    }
-
     private var navigationBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { progressLabel; Spacer(minLength: 8); navigationButtons }
@@ -213,17 +188,8 @@ struct ChatMessageReader: View {
         }.buttonStyle(.plain).foregroundStyle(AppTheme.accent)
     }
 
-    private var findMatchAccessibilityLabel: String {
-        if searching { return "正在查找" }
-        if searchQueryTooLong { return "关键词超过 512 个 UTF-16 单元" }
-        if findQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "尚未输入查找内容" }
-        if matchCount == 0 { return "没有匹配" }
-        return "第 \(findOrdinal + 1) 处，显示 \(matchCount) 处"
-            + (hasMoreSearchMatches ? "，还有更多匹配" : "")
-    }
-
     private func stepFind(_ direction: Int) {
-        guard !searching, !searchQueryTooLong, matchCount > 0 else { return }
+        guard !(matchCount == 0 || searching || searchQueryTooLong) else { return }
         findOrdinal = (findOrdinal + direction + matchCount) % matchCount
         UIAccessibility.post(notification: .announcement,
             argument: "第 \(findOrdinal + 1) 处，共 \(matchCount) 处")
