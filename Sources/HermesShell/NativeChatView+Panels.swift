@@ -81,7 +81,6 @@ extension NativeChatView {
             activePanel = next
             return
         }
-        // A file lease remains retained by the presented system controller.
         export.sharingFile = nil
         guard let action = afterPanelAction else { return }
         afterPanelAction = nil
@@ -106,8 +105,6 @@ extension NativeChatView {
         }
     }
 
-    /// Resolve the tool against the current projection after the task sheet
-    /// dismisses, so navigation never captures a stale row from an old window.
     func locateTaskTool(_ toolID: String) {
         guard let rowID = ChatTaskToolInspector.rowID(for: toolID, in: items),
               let item = items.first(where: { $0.id == rowID }) else {
@@ -138,7 +135,6 @@ extension NativeChatView {
                 mode: .drawer,
                 selectedID: sessionID,
                 onSelect: { session in
-                    // 先关侧栏再切会话，避免两个遮盖层叠在一起。
                     dismissPanel(then: .select(session))
                 },
                 onNew: {
@@ -168,8 +164,6 @@ extension NativeChatView {
                                 guard changed, !Task.isCancelled, app.activeChangeToken == token,
                                       app.currentSessionID == sessionID else { return }
                                 model.setConfirmedModel(option.model, provider: option.providerID)
-                                // The server has now confirmed this exact model+
-                                // provider. Only then may the picker close.
                                 if !model.api.supportsReasoningEffort { showModelPicker = false }
                             }
                         },

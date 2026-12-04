@@ -1,10 +1,7 @@
 import Foundation
 
-/// Cache namespaces use app-owned identities, never cookies or passwords.
 enum ChatHistoryIdentity {
     static func instanceID(id: UUID, baseURL: String) -> String {
-        // `[String]` 编码实际不会失败；这里不用 `try!`，失败时退回长度前缀编码。
-        // 两种编码都是单射，所以不同 (id, baseURL) 仍不可能落到同一个缓存命名空间。
         if let data = try? JSONEncoder().encode([id.uuidString, baseURL]) {
             return data.base64EncodedString()
         }

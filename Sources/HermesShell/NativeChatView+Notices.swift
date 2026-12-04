@@ -4,25 +4,16 @@ import UIKit
 extension NativeChatView {
     // MARK: 错误 / 只读钉住条
 
-    /// 首屏没有任何消息时用整页失败态，不再叠一条内容相同的钉住条。
     var showsFullPageFailure: Bool {
         items.isEmpty && !model.loading && model.error != nil
     }
 
     var showsNoticeBar: Bool {
         guard !showsFullPageFailure else { return false }
-        // Dismiss presentation only. The title/task panel and composer retain
-        // the state and recovery entry; the model's send authority is unchanged.
         guard !noticeBarDismissed else { return false }
-        // An ordinary confirmed disk snapshot is already on screen. Its
-        // authoritative GET must run, but the healthy cache/sync transition
-        // is not a warning and must not insert a yellow row on every open.
         return model.presentationState.showsNotice
     }
 
-    /// One interactive request stays fully visible. Sibling approvals/clarifies
-    /// collapse into a compact queue so many server prompts cannot consume the
-    /// transcript viewport or form stacked warning bands.
     @ViewBuilder
     var pendingRequestsSection: some View {
         let requests = pendingRequestIDs
@@ -74,8 +65,6 @@ extension NativeChatView {
             }
         }
         }
-        // Observe the stable parent even when the final card disappears.
-        // A same-ID payload replacement invalidates previous choice indices.
         .onChange(of: model.pendingClarifies, initial: true) { previous, current in
             let valid = Set(current.filter { request in
                 !previous.contains(where: { clarifyKey($0) == clarifyKey(request) && $0 != request })
@@ -175,8 +164,6 @@ extension NativeChatView {
             .accessibilityElement(children: .contain)
     }
 
-    /// 服务端的选项名直接展示会让人看不懂（once/session/always/deny），
-    /// 这里做成中文；认不出的取值原样显示，不猜它的语义。
     private static func approvalLabel(_ choice: String) -> String {
         switch choice.lowercased() {
         case "once", "allow", "approve", "approved": return "允许一次"
@@ -221,7 +208,6 @@ extension NativeChatView {
 
     }
 
-    /// 选项按钮：每行一个（选项文字可能很长，横排会挤成一团），末行「其他」。
     private func clarifyChoices(_ pending: ChatPendingClarify) -> some View {
         VStack(spacing: 6) {
             ForEach(Array(pending.choices.enumerated()), id: \.offset) { index, choice in
@@ -279,7 +265,6 @@ extension NativeChatView {
         }
     }
 
-    /// 自由输入。开放式提问和「其他」都走这里。
     private func clarifyInput(_ pending: ChatPendingClarify) -> some View {
         VStack(spacing: 8) {
             TextField(pending.multiSelect ? "输入编号或选项，用逗号分隔" : "输入回答",
@@ -317,7 +302,6 @@ extension NativeChatView {
         Task { await model.respondToClarify(answer, requestID: pending.id, expected: pending) }
     }
 
-    /// The action shown is the action actually executed.
     private var noticeAction: ChatNoticeAction {
         if model.stopping { return .verifyStatus }
         if model.canConfirmPendingEndedLocally { return .details }
@@ -384,7 +368,6 @@ extension NativeChatView {
             defer { noticeChecking = false }
             switch action {
             case .reconcilePending:
-                // GET only; never replay the uncertain original POST.
                 let result = await model.reconcilePending()
                 switch result {
                 case .delivered: showToast("消息已送达，没有重复发送")
@@ -402,7 +385,6 @@ extension NativeChatView {
                 }
                 let hadAcceptedRun = model.activeTurnRecovery != nil
                 await model.refresh(silent: true, preserveLoadedOlder: true)
-                // Accepted-run recovery may schedule a separate bounded probe.
                 if let probe = model.activeRunProbeTask { await probe.value }
                 if model.error != nil {
                     showToast(model.canAcceptMessage ? "历史暂未更新，新消息仍可保存" : "暂未同步，请重试")
@@ -473,7 +455,6 @@ extension NativeChatView {
         showToast(label, announce: false)
     }
 
-    /// 所有经由浮层传达的错误/结果也朗读一次，避免 VoiceOver 用户「无声失败」。
     func showToast(_ text: String, announce: Bool = true) {
         if announce, UIAccessibility.isVoiceOverRunning {
             UIAccessibility.post(notification: .announcement, argument: text)

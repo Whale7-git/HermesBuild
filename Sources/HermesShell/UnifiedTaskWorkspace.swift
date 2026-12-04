@@ -1,8 +1,5 @@
 import Foundation
 
-/// One read-only task entry in the cross-instance browser. This is not a new
-/// Run state machine: running is backed ONLY by a recently confirmed session
-/// list flag; every other signal is explicitly a device observation.
 struct UnifiedTaskEntry: Identifiable {
     enum Group: Int, CaseIterable {
         case attention
@@ -25,18 +22,12 @@ struct UnifiedTaskEntry: Identifiable {
     var id: String { record.id }
 }
 
-/// Built from the identity-scoped source snapshots, never from a bare
-/// session ID. A failed or expired list cannot certify a currently running
-/// task even when the old cached row had is_streaming = true.
 struct UnifiedTaskSourceState {
     let observations: [String: SessionTaskObservation]
     let lastSuccessfulList: Date?
     let failed: Bool
 }
 
-/// One common interpretation of a scoped GET /api/sessions observation.
-/// A list flag is never a terminal Run state, and a stale/failed host cannot
-/// prove that a background task is still running.
 enum UnifiedRunEvidence: Equatable {
     case recentlyRunning
     case historicalRunning
@@ -63,8 +54,6 @@ enum UnifiedRunEvidence: Equatable {
 enum UnifiedTaskWorkspace {
     static let freshnessWindow: TimeInterval = 120
 
-    /// Earliest future deadline that must revoke a "recently confirmed"
-    /// badge. One-shot scheduling avoids background polling and timer redraws.
     static func nextEvidenceExpiry(lastSuccess: [Date], after now: Date) -> Date? {
         lastSuccess.map { $0.addingTimeInterval(freshnessWindow + 0.02) }
             .filter { $0 > now }
@@ -92,8 +81,6 @@ enum UnifiedTaskWorkspace {
                 sessionID: record.session.sessionId,
                 serverStreaming: recentlyConfirmed ? record.session.isStreaming : nil,
                 observation: observation)
-            // No visible task fact: never generate a task for a mere session
-            // existence or for a Gateway's unknown is_streaming value.
             guard observed != nil || reportedRunning else { return nil }
 
             let evidence: String

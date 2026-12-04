@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// Read-only native text surface: select/copy large tool output without opening a keyboard.
 struct ReadOnlyResultView: UIViewRepresentable {
     let text: String
     var selection: NSRange? = nil
@@ -39,8 +38,6 @@ struct ReadOnlyResultView: UIViewRepresentable {
     }
 }
 
-/// The reader owns an immutable snapshot; new SSE frames do not invalidate a
-/// selection, change copied content or jump to another page while reading.
 struct ToolPayloadPresentation: Identifiable {
     let id = UUID()
     let title: String

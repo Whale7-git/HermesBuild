@@ -1,7 +1,5 @@
 import Foundation
 
-/// Snapshot only the explicitly opened message's images. No history fetch or
-/// cross-session aggregation is needed to move between these pages.
 struct ImageGallerySelection: Equatable {
     let ids: [String]
     private(set) var selected: String
@@ -17,7 +15,6 @@ struct ImageGallerySelection: Equatable {
     }
     mutating func step(_ delta: Int) {
         guard !ids.isEmpty else { return }
-        // Clamp before adding so malformed/accessibility input cannot overflow.
         let shift = min(ids.count, max(-ids.count, delta))
         selected = ids[min(ids.count - 1, max(0, index + shift))]
     }

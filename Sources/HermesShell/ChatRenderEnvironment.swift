@@ -3,15 +3,10 @@ import SwiftUI
 @MainActor
 final class ChatRenderReadiness {
     var isPending = true { didSet { if oldValue != isPending { changed?() } } }
-    /// A valid displayed streaming prefix is measurable even when a newer
-    /// append is queued. Replacements must first publish their own document.
     var hasContent = false { didSet { if oldValue != hasContent { changed?() } } }
     fileprivate var changed: (() -> Void)?
 }
 
-/// Each host keeps its own reference across rootView updates. Documents observe
-/// it directly, so removing a UIKit view also cancels its queued work without
-/// relying on the timing of SwiftUI's onDisappear.
 @MainActor
 final class ChatRowRenderState: ObservableObject {
     private struct WeakReadiness { weak var value: ChatRenderReadiness? }

@@ -1,8 +1,5 @@
 import Foundation
 
-/// Classifies UITextViewDelegate edits. A keyboard Return may surface as LF,
-/// CR, CRLF or the Unicode line separators depending on the active IME. Marked
-/// text, paste, explicit newline insertion and ordinary edits stay edits.
 enum ChatInputPolicy {
     enum Action: Equatable { case edit, submit, consume }
 
@@ -19,26 +16,17 @@ enum ChatInputPolicy {
     }
 }
 
-/// Which primary actions are visible in the chat composer.
-///
-/// Visibility is distinct from enabled state. When a turn is running and the
-/// draft is empty, Stop must replace Send; the user must never be left with
-/// neither action. This stays Foundation-only so it is regression-testable.
 enum ChatComposerActionPolicy {
     static func showsSend(running: Bool, sendEnabled: Bool, hasReadyAttachments: Bool) -> Bool {
         !running || sendEnabled || hasReadyAttachments
     }
 
-    /// Keep the Send slot's geometry alive while a running assistant has no
-    /// draft to send. Typing the first character must not shift the Stop button.
-    /// This is visual only: no hidden control can dispatch a request.
     static func reservesSendSlot(running: Bool, sendEnabled: Bool,
                                  hasReadyAttachments: Bool) -> Bool {
         running && !showsSend(running: running, sendEnabled: sendEnabled,
                               hasReadyAttachments: hasReadyAttachments)
     }
 
-    /// A local draft or Outbox failure disables entry actions only.
     static func showsActionRail(readOnly: Bool, running: Bool) -> Bool {
         !readOnly || showsStop(running: running)
     }
@@ -46,9 +34,6 @@ enum ChatComposerActionPolicy {
     static func showsStop(running: Bool) -> Bool { running }
 }
 
-/// Accessibility feedback for disabled composer actions. This does not
-/// interpret server status or authorize sending: the existing canSend gate
-/// and draft/IME policy remain authoritative.
 enum ChatComposerFeedbackPolicy {
     static func sendHint(readOnly: Bool, loading: Bool, stopping: Bool,
                          composing: Bool, canSend: Bool, hasContent: Bool) -> String {

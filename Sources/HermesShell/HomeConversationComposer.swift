@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Empty-chat composer. Reuses the *same* UIKit text input, font/height
-/// measurement and send-key policy as ChatComposer. It does NOT own a
-/// NativeChatModel: the first chat POST belongs to the new session page only.
 struct HomeConversationComposer: View {
     @Binding var text: String
     @Binding var focused: Bool
@@ -54,7 +51,6 @@ struct HomeConversationComposer: View {
                                 .font(.system(size: 10, weight: .semibold))
                         }
                         .font(.caption.weight(.semibold))
-                        // Text must remain legible on the composer surface.
                         .foregroundStyle(.primary)
                         .frame(maxWidth: 148, minHeight: 44)
                         .contentShape(Rectangle())
@@ -103,17 +99,12 @@ struct HomeConversationComposer: View {
         }
         .padding(.horizontal, 12)
         .task(id: text) {
-            // The onDisappear save covers immediate navigation; this debounce
-            // avoids a protected-file rewrite on every input keystroke.
             do { try await Task.sleep(nanoseconds: 450_000_000) }
             catch { return }
             guard !Task.isCancelled, isCurrentScope() else { return }
             storageWarning = !draftStore.save(text).succeeded
         }
         .onDisappear {
-            // The root explicitly flushes the departing store on host change.
-            // An old view must never write the NEW host's bound text to its
-            // captured old file store when SwiftUI unmounts it.
             guard isCurrentScope() else { return }
             storageWarning = !draftStore.save(text).succeeded
         }

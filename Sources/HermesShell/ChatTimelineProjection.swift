@@ -1,7 +1,6 @@
 import Combine
 import SwiftUI
 
-/// Draft, focus and toolbar changes never rebuild the message/tool timeline.
 @MainActor
 final class ChatTimelineProjection: ObservableObject {
     private struct Source: Equatable {
@@ -47,18 +46,9 @@ final class ChatTimelineProjection: ObservableObject {
     private var subscription: AnyCancellable?
     private var previousSource: Source?
     private var outboxOverlay = OutboxTimelineOverlay()
-    /// Message ID → rendered row index; refreshed only on a structural
-    /// projection rebuild. A streaming token now locates its host in O(1).
     private var itemIndexByID: [String: Int] = [:]
-    /// A tool's owning row cannot change on a payload-only update. Cache this
-    /// mapping alongside the structural row index instead of rediscovering it
-    /// by walking every visible row for every tool progress event.
     private var toolRowByID: [String: String] = [:]
     private var toolIndicesByRowID: [String: [Int]] = [:]
-    /// Turns that first appeared at the top edge of a history window are kept
-    /// as normal rows permanently. If a later prepend reveals their original
-    /// user row, regrouping that turn would replace a visible row id and defeat
-    /// the scroll anchor. Other completed turns can still use process rows.
     private var protectedLeadingTurnIDs = Set<String>()
 
     init(model: NativeChatModel) {
@@ -78,9 +68,6 @@ final class ChatTimelineProjection: ObservableObject {
                        transcriptStructureRevision: transcript.transcriptStructureRevision,
                        transcriptStructureID: transcript.transcriptStructureID)
                 if let previous = self.previousSource {
-                    // Streaming text is the overwhelmingly common update.
-                    // Probe the verified tail-only fast path BEFORE running a
-                    // second whole-history Source equality scan.
                     if let updated = self.fastStreamingUpdate(from: previous, to: source) {
                         self.previousSource = source
                         self.publish(updated.items, changedItemID: updated.id,
@@ -127,8 +114,6 @@ final class ChatTimelineProjection: ObservableObject {
                         } else { toolsAreLive = false }
                         return ChatRowItem(row: row, isStreaming: row.id == "m-\(tail ?? "")", toolsAreLive: toolsAreLive)
                     }
-                // Preserve the active assistant tail and tool grouping even
-                // with waiting messages displayed below the live transcript.
                 projected += source.outboxMessages.map { message in
                     ChatRowItem(row: ChatRow(id: "m-\(message.id)", kind: .message(message),
                         showsSender: true, turnID: message.id, delivery: message.delivery),
@@ -172,11 +157,6 @@ final class ChatTimelineProjection: ObservableObject {
         items = next
     }
 
-    /// The live tail is the only row that changes on every token batch. If all
-    /// row identities, roles, tools, notices and phase facts are unchanged,
-    /// replace that one message in place instead of rebuilding dictionaries and
-    /// regrouping up to 2,000 rows every 40–140 ms. Any structural change takes
-    /// the normal full projection path.
     private func fastStreamingUpdate(from previous: Source,
                                      to next: Source) -> (items: [ChatRowItem], id: String, index: Int)? {
         guard previous.outboxMessages == next.outboxMessages,
@@ -194,9 +174,6 @@ final class ChatTimelineProjection: ObservableObject {
         return (updated, updated[index].id, index)
     }
 
-    /// A tool event can update one already-visible group. Rebuild only when the
-    /// IDs, order or anchors change; payload-only updates keep the row and its
-    /// measured viewport anchor stable.
     private func fastToolUpdate(from previous: Source,
                                 to next: Source) -> (items: [ChatRowItem], id: String, index: Int)? {
         guard previous.messages == next.messages,
@@ -206,8 +183,6 @@ final class ChatTimelineProjection: ObservableObject {
               previous.toolsAreLive == next.toolsAreLive,
               previous.tools.count == next.tools.count,
               previous.tools.count > 0 else { return nil }
-        // Check structural identity and detect payload changes in one scan,
-        // without allocating two ID and anchor arrays per tool event.
         var changedRows = Set<String>()
         for index in previous.tools.indices {
             let old = previous.tools[index], new = next.tools[index]
@@ -235,10 +210,6 @@ final class ChatTimelineProjection: ObservableObject {
     }
 }
 
-
-/// Read-only projection of independent transport and delivery owners. All
-/// values come from publisher emissions, not a reread of @Published storage
-/// inside its willSet notification.
 struct ChatTimelineRuntime: Equatable {
     let outbox: MessageOutbox
     let running: Bool

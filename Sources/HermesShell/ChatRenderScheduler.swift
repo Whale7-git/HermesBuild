@@ -11,9 +11,6 @@ struct ChatRenderContext: Equatable, Sendable {
     var isActive = true
 }
 
-/// Only admission/bookkeeping runs on MainActor. The operation must hand work
-/// to a worker actor. A synchronous Foundation parse cannot be preempted: its
-/// slot stays occupied until it really returns, even after cancellation.
 @MainActor
 final class ChatRenderScheduler {
     static let shared = ChatRenderScheduler()
@@ -61,8 +58,6 @@ final class ChatRenderScheduler {
             waiting[id] = item
             drain()
         }
-        // Running work is not preemptible. Keep its original admission class
-        // until it exits so demotion cannot create a phantom available slot.
     }
 
     func acquire(_ id: UUID, priority: ChatRenderPriority) async throws {
@@ -82,8 +77,6 @@ final class ChatRenderScheduler {
         }, onCancel: {
             Task { @MainActor in self.cancelWaiting(id) }
         })
-        // Cancellation may race with a grant; release the real slot exactly
-        // once here if the caller will never enter its operation.
         if Task.isCancelled { release(id); throw CancellationError() }
     }
 

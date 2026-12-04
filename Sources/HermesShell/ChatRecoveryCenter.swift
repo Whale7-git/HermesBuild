@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// One place for all recoverable local state. It deliberately exposes actions
-/// that already exist in the chat model instead of introducing a second send
-/// or reconciliation path.
 struct OutboxDeliveryDetails: View {
     @ObservedObject var model: NativeChatModel
     var onNewConversation: (() -> Void)? = nil
@@ -353,8 +350,6 @@ struct OutboxDeliveryDetails: View {
             .navigationTitle("发送与本地数据")
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                // Read-only capability discovery on the exact backend object.
-                // An unavailable endpoint does not change any send authority.
                 let capabilities = try? await model.api.runRecoveryCapabilities()
                 if !Task.isCancelled { remoteRecoveryCapabilities = capabilities }
             }

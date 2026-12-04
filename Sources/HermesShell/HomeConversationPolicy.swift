@@ -1,9 +1,5 @@
 import Foundation
 
-/// In-memory, exactly-once *client handoff* from an unsent home composer
-/// to the existing session-owned NativeChatModel. This is not a server-side
-/// idempotency guarantee. The session draft is persisted separately BEFORE
-/// the handoff is armed, so app termination never causes an automatic replay.
 struct HomeTurnHandoff: Equatable, Sendable {
     let instanceID: String
     let accountScope: String
@@ -18,8 +14,6 @@ struct HomeTurnClaim {
         pending = turn
     }
 
-    /// Consume before entering any async/network send path. A mismatched
-    /// identity fails closed rather than retaining a turn for a later view.
     mutating func claim(instanceID: String, accountScope: String,
                         sessionID: String) -> String? {
         guard let turn = pending else { return nil }
@@ -38,9 +32,6 @@ enum HomeTurnPolicy {
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// A creation API that accepts only the model name cannot disambiguate
-    /// identical model IDs under different providers. Fail rather than silently
-    /// using a different provider from the UI selection.
     static func canStartAttachment(creating: Bool, needsSetup: Bool) -> Bool {
         !creating && !needsSetup
     }
@@ -50,8 +41,6 @@ enum HomeTurnPolicy {
     }
 }
 
-/// A Plus tap remains an explicit request until the destination Session's
-/// real picker opens. It has no message-delivery or upload semantics.
 struct HomeAttachmentIntent: Equatable {
     let id: UUID
     let instanceID: String
@@ -63,9 +52,6 @@ struct HomeAttachmentIntent: Equatable {
     }
 }
 
-/// A picker request and its presentation acknowledgement are separate events.
-/// The AppState handoff survives view construction until the real native
-/// source chooser reports that it is being presented.
 struct HomeAttachmentIntentState: Equatable {
     var pending: HomeAttachmentIntent?
     private(set) var presented: UUID?

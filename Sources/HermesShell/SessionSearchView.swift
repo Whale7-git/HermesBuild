@@ -1,12 +1,8 @@
 import SwiftUI
 
-/// List supplies a native refresh control in every state, including zero rows
-/// and a single short row. Row styling stays with the existing session views.
 struct SessionRefreshList<Content: View>: View {
     let refresh: () async -> Void
     let content: Content
-    /// Only the cross-instance browser opts into a target-aware scroll view.
-    /// Existing single-instance lists retain native List presentation.
     let scrollID: Binding<String?>?
     let onUserScroll: ((UnifiedBrowserScrollEvent) -> Void)?
 
@@ -29,8 +25,6 @@ struct SessionRefreshList<Content: View>: View {
                 .scrollTargetLayout()
             }
             .scrollPosition(id: scrollID, anchor: .top)
-            // iOS 18: distinguish a finger-driven scroll from the programmatic
-            // .scrollPosition animation, without stealing the list's gesture.
             .onScrollPhaseChange { _, phase in
                 switch phase {
                 case .interacting: onUserScroll?(.interacting)
@@ -60,7 +54,6 @@ struct SessionRefreshList<Content: View>: View {
     }
 }
 
-/// Gateway discovery matches session titles and previews.
 @MainActor struct SessionSearchView: View {
     let query: String
     let scope: String
@@ -70,7 +63,6 @@ struct SessionRefreshList<Content: View>: View {
     @ObservedObject var model: SessionSearchModel
 
     private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// 是否搜索正文。读能力表：网关只匹配标题与预览。
     private var searchesFullHistory: Bool { app.api.capabilities.searchesFullBody }
 
     var body: some View {
@@ -102,7 +94,6 @@ struct SessionRefreshList<Content: View>: View {
                                             badge: badge(for: hit), highlight: needle)
                                             .padding(.horizontal, 12)
                                             .accessibilityLabel(searchRowLabel(for: hit))
-                                        // 搜索结果与主列表同一套完成标记；只在标题行 trailing 占位。
                                         SessionCompletionDot(
                                             completed: app.completedSessionIDs.contains(hit.session.sessionId))
                                     }
@@ -118,7 +109,6 @@ struct SessionRefreshList<Content: View>: View {
         .onDisappear { model.cancel() }
     }
 
-    /// 加载态只在还没有结果时占一整行；有旧结果时由页脚小菊花表示刷新，列表不闪白。
     @ViewBuilder
     private var searchStatus: some View {
         if model.loading && model.hits.isEmpty {
@@ -140,7 +130,6 @@ struct SessionRefreshList<Content: View>: View {
         }
     }
 
-    /// 服务端只在两种命中类型间取值；未知类型不猜成「标题匹配」，宁可不显示。
     private func badge(for hit: SessionSearchHit) -> String? {
         let kind: String?
         switch hit.matchType ?? "" {
@@ -152,7 +141,6 @@ struct SessionRefreshList<Content: View>: View {
         return kind.map { "\($0) · 已归档" } ?? "已归档"
     }
 
-    /// 结果行沿用「标题 + 摘要 + 命中类型」，完成标记以「有新回复」追加在末尾。
     private func searchRowLabel(for hit: SessionSearchHit) -> Text {
         var label = Text(hit.session.displayTitle)
         if let preview = hit.preview, !preview.isEmpty { label = label + Text("，\(preview)") }
@@ -230,9 +218,6 @@ struct SessionRefreshList<Content: View>: View {
         .onDisappear { model.reset() }
     }
 
-    /// 恢复由服务端确认后，归档分页与主列表都重读一次：
-    /// 该行离开归档列表，同时按真实顺序回流到会话列表。
-    /// 与主列表同一套兜底：服务端不再下发 preview 时，用消息条数代替空文案。
     private func archivePreview(for session: SessionSummary) -> String? {
         if let text = session.preview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             return text

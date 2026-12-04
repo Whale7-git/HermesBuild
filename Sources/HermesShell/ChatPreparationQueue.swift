@@ -1,8 +1,5 @@
 import Foundation
 
-/// The changed span may contain surviving rows (a reorder or two insertions
-/// around an unchanged row). Those identities retain their measured geometry,
-/// selection and host; only rows absent from the next order are retired.
 struct ChatRowOrderChange {
     let firstChangedIndex: Int
     let structureChanged: Bool
@@ -26,9 +23,6 @@ struct ChatRowOrderChange {
     }
 }
 
-/// Admission for expensive hosts, separate from committed message geometry.
-/// A queued row without a real height is absent from the viewport, not assigned
-/// a placeholder height. Active work survives until ready or explicit suspend.
 struct ChatPreparationQueue {
     private(set) var queued = Set<String>()
     private(set) var active = Set<String>()
@@ -45,8 +39,6 @@ struct ChatPreparationQueue {
     mutating func finish(_ id: String) { active.remove(id) }
     mutating func suspend(_ id: String) { active.remove(id); queued.insert(id) }
 
-    /// Order is supplied by current visibility, then distance from the reading
-    /// anchor. Restarting an already admitted row does not use another slot.
     mutating func take(prioritized ids: [String], limit: Int) -> [String] {
         var result: [String] = []
         for id in ids where queued.contains(id) {
@@ -63,7 +55,6 @@ struct ChatPreparationQueue {
         ids.contains { queued.contains($0) && (active.contains($0) || active.count < pendingLimit) }
     }
 
-    /// A duplicated identifier must not trap the UI; the first occurrence wins.
     static func indices(for order: [String]) -> [String: Int] {
         Dictionary(order.enumerated().map { ($0.element, $0.offset) },
                    uniquingKeysWith: { first, _ in first })
@@ -83,9 +74,6 @@ struct ChatPreparationQueue {
         }
     }
 
-    /// New history grows backwards from the existing first row; new replies
-    /// grow forwards from the existing last row. Do not expose holes just
-    /// because a small tool/footer finished before an adjacent long message.
     static func admitted(order: [String], measured: Set<String>, committed: Set<String>) -> [String] {
         let retained = committed.intersection(order)
         if retained.isEmpty { return Array(order.reversed().prefix { measured.contains($0) }.reversed()) }
@@ -105,8 +93,6 @@ struct ChatPreparationQueue {
     }
 }
 
-/// Row-order index shared by every prioritization pass. Rebuilt only when the
-/// order changes, so a 16ms batch does not rebuild a full-history dictionary.
 struct ChatPreparationIndex {
     private(set) var order: [String] = []
     private var indices: [String: Int] = [:]

@@ -1,18 +1,11 @@
 import Foundation
 
-/// Plain-text local drafts, scoped to the exact server instance, account and session.
-/// No credentials or cookies are stored here.
 struct ChatDraftStore {
     private let defaults: UserDefaults
     private let fileStore: LocalDataFileStore?
     private let key: String
     let sessionID: String
-    /// Test and legacy UserDefaults stores have no file-backed outbox-stage
-    /// owner. Treating that absence as a cleanup failure would turn an
-    /// unsupported test capability into unresolved delivery state.
     var supportsProtectedOutboxAttachments: Bool { fileStore != nil }
-    /// Stable identity always determines the original local namespace. Network
-    /// backend addresses never select a draft migration source.
     static func legacyBaseURL(instanceID: String) -> String? {
         guard let data = Data(base64Encoded: instanceID),
               let tuple = try? JSONDecoder().decode([String].self, from: data),
@@ -20,11 +13,8 @@ struct ChatDraftStore {
         return tuple[1]
     }
 
-    /// Legacy call-site metadata. The stable instance identity owns key lookup.
     private let legacyKey: String?
 
-    /// Legacy two-parameter initializer (v1). Kept for the drafts/model test
-    /// groups: no account dimension, v1 key, identical UserDefaults semantics.
     init(instanceID: String, sessionID: String, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.fileStore = nil
@@ -33,8 +23,6 @@ struct ChatDraftStore {
         self.legacyKey = nil
     }
 
-    /// Account-scoped UserDefaults initializer. Offline suites pass an isolated
-    /// suite here; production uses the verified file-backed initializer below.
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -48,9 +36,6 @@ struct ChatDraftStore {
         }
     }
 
-    /// Production storage. The protected file is authoritative. The existing
-    /// account-scoped UserDefaults value remains a migration source until a
-    /// verified file write and read-back both succeed.
     init(instanceID: String, accountScope: String, sessionID: String,
          legacyBaseURL: String? = nil, defaults: UserDefaults = .standard,
          fileStore: LocalDataFileStore) {
@@ -65,8 +50,6 @@ struct ChatDraftStore {
         }
     }
 
-    /// Keys use the JSON encoding of the tuple, not a delimiter-joined string,
-    /// so `["a:b", "c"]` and `["a", "b:c"]` cannot collide.
     private static func encodedTuple(_ values: [String]) -> String {
         if let data = try? JSONEncoder().encode(values) { return data.base64EncodedString() }
         let fallback = values.map { "\($0.utf8.count):\($0)" }.joined()
@@ -86,7 +69,6 @@ struct ChatDraftStore {
         return defaults.data(forKey: key + ".pending") == value ? .ok : .failed(.diskWrite)
     }
 
-    /// Accepted run receipt: independent from pre-POST PendingSend.
     func loadActiveRun() -> (value: Data?, result: LocalStoreWriteResult) {
         if let fileStore { return fileStore.loadActiveRun() }
         return (defaults.data(forKey: key + ".activeRun"), .ok)
@@ -130,8 +112,6 @@ struct ChatDraftStore {
         return defaults.data(forKey: key + ".checkpoint") == value ? .ok : .failed(.diskWrite)
     }
 
-    // Production uses the protected file store. UserDefaults is the legacy
-    // and deterministic model-test fallback, as with the other receipts.
     func loadRunArchives() -> (value: [StoredRunArchive], result: LocalStoreWriteResult) {
         if let fileStore { return fileStore.loadRunArchives() }
         guard let bytes = defaults.data(forKey: key + ".runArchives") else { return ([], .ok) }
@@ -245,17 +225,12 @@ struct ChatDraftStore {
         return attachments.succeeded ? loadRunArchives().result : attachments
     }
 
-    /// The attachment editor owns bytes that can be large enough to exceed the
-    /// 48 MB attachment envelope only after JSON/base64 expansion. Probe the
-    /// exact encoded payload without replacing a previously good snapshot.
     func attachmentDraftFits(_ value: Data?) -> Bool {
         guard let value else { return true }
         guard let encoded = try? JSONEncoder().encode(value) else { return false }
         return encoded.count <= 47 * 1024 * 1024
     }
 
-    /// An unsent queued turn shares this exact account/session namespace. It
-    /// contains text and uploaded references only; restoring it never submits.
     func loadQueued() -> Data? { loadQueuedResult().value }
 
     func loadQueuedResult() -> (value: Data?, result: LocalStoreWriteResult) {
@@ -267,8 +242,6 @@ struct ChatDraftStore {
         return migrateQueueIfAvailable(loaded)
     }
 
-    /// Retry a failed migration without touching the legacy copy until the new
-    /// file has passed its own read-back validation.
     func retryMigration() -> (draft: LocalStoreWriteResult, queue: LocalStoreWriteResult) {
         guard let fileStore else { return (.ok, .ok) }
         let draftLoaded = fileStore.loadDraft()
@@ -278,8 +251,6 @@ struct ChatDraftStore {
         return (draft.result, queue.result)
     }
 
-    /// Passing nil explicitly clears the queue. Empty bytes are rejected and
-    /// never replace a previously readable queue with an unreadable blob.
     @discardableResult
     func saveQueued(_ value: Data?) -> LocalStoreWriteResult {
         if let value, value.isEmpty { return .failed(.encoding) }
@@ -293,9 +264,6 @@ struct ChatDraftStore {
         return result
     }
 
-    /// The explicit user pause is a preference, NOT a recovery error. Store
-    /// only a scoped Boolean, never message text or credentials, and keep it
-    /// independent from the queued-turn data so an empty queue retains intent.
     func loadQueueUserPaused() -> Bool {
         defaults.bool(forKey: key + ".queueUserPaused")
     }
@@ -308,7 +276,6 @@ struct ChatDraftStore {
         return defaults.bool(forKey: name) == paused ? .ok : .failed(.diskWrite)
     }
 
-    /// Remove both draft and queue for this session.
     func remove() {
         defaults.removeObject(forKey: key)
         defaults.removeObject(forKey: key + Self.queuedSuffix)
@@ -323,21 +290,16 @@ struct ChatDraftStore {
         _ = fileStore?.remove()
     }
 
-    /// Remove every draft and queue in one instance + account namespace.
     @discardableResult
     static func removeAll(instanceID: String, accountScope: String,
                           defaults: UserDefaults = .standard,
                           fileRootDirectory: URL = LocalDataFileStore.defaultRoot) -> LocalStoreWriteResult {
-        // A v1 key stores the original base URL instead of a scoped identity.
-        // Decode the exact stable instance identity, never sweep other hosts.
         let legacyBaseURL = legacyBaseURL(instanceID: instanceID)
         for name in defaults.dictionaryRepresentation().keys {
             let isLegacy = name.hasPrefix(legacyPrefix)
             guard name.hasPrefix(prefix) || isLegacy else { continue }
             guard let tuple = decodeTuple(name) else { continue }
             if isLegacy {
-                // v1 is account-less but *not* host-less. If the host cannot
-                // be identified safely, leave that legacy record untouched.
                 guard let legacyBaseURL, tuple.count >= 2,
                       tuple[0] == legacyBaseURL else { continue }
                 defaults.removeObject(forKey: name)
@@ -350,7 +312,6 @@ struct ChatDraftStore {
                                             rootDirectory: fileRootDirectory)
     }
 
-    /// Remove one session from both the migration source and the file store.
     @discardableResult
     static func removeSession(instanceID: String, accountScope: String, sessionID: String,
                               defaults: UserDefaults = .standard,

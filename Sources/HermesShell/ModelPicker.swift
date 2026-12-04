@@ -1,20 +1,13 @@
 import SwiftUI
 
-/// 模型选择器：按 provider 分组的平铺列表，当前项打勾。
-/// 选中即调用会话级更新接口，失败保留原选择并明说原因。
 struct ModelPickerView: View {
     let catalog: ModelCatalog
     let currentModel: String?
-    /// Session model provider when the server reports it; nil makes a shared
-    /// model name ambiguous instead of ticking several rows.
     let currentProvider: String?
     let busy: Bool
     let onPick: (ModelOption?) -> Void
     let onReload: () async -> Void
-    /// A failed or unverified server read-back must remain visible in the
-    /// model picker. The sheet must not dismiss before confirmation.
     var errorMessage: String? = nil
-    /// Omitted when the current service has no request-scoped wire.
     var reasoningEffort: Binding<String>? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -37,8 +30,6 @@ struct ModelPickerView: View {
 
     private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Exact identity is provider + model. Without a session provider, a name
-    /// that exists under several providers is reported as unknown, not guessed.
     private var currentIdentity: String? {
         guard let currentModel else { return nil }
         if let currentProvider, !currentProvider.isEmpty {
@@ -133,8 +124,6 @@ struct ModelPickerView: View {
                                     Section(group.provider) {
                                         ForEach(group.options) { option in
                                             Button {
-                                                // Parent closes only after an exact server
-                                                // history confirmation. Errors stay readable.
                                                 onPick(option)
                                             } label: {
                                                 row(option)
@@ -151,7 +140,6 @@ struct ModelPickerView: View {
                     }
                 }
             }
-            // 横屏与未来 iPad：内容最多 640 并居中。
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
             .background(AppTheme.canvas)
@@ -182,7 +170,6 @@ struct ModelPickerView: View {
             Image(systemName: "cpu")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(isCurrent ? AppTheme.accent : Color.secondary)
-                // 28pt 图标容器：行高不再被图标撑高，整行 Button 仍提供 >=44pt 点击区。
                 .frame(width: 28, height: 28)
                 .background(isCurrent ? AppTheme.userFill : AppTheme.softFill,
                             in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -211,7 +198,6 @@ struct ModelPickerView: View {
     }
 }
 
-/// 思考过程：默认收起，点开看本轮 reasoning。只读、可选择、不进入正文与复制内容。
 struct ReasoningPanel: View {
     let text: String
     let running: Bool

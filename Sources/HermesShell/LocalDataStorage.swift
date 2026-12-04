@@ -4,9 +4,6 @@ import Foundation
 import Glibc
 #endif
 
-/// A local persistence failure category. It never contains message text,
-/// account identifiers, endpoints or file paths, so it is safe to surface in
-/// diagnostics and the recovery center.
 enum LocalStoreWriteFailure: String, Error, Equatable, Sendable {
     case encoding
     case payloadTooLarge
@@ -33,8 +30,6 @@ enum LocalDataKind: String, CaseIterable, Hashable, Sendable {
     case runRecovery
 }
 
-/// Independently persisted records must not acknowledge each other's failures.
-/// These identifiers describe local record types, not user content or IDs.
 enum LocalDataRecord: String, CaseIterable, Hashable, Sendable {
     case activeRun, runOutcome, runArchive, pendingSend, queuePause, queuedTurns
     case draft, attachmentDraft, historyCache
@@ -64,18 +59,11 @@ struct LocalDataIssue: Equatable, Sendable {
     let observedAt: Date
 }
 
-/// One independently durable Run archive. The payload is the model's
-/// encoded receipt and transcript projection, not a second execution state.
 struct StoredRunArchive: Codable, Equatable, Sendable {
     let runID: String
     let payload: Data
 }
 
-/// Atomic, protected storage for data that must survive process termination.
-///
-/// The envelope carries opaque scope digests so a copied or renamed file cannot
-/// be read as another account's draft. Every successful write is read back and
-/// byte-compared before the caller is told that persistence succeeded.
 struct LocalDataFileStore: Sendable {
     typealias DestinationReadBackVerifier = @Sendable (_ url: URL, _ expected: Data) -> Bool
     typealias DestinationRemoveVerifier = @Sendable (_ url: URL) -> Bool
@@ -149,8 +137,6 @@ struct LocalDataFileStore: Sendable {
         root.appendingPathComponent("pending-\(namespaceHash)-\(scopeHash).json")
     }
 
-    /// Account/session-scoped accepted-run receipt. Never use UserDefaults in
-    /// production: this uses the same protected, atomic envelope as PendingSend.
     var activeRunURL: URL {
         root.appendingPathComponent("active-run-\(namespaceHash)-\(scopeHash).json")
     }
@@ -159,9 +145,6 @@ struct LocalDataFileStore: Sendable {
         root.appendingPathComponent("recovery-index-\(namespaceHash)-\(scopeHash).json")
     }
 
-    /// The protected discovery marker precedes either kind of receipt. A
-    /// crash between the marker and receipt is harmless; a receipt can never
-    /// become undiscoverable because a UI observation has not been published.
     private func ensureRecoveryIndex() -> LocalStoreWriteResult {
         let value = Data(sessionID.utf8)
         if case .value(let existing) = loadData(recoveryIndexURL, maxBytes: 16 * 1024),
@@ -190,8 +173,6 @@ struct LocalDataFileStore: Sendable {
                                 rootDirectory: rootDirectory).sessions
     }
 
-    /// Missing storage on first launch is normal; an unreadable directory or
-    /// invalid marker is not an authoritative empty recovery set.
     static func inspectRecoverySessions(instanceID: String, accountScope: String,
                                         rootDirectory: URL = defaultRoot) -> RecoveryIndexInspection {
         let namespace = digest([instanceID, accountScope])
@@ -267,8 +248,6 @@ struct LocalDataFileStore: Sendable {
         return save(value, to: checkpointURL, maxBytes: Self.maxCheckpointBytes)
     }
 
-    // Each Run has its own protected envelope. The exact encoded Run ID and
-    // session scope must also match the filename on every read.
     private var runArchivePrefix: String { "run-archive-\(namespaceHash)-" }
 
     func runArchiveURL(runID: String) -> URL {
@@ -297,7 +276,6 @@ struct LocalDataFileStore: Sendable {
                   !record.runID.isEmpty, !record.payload.isEmpty,
                   runArchiveURL(runID: record.runID).lastPathComponent == url.lastPathComponent,
                   ids.insert(record.runID).inserted else {
-                // Retain corrupt files; readable sibling turns remain available.
                 invalid = true
                 continue
             }
@@ -316,8 +294,6 @@ struct LocalDataFileStore: Sendable {
             guard let old = try? JSONDecoder().decode(StoredRunArchive.self, from: previous),
                   old.runID == record.runID else { return .failed(.corruptFile) }
             if old == record { return .ok }
-            // This is an immutable handoff, not a mutable stream cache.
-            // Never replace an already archived reply with a different one.
             return .failed(.corruptFile)
         case .missing: break
         }
@@ -337,8 +313,6 @@ struct LocalDataFileStore: Sendable {
         }
     }
 
-    /// Exact final output is held in a protected per-Run envelope until the
-    /// chat model completes its archive handoff. Never place it in defaults.
     private var gatewayOutputPrefix: String { "gateway-output-\(namespaceHash)-" }
     func gatewayOutputURL(runID: String) -> URL {
         root.appendingPathComponent(gatewayOutputPrefix + Self.digest([runID]) + "-" + scopeHash + ".json")
@@ -393,9 +367,6 @@ struct LocalDataFileStore: Sendable {
         !turnID.isEmpty && outboxAttachmentURL(turnID: turnID).lastPathComponent == fileName
     }
 
-    /// Enumerate only this exact instance, account and session. Recovery must
-    /// inspect every candidate before deleting any stage: one unreadable file
-    /// keeps the whole reconciliation conservative.
     func loadOutboxAttachments() -> (values: [String: Data], result: LocalStoreWriteResult) {
         let names: [String]
         do {
@@ -496,8 +467,6 @@ struct LocalDataFileStore: Sendable {
         }
     }
 
-    /// Re-read both persisted files so the recovery center can distinguish a
-    /// healthy store from a stale in-memory failure without exposing content.
     func validate() -> LocalStoreWriteResult {
         let draft = loadDraft().result
         if !draft.succeeded { return draft }
@@ -563,9 +532,6 @@ struct LocalDataFileStore: Sendable {
         let target = digest([instanceID, accountScope])
         let manager = FileManager.default
         guard manager.fileExists(atPath: rootDirectory.path) else { return .ok }
-        // swift-corelibs-foundation on Linux may return [] when enumerating a
-        // regular file with the URL-based API. The path-based API correctly
-        // throws ENOTDIR; never report an existing invalid root as cleaned.
         do {
             _ = try manager.contentsOfDirectory(atPath: rootDirectory.path)
         } catch {
@@ -602,8 +568,6 @@ struct LocalDataFileStore: Sendable {
         for name in names where name.hasSuffix(".json") {
             let url = rootDirectory.appendingPathComponent(name)
             guard Self.belongs(url, to: target) else { continue }
-            // Apply the same payload budget as the owning record type. A
-            // valid attachment draft can be larger than the queue limit.
             guard let limit = statisticsLimit(name: name, namespace: target),
                   let envelope = readEnvelope(url, maxBytes: limit),
                   envelope.version == version, envelope.namespaceHash == target,
@@ -681,9 +645,6 @@ struct LocalDataFileStore: Sendable {
             #else
             try encoded.write(to: temporary, options: [])
             #endif
-            // Verify the complete envelope before either the destination or its
-            // backup is touched. A failed temporary write cannot invalidate the
-            // previously committed value.
             guard let temporaryReadBack = try? Data(contentsOf: temporary),
                   temporaryReadBack == encoded,
                   Self.readEnvelope(temporary, maxBytes: maxBytes)?.scopeHash == scopeHash else {
@@ -692,11 +653,6 @@ struct LocalDataFileStore: Sendable {
             let hadExistingValue = manager.fileExists(atPath: url.path)
             if hadExistingValue { previousEncoded = try Data(contentsOf: url) }
             if let existing = previousEncoded {
-                // Keep a verified same-directory copy until the new destination
-                // has passed read-back. If rollback itself fails, retain the
-                // backup rather than deleting the last good copy. A malformed
-                // destination has no good value to roll back to; allowing the
-                // verified replacement to repair it is the recovery path.
                 if Self.readEnvelope(url, maxBytes: maxBytes)?.scopeHash == scopeHash {
                     try manager.copyItem(at: url, to: backup)
                     guard let backupReadBack = try? Data(contentsOf: backup),
@@ -709,9 +665,6 @@ struct LocalDataFileStore: Sendable {
                 }
             }
             #if os(Linux)
-            // swift-corelibs-foundation replaceItemAt can unlink the destination
-            // and then fail with ENOENT on Linux. The temporary file is created
-            // in the same directory, so POSIX rename is atomic and overwrites.
             guard Glibc.rename(temporary.path, url.path) == 0 else {
                 return .failed(.diskWrite)
             }
@@ -722,7 +675,6 @@ struct LocalDataFileStore: Sendable {
                 try manager.moveItem(at: temporary, to: url)
             }
             #endif
-            // The guarantee is "persisted and readable", not "write() returned".
             let committedData = try? Data(contentsOf: url)
             let committedEnvelope = Self.readEnvelope(url, maxBytes: maxBytes)
             guard let committedData, committedData == encoded, let committedEnvelope,
@@ -742,14 +694,8 @@ struct LocalDataFileStore: Sendable {
             return .ok
         } catch {
             if let previousEncoded {
-                // A filesystem error after replacement (for example while
-                // checking protection attributes) still must not consume the
-                // last committed value. Restore it when possible and leave the
-                // backup behind when the filesystem cannot complete the rollback.
                 if !Self.restoreCommittedValue(
                     previousEncoded, to: url, directory: directory) {
-                    // `backup` has its own defer cleanup. Preserve it explicitly
-                    // by moving it to a stable recovery name before returning.
                     keepBackup = Self.preserveBackup(backup, for: url, in: directory)
                 }
             }
@@ -766,16 +712,10 @@ struct LocalDataFileStore: Sendable {
             try manager.moveItem(at: backup, to: recovery)
             return true
         } catch {
-            // If moving fails, leave `backup` in place so the outer defer can
-            // preserve it rather than deleting the last readable copy.
             return true
         }
     }
 
-
-    /// Restore a previously verified envelope without ever writing directly to
-    /// the live path. The caller has already retained the old bytes in memory;
-    /// the extra on-disk backup is only for process/filesystem failure diagnosis.
     private static func restoreCommittedValue(
         _ value: Data, to url: URL, directory: URL
     ) -> Bool {
@@ -814,9 +754,6 @@ struct LocalDataFileStore: Sendable {
             try manager.removeItem(at: url)
         } catch {
             guard Self.isMissingFile(error) else { return .failed(.diskWrite) }
-            // Missing an entry is harmless only in an accessible directory
-            // (or a genuinely absent root). A locked or invalid root cannot
-            // confirm that the receipt has been deleted.
             do {
                 _ = try manager.contentsOfDirectory(atPath: root.path)
             } catch {
@@ -840,8 +777,6 @@ struct LocalDataFileStore: Sendable {
         do {
             _ = try FileManager.default.attributesOfItem(atPath: url.path)
         } catch {
-            // A locked/unreadable directory is not proof that an original
-            // POST record is missing. Only classify a real missing path.
             guard Self.isMissingFile(error) else { return .invalid }
             do {
                 _ = try FileManager.default.contentsOfDirectory(atPath: root.path)
@@ -858,8 +793,6 @@ struct LocalDataFileStore: Sendable {
     }
 
     private static func readEnvelope(_ url: URL, maxBytes: Int) -> Envelope? {
-        // Base64 plus JSON escaping is bounded by three times payload size
-        // and fixed envelope metadata. Check before allocating or decoding.
         let encodedLimit = maxBytes * 3 + 4096
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               attributes[.type] as? FileAttributeType == .typeRegular,

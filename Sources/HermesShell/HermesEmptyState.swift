@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// 统一空态：图标 + 标题 + 说明 + 至多两个动作。
-/// 会话列表、搜索结果、归档、模型目录与性能采样共用同一套间距与按钮层级，
-/// 避免每个页面各写一版、字号与留白互相不一致。
 struct HermesEmptyState: View {
     private let symbol: String
     private let title: String

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Read-only contiguous coverage, independent of execution and admission.
-/// The caller owns publication, cancellation and the lifetime of progress.
 @MainActor
 enum HistorySyncCoordinator {
     typealias Loader = @MainActor (String, Int?) async throws -> ChatSnapshot
@@ -22,7 +20,6 @@ enum HistorySyncCoordinator {
             page.tools.reduce(0) { $0 + $1.args.utf8.count + $1.result.utf8.count + 256 }
     }
 
-    /// Compatibility for one-shot coverage tests.
     static func cover(head: ChatSnapshot, earliest: Int?, maxPages: Int = 8,
                       load: Loader) async throws -> ChatSnapshot {
         var progress = Progress()
@@ -30,10 +27,6 @@ enum HistorySyncCoordinator {
                                maxPages: maxPages, load: load)
     }
 
-    /// Retain already verified adjacent pages across transient read failures,
-    /// but invalidate them when the head changes. Each invocation has its own
-    /// request budget and a bounded content-only memory budget. An incomplete
-    /// result is never a proof for a turn outside its coverage.
     static func cover(head: ChatSnapshot, earliest: Int?, progress: inout Progress,
                       maxPages: Int = 8, load: Loader) async throws -> ChatSnapshot {
         try Task.checkCancellation()
@@ -49,8 +42,6 @@ enum HistorySyncCoordinator {
             progress.pages = [head]
             progress.bytes = cost(head)
         }
-        // Incremental lookback avoids scanning the same newest eight pages
-        // forever. Oversized histories remain protected, never silently lost.
         var remaining = maxPages - 1
         while let oldest = progress.pages.last, oldest.olderOffset > earliest,
               remaining > 0, progress.pages.count < 128,
@@ -69,8 +60,6 @@ enum HistorySyncCoordinator {
             progress.bytes += pageBytes
             remaining -= 1
         }
-        // A GET may have raced compaction or another client's append.
-        // On failure, keep data for a later revalidation, not publication.
         let current = try await load(head.sessionID, nil)
         try Task.checkCancellation()
         guard sameHead(current, head) else {

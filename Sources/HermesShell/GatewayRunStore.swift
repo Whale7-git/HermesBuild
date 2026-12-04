@@ -1,6 +1,5 @@
 import Foundation
 
-/// Only opaque run/session IDs are retained; credentials and message text never enter this store.
 @MainActor
 final class GatewayRunStore {
     private let defaults: UserDefaults?
@@ -17,8 +16,6 @@ final class GatewayRunStore {
     private struct TerminalReceipt: Codable, Equatable {
         let runID: String
         let outcome: RunTerminalStatus
-        /// The Run status endpoint's own final reply text. Optional so records
-        /// written before this field existed still decode.
         var output: String? = nil
     }
     private var terminalReceipts: [String: TerminalReceipt] = [:]
@@ -26,15 +23,8 @@ final class GatewayRunStore {
     private let generation: String
     private var values: [String: String]
 
-    /// F-55d：本轮 run 记录**写盘失败**。写失败意味着「不自动重发」的保证不再可靠，
-    /// UI 需要据此提示「本轮恢复能力不可用」。
-    ///
-    /// 每次写入都按本次 `persist` 的结果重置（不是一旦置位就永久保留）：失败时
-    /// `current()` 会切到内存真源，成功时切回磁盘，避免一次瞬时失败把本进程
-    /// 永久钉在降级态。内存值本身始终正确，从不回滚。
     private(set) var persistenceFailed = false
 
-    /// 失效诊断只写一次：`runID(for:)` 会被反复调用，逐次写 stderr 只会刷屏。
     private var didDiagnoseRetired = false
 
     init(scope: String?, defaults: UserDefaults = .standard,
@@ -57,8 +47,6 @@ final class GatewayRunStore {
         if scope != nil { defaults.set(generation, forKey: generationKey) }
         values = scope == nil ? [:] : (defaults.dictionary(forKey: key) as? [String: String] ?? [:])
         unresolved = scope == nil ? [:] : (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:])
-        // Migrate legacy body-bearing receipts only after verified protected
-        // writes. A failed migration leaves the original bytes intact.
         if protectedOutputScope != nil {
             let legacy = currentTerminals()
             if legacy.values.contains(where: { $0.output != nil }) &&
@@ -72,26 +60,10 @@ final class GatewayRunStore {
                                   sessionID: sessionID, rootDirectory: scope.root)
     }
 
-    /// F-72：`removeAll` 轮换 generation 之后，**已经存在的旧实例**会读到与自身
-    /// `generation` 不同的值，于是失效并返回空记录。这是预期行为（防止旧账号的
-    /// 迟到回调把记录复活），留一行诊断只是为了让排查时能看出「记录为什么没了」，
-    /// 而不是把它当成一次数据丢失。
     private var isValid: Bool {
         defaults == nil || defaults?.string(forKey: generationKey) == generation
     }
 
-    /// 读当前记录。
-    ///
-    /// 正常情况下磁盘是唯一真源：多实例（同一 scope 的两个 `GatewayRunStore`）靠
-    /// 回读 `UserDefaults` 互相看见对方的写入，谁也不能拿自己那份旧内存覆盖别人。
-    ///
-    /// 但**写盘失败之后**磁盘是已知的坏数据（可能是旧值、也可能是 nil），此时必须
-    /// 退回内存：`remember` 已经把正确值放进 `values`，若继续以磁盘为准，
-    /// `runID(for:)` 会立刻返回 nil —— 「不自动重发」的保证在**当前进程内**就失效了，
-    /// 这比「重启后恢复不了」严重得多。所以只在 `persistenceFailed` 时切换真源。
-    ///
-    /// 代价：写失败期间看不到同 scope 其他实例的更新。这是降级态的取舍——
-    /// 记录已经不可持久化，优先保住本进程的正确性。
     private func current() -> [String: String] {
         guard isValid else {
             noteRetired()
@@ -102,34 +74,22 @@ final class GatewayRunStore {
         return values
     }
 
-    /// 失效只留一行诊断。
-    ///
-    /// 不用运行时日志记录器：本文件在 `tests/gatewaybackend` 里被单独编译，那个
-    /// 套件没有链接日志模块。内容只含状态描述，不含任何 session/run/实例 id。
-    /// 只写一次：`runID(for:)` 会被反复调用，逐次写 stderr 只会刷屏。
     private func noteRetired() {
         guard !didDiagnoseRetired else { return }
         didDiagnoseRetired = true
         Self.diagnose("run records unavailable: generation rotated, this scope instance is retired")
     }
 
-    /// 写入后回读比对：`UserDefaults.set` 没有返回值，`synchronize()` 在 iOS 上也
-    /// 不保证真正落盘，但能反映内存态是否已经一致。回读不一致就认为这次持久化
-    /// 失败（F-55d / F-71）。
     private func persist(_ values: [String: String]) -> Bool {
         guard let defaults else { return true }
         defaults.set(values, forKey: key)
-        // `synchronize()` 在 iOS 上不保证真正落盘，但能让内存态与磁盘态对齐后再回读。
         _ = defaults.synchronize()
-        // 空字典回读可能是 nil（UserDefaults 不一定保留空容器），按空字典比较，
-        // 否则「把所有记录清空」这一合法结果会被误判成写失败。
         let readBack = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
         return readBack == values
     }
 
     func runID(for sessionID: String) -> String? { current()[sessionID] }
 
-    /// Mutation requires the exact live local owner, not just a plausible ID.
     func ownsUnknownResolutionCandidate(sessionID: String, runID: String) -> Bool {
         guard isValid, !persistenceFailed else { return false }
         let active = self.runID(for: sessionID)
@@ -175,8 +135,6 @@ final class GatewayRunStore {
         return matches.count == 1 ? matches.first : nil
     }
 
-    // Distinct from a terminal receipt. A person confirmed the old task
-    // ended externally; the service still has no execution record.
     private func currentUserReleased() -> [String: [String]] {
         guard isValid else { return [:] }
         if let defaults { return defaults.dictionary(forKey: userReleasedKey) as? [String: [String]] ?? [:] }
@@ -254,8 +212,6 @@ final class GatewayRunStore {
         return settleHistoryContent(sessionID: sessionID, runID: runID)
     }
 
-    /// Persist content-only settlement before retiring the local Run index and
-    /// tombstone. This is not a terminal outcome and never grants replay.
     @discardableResult
     func settleHistoryContent(sessionID: String, runID: String,
                               proof: HistoryContentSettlement? = nil) -> Bool {
@@ -301,7 +257,6 @@ final class GatewayRunStore {
         var records = currentUserReleased()
         var released = records[sessionID] ?? []
         if !released.contains(runID) { released.append(runID) }
-        // Per-session bounded local diagnostic fence, not a terminal status.
         records[sessionID] = Array(released.suffix(32))
         if let defaults {
             defaults.set(records, forKey: userReleasedKey)
@@ -314,9 +269,6 @@ final class GatewayRunStore {
         return !persistenceFailed
     }
 
-    /// Preserve exact server evidence before retiring the active index.
-    /// This is only a handoff to the protected model receipt, never proof
-    /// of final transcript delivery or permission to send again.
     @discardableResult
     func recordTerminal(runID: String, sessionID: String, outcome: RunTerminalStatus,
                         output: String? = nil) -> Bool {
@@ -328,15 +280,11 @@ final class GatewayRunStore {
             if old.runID == runID {
                 guard old.outcome == outcome else { return false }
             } else {
-                // A late response for an older, unowned Run cannot replace a
-                // newer terminal receipt after the active index has retired.
                 guard current()[sessionID] == runID ||
                       unresolvedRunID(for: sessionID) == runID else { return false }
             }
         }
         let previousOutput = terminalOutput(sessionID: sessionID, runID: runID)
-        // Exact terminal output is immutable. A late callback cannot
-        // replace the first authoritative final body.
         let keptOutput = previousOutput ?? ((output?.isEmpty ?? true) ? nil : output)
         records[sessionID] = TerminalReceipt(runID: runID, outcome: outcome,
                                             output: keptOutput)
@@ -347,15 +295,12 @@ final class GatewayRunStore {
         return !persistenceFailed
     }
 
-    /// The Run this session already settled against a validated terminal status.
-    /// A later history refresh that reports `unknown` must not re-lock it.
     func settledRunID(sessionID: String) -> String? {
         guard isValid, current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
               let receipt = currentTerminals()[sessionID] else { return nil }
         return receipt.runID
     }
 
-    /// The final reply text the Run reported at settle time, if it was captured.
     func terminalOutput(sessionID: String, runID: String) -> String? {
         guard isValid, let receipt = currentTerminals()[sessionID], receipt.runID == runID else { return nil }
         if let store = outputStore(sessionID: sessionID),
@@ -363,8 +308,6 @@ final class GatewayRunStore {
         return receipt.output.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// The model calls this only after a durable archive owns the body.
-    /// Terminal metadata remains; cleanup is not execution authority.
     func retireTerminalOutput(sessionID: String, runID: String) {
         guard isValid, currentTerminals()[sessionID]?.runID == runID,
               let store = outputStore(sessionID: sessionID) else { return }
@@ -377,7 +320,6 @@ final class GatewayRunStore {
         if !persistTerminals(records) { persistenceFailed = true }
     }
 
-    /// An unresolved 404 is a durable diagnostic, not verified absence.
     func unresolvedRunID(for sessionID: String) -> String? {
         guard isValid else { return nil }
         if persistenceFailed { return unresolved[sessionID] }
@@ -387,8 +329,6 @@ final class GatewayRunStore {
         return unresolved[sessionID]
     }
 
-    /// Drop the tombstone only after a fresh, exact-ID terminal response.
-    /// A random later alive response never grants permission to resurrect.
     @discardableResult
     func clearUnresolved(runID: String, sessionID: String) -> Bool {
         guard isValid, unresolvedRunID(for: sessionID) == runID else { return false }
@@ -403,8 +343,6 @@ final class GatewayRunStore {
         return true
     }
 
-    /// Mark only the exact current Run unresolved. Persist the tombstone first,
-    /// then retire its misleading running flag. A failed write stays fail-closed.
     @discardableResult
     func markUnresolved(runID: String, sessionID: String) -> Bool {
         guard isValid, current()[sessionID] == runID else { return false }
@@ -422,8 +360,6 @@ final class GatewayRunStore {
         return !persistenceFailed
     }
 
-    /// Snapshot the run dictionary once for a whole session list. Calling
-    /// runID(for:) once per row repeatedly materializes UserDefaults values.
     func runIDs(for sessionIDs: [String]) -> [String: String] {
         let snapshot = current()
         var found: [String: String] = [:]
@@ -433,8 +369,6 @@ final class GatewayRunStore {
         return found
     }
 
-    /// A durable model receipt can repair a lost local index after restart.
-    /// Never overwrite a different Run, terminal, tombstone or user release.
     func restoreAcceptedRunIdentity(sessionID: String, runID: String) {
         guard isValid, !persistenceFailed, !runID.isEmpty,
               current()[sessionID] == nil,
@@ -442,9 +376,6 @@ final class GatewayRunStore {
               !wasUserReleased(sessionID: sessionID, runID: runID),
               !wasHistorySettled(sessionID: sessionID, runID: runID) else { return }
         if let terminal = currentTerminals()[sessionID] {
-            // A terminal for the same Run is newer than its accepted receipt.
-            // A different Run's terminal belongs to an earlier turn and cannot
-            // hide this newly accepted identity.
             guard terminal.runID != runID else { return }
             discardTerminal(sessionID: sessionID)
             guard !persistenceFailed else { return }
@@ -454,15 +385,12 @@ final class GatewayRunStore {
 
     func remember(runID: String, sessionID: String) {
         guard isValid else { noteRetired(); return }
-        // A delayed status response must not resurrect a 404-retired Run.
         if unresolvedRunID(for: sessionID) == runID ||
             wasUserReleased(sessionID: sessionID, runID: runID) ||
             wasHistorySettled(sessionID: sessionID, runID: runID) { return }
         discardTerminal(sessionID: sessionID)
         values = current()
         values[sessionID] = runID
-        // Active records are intentionally not expired by time: elapsed time cannot prove a run ended.
-        // 内存值必须保持正确，写盘失败只置标记、不回滚。
         persistenceFailed = !persist(values)
         if !persistenceFailed, unresolvedRunID(for: sessionID) != nil {
             unresolved.removeValue(forKey: sessionID)
@@ -480,7 +408,6 @@ final class GatewayRunStore {
         persistenceFailed = !persist(values)
     }
 
-    /// 只写一行状态，不带任何会话/run 标识。
     private static func diagnose(_ message: String) {
         _ = try? FileHandle.standardError.write(contentsOf: Data(("[HermesNative][gateway-run] " + message + "\n").utf8))
     }

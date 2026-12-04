@@ -36,8 +36,6 @@ extension NativeChatView {
 
     var composerSection: some View {
         ChatComposer(
-            // 输入文本由输入框自己持有（见 ChatComposer）：一次按键只失效输入框子树，
-            // 不再触发本页重建 + ChatListSnapshot 的 2000 行比较。
             initialDraft: objects.initialDraft,
             draftSync: draftSync,
             insertion: composerInsertion,
@@ -65,10 +63,6 @@ extension NativeChatView {
                 attachments.errorMessage != nil || attachments.lastPersistenceResult?.failure != nil,
             onSend: { text in
                 guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend else {
-                    // ChatComposer claims the tap synchronously. Release that
-                    // lease on every rejection path, including races where the
-                    // rendered button was enabled but this action is no longer
-                    // valid.
                     draftSync = ChatComposerDraftSync(
                         token: draftSync.token &+ 1, text: text,
                         onlyIfCurrent: text)
@@ -84,18 +78,11 @@ extension NativeChatView {
                 pendingUserTurnFocus = !model.running
                 let accepted = model.admitMessage(localAttachments: localBatch)
                 if accepted && (model.draft.isEmpty || model.draft != text) {
-                    // Local admission is synchronous and has already cleared
-                    // the model draft. Clear the mounted editor in the same
-                    // action so a host publication cannot make the tap look
-                    // ignored and encourage a duplicate submission.
                     syncedDraft = ""
                     draftSync = ChatComposerDraftSync(
                         token: draftSync.token &+ 1, text: "",
                         onlyIfCurrent: text)
                 } else if accepted {
-                    // The Outbox row is durable. If the separate draft cleanup
-                    // could not be verified, keep the editor contents instead
-                    // of pretending they were safely cleared.
                     pendingUserTurnFocus = false
                     model.notice = "消息已保存；原草稿清理失败，正文仍保留在输入框。"
                     draftSync = ChatComposerDraftSync(
@@ -142,7 +129,6 @@ extension NativeChatView {
                     })
             ),
             readOnlyMessage: composerStatusMessage,
-            // Keep routine history sync quiet while preserving actionable notices.
             quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing
                 && model.error == nil && !model.uncertain && !model.hasPendingSend
                 && !model.authenticationRequired && !model.runRecoveryNoticeShown
@@ -155,8 +141,6 @@ extension NativeChatView {
                 showUsage = true
             },
             onInsertCompressCommand: {
-                // The composer owns the insertion token; the parent only
-                // dismisses its own sheets before focus is restored.
                 showUsage = false
             }
         )

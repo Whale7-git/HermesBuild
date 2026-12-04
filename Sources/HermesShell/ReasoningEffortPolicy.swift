@@ -1,7 +1,5 @@
 import Foundation
 
-/// Request-scoped Hermes Gateway reasoning effort. The provider may reject an
-/// effort level; the model directory has no per-model supported-effort field.
 enum ReasoningEffortPolicy {
     static let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
     static func validated(_ value: String?) -> String? {

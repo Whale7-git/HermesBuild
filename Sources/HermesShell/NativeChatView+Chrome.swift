@@ -58,8 +58,6 @@ extension NativeChatView {
 
     var header: some View {
         HStack(spacing: 8) {
-            // A persistent conversation canvas uses a left drawer, not a
-            // navigation pop that tears down the ongoing scroll/stream state.
             Button {
                 composerFocused = false
                 onOpenSidebar()
@@ -68,17 +66,11 @@ extension NativeChatView {
             }
             .accessibilityLabel("打开会话侧栏")
 
-            // One navigation row. A fixed 44pt slot prevents model/run state
-            // transitions from resizing the transcript viewport mid-stream.
             titleSwitchButton
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .center)
 
-            // ChatGPT-style light chrome: chat actions are a single menu;
-            // keep the info panel accessible there instead of a permanent icon.
             Button {
                 composerFocused = false
-                // Match the drawer's New Chat action: a local empty draft
-                // workspace, not an empty network-created Session.
                 app.closeSession()
             } label: {
                 if app.creating { ProgressView().frame(width: 44, height: 44) }
@@ -193,18 +185,12 @@ extension NativeChatView {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
-        // Accessibility fonts may need more than the standard 56pt row.
         .frame(minHeight: 56)
         .background(AppTheme.canvas)
     }
 
-    /// Keep the conversation identity primary and the live activity secondary.
-    /// Both occupy the existing fixed 44pt header slot, so streaming status
-    /// transitions cannot resize the transcript viewport.
     private var titleSwitchButton: some View {
         Button {
-            // Reuse the existing tool/queue panel, preserving a 44pt fixed
-            // header slot across ready, streaming and recovery states.
             showPanel(.task)
         } label: {
         VStack(spacing: 2) {
@@ -257,7 +243,6 @@ extension NativeChatView {
         return "待发送消息与本地数据"
     }
 
-    /// 标题以 AppState 的会话表为准：改名成功后立即回显，不必等页面重建。
     var currentTitle: String {
         app.sessions.first { $0.sessionId == sessionID }?.displayTitle ?? title
     }
@@ -276,7 +261,6 @@ extension NativeChatView {
         composerFocused = false
         restoreCancelled = true
         restoringReading = false
-        // Capture what is actually visible, never a possibly stale disk bookmark.
         findOrigin = controllerBox.value?.captureCurrentReadingPosition()
         findHasMoreMatches = false
         findQueryTooLong = false
@@ -293,7 +277,6 @@ extension NativeChatView {
         } else if items.contains(where: { $0.id == origin.rowID }) {
             navigate(to: origin.rowID, offset: origin.offsetInRow)
         } else {
-            // Only a user-selected return may page toward a missing bookmark.
             Task { await restoreReadingPosition(origin) }
         }
     }
@@ -310,8 +293,6 @@ extension NativeChatView {
         finding = false
     }
 
-    /// A running computation owns its slot until it publishes. A content burst
-    /// is coalesced into one subsequent pass, including while the worker runs.
     func scheduleFind(_ event: FindDebouncePolicy.Event, jump: Bool) {
         switch FindDebouncePolicy.action(event, running: findWork.active) {
         case .cancel:
@@ -374,8 +355,6 @@ extension NativeChatView {
         navigate(to: id, findOrdinal: findOrdinal(for: id))
     }
 
-    /// 当前命中在本行内是第几个（0-based）。只有当前命中所在行返回非 nil，
-    /// 其余行不传序号 → 全部按「普通命中」着色。
     func findOrdinal(for rowID: String) -> Int? {
         guard showFind, findHits.indices.contains(findIndex) else { return nil }
         guard findHits[findIndex].rowID == rowID else { return nil }
@@ -463,9 +442,6 @@ extension NativeChatView {
         export.cancel()
     }
 
-    /// Capture immutable values; the independent pager never calls loadOlder().
-    /// Files are formatted/written off MainActor, and a stale task cannot raise
-    /// a share sheet after leaving this account/instance/conversation.
     func exportTranscript(fullHistory: Bool = false) {
         guard export.progress == nil, !model.transcript.messages.isEmpty,
               !fullHistory || canFetchFullExport else { return }

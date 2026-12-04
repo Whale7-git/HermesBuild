@@ -1,7 +1,5 @@
 import Foundation
 
-/// Presentation-only warning derived from the latest server-reported prompt
-/// size. A missing or malformed count never becomes a fabricated percentage.
 struct ChatContextPressure: Equatable {
     enum Severity: Equatable {
         case elevated

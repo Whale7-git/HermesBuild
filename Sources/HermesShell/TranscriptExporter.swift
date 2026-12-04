@@ -1,9 +1,5 @@
 import Foundation
 
-/// 会话导出选项。默认带上工具与用量，不导出 reasoning。
-///
-/// `includeReasoning` 目前是「预留开关」：`ChatMessage` 没有 reasoning 字段，
-/// 拿不到就不编造，打开该选项也只是空操作（等数据结构补上字段再接）。
 struct TranscriptExportOptions: Equatable, Sendable {
     var includeTools = true
     var includeReasoning = false
@@ -24,12 +20,8 @@ struct TranscriptExportContext: Sendable {
     var partialReason: String? = nil
 }
 
-/// 只依赖 Foundation：不碰 SwiftUI/UIKit，也不碰 ChatTimeline，
-/// 这样离线单测可以直接 `swiftc ChatCore.swift TranscriptExporter.swift`。
 enum TranscriptExporter {
-    /// 标题为空（含纯空白）时的兜底。
     static let placeholderTitle = "未命名会话"
-    /// 单个工具结果的字节上限；超出后截断并标注原始长度。
     static let resultByteLimit = 8192
 
     // MARK: - 会话
@@ -68,7 +60,6 @@ enum TranscriptExporter {
         }
 
         if options.includeTools {
-            // 没有归属（或锚点已不在本次导出里）的工具集中放到文末。
             let known = Set(messages.map { $0.id })
             let orphans = tools.filter { tool in
                 guard let anchor = tool.afterMessageID else { return true }
@@ -91,7 +82,6 @@ enum TranscriptExporter {
 
     // MARK: - 单条消息
 
-    /// 单条消息：用于「复制这条为 Markdown」；不含标题与用量。
     static func markdown(for message: ChatMessage, tools: [ChatTool] = []) -> String {
         var blocks = [messageBlock(message)]
         for tool in tools where tool.afterMessageID == message.id {
@@ -142,8 +132,6 @@ enum TranscriptExporter {
         return lines.joined(separator: "\n")
     }
 
-    /// 正文原样输出；一旦里面有 ``` 及更长的连续反引号，就整体套一层更长的围栏，
-    /// 保证「导出 → 再解析」拿到的是同一段文本，而不是被截断的代码块。
     private static func bodyBlock(_ content: String) -> String {
         let text = content.trimmingCharacters(in: .newlines)
         let longest = longestBacktickRun(in: text)
@@ -172,7 +160,6 @@ enum TranscriptExporter {
         ].joined(separator: "\n")
     }
 
-    /// 结果超过上限时按 UTF-8 字节截断：逐字节回退到合法边界，绝不切半个字符。
     private static func truncatedResult(_ text: String) -> String {
         let bytes = Data(text.utf8)
         let original = bytes.count
@@ -196,7 +183,6 @@ enum TranscriptExporter {
         return "\(fence)\n\(text)\n\(fence)"
     }
 
-    /// 正文与工具输出里最长的一段连续反引号；用于挑一个不会被内容打断的围栏。
     private static func longestBacktickRun(in text: String) -> Int {
         var longest = 0
         var current = 0
@@ -237,7 +223,6 @@ enum TranscriptExporter {
         return (["## 用量"] + items).joined(separator: "\n")
     }
 
-    /// 千分位固定用 en_US_POSIX，避免不同机器语言环境导出不同数字。
     private static let numberFormatter: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -258,7 +243,6 @@ enum TranscriptExporter {
 
     // MARK: - 时间
 
-    /// 固定 zh_CN + 公历 + 当前时区；测试只断言带 `*`，不断言具体时刻。
     private static let stampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")

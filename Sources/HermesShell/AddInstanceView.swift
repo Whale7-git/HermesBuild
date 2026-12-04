@@ -1,10 +1,8 @@
 import SwiftUI
 
-/// Adds or edits a Gateway connection. Retired instances remain readable.
 struct AddInstanceView: View {
     @ObservedObject var app: AppState
     let onClose: () -> Void
-    /// Edit mode uses an immutable identity, not a potentially shifted index.
     private let editingID: UUID?
 
     @State private var name: String
@@ -51,13 +49,9 @@ struct AddInstanceView: View {
                                     ? "Gateway 访问密钥"
                                     : "新访问密钥（留空不变）",
                                     text: $apiKey)
-                            // Gateway API keys are not website passwords.
-                            // Avoid offering iOS Passwords save/autofill during
-                            // new instance setup (same policy as Gateway login).
                             .textContentType(nil)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                     // No WebUI fallback field for newly created Gateway instances.
                     } header: { Text("访问凭证") }
                       footer: {
                         if editingID != nil {

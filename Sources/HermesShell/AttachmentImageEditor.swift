@@ -11,12 +11,6 @@ struct AttachmentEditSelection: Identifiable {
 }
 
 enum AttachmentImageRenderer {
-    /// 编辑链只处理 scale == 1 的位图。
-    ///
-    /// 裁剪用 `cgImage` 的**像素**坐标，画布用 `image.size` 的**点**坐标；
-    /// 两者只有在 scale == 1 时才等价。任何引入 scale ≠ 1 的源图（例如
-    /// `UIImage(named:)` 或改过 `UIGraphicsImageRendererFormat.scale`）都会让
-    /// 裁剪框与手指位置错位一倍，所以这里显式归一化，不依赖调用方自觉。
     static func normalized(_ image: UIImage) -> UIImage {
         guard image.scale != 1 else { return image }
         let pixels = CGSize(width: image.size.width * image.scale,
@@ -36,7 +30,6 @@ enum AttachmentImageRenderer {
                 kCGImageSourceThumbnailMaxPixelSize: maxEdge,
                 kCGImageSourceShouldCacheImmediately: true
               ] as CFDictionary) else { throw AttachmentError.unsupportedPreview }
-        // 统一成 scale == 1，锁住「点 == 像素」这条不变量。
         var image = normalized(UIImage(cgImage: cg))
         for step in steps {
             try Task.checkCancellation()
@@ -71,7 +64,6 @@ enum AttachmentImageRenderer {
 
     static func export(data: Data, steps: [ImageEditStep]) throws -> Data {
         let image = try render(data: data, steps: steps, maxEdge: 4096)
-        // Flatten transparency onto white and normalize orientation/metadata.
         let flattened = draw(size: image.size) { _ in image.draw(at: .zero) }
         for quality in [0.90, 0.75, 0.60] {
             try Task.checkCancellation()
@@ -321,7 +313,6 @@ struct AttachmentImageEditor: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("image-crop"))
                 .onChanged { value in
-                    // The named space belongs to the full canvas, not the handle.
                     let x = min(1, max(0, value.location.x / max(1, size.width)))
                     let y = min(1, max(0, value.location.y / max(1, size.height)))
                     if leading {

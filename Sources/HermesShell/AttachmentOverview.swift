@@ -1,14 +1,10 @@
 import SwiftUI
 
-/// An explicit, bounded view of the conversation's loaded attachment metadata.
-/// Earlier pages use the existing atomic history pager; no second full-history
-/// fetch or eager full-size attachment download is started by opening this page.
 struct AttachmentOverview: View {
     @ObservedObject var model: NativeChatModel
     let baseURL: URL
     let sessionID: String
     let scope: String
-    /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
     var authorization: AttachmentAuthorization = .anonymous
     let ratios: ImageRatioSnapshot
     let onLocate: (String) -> Void
@@ -19,9 +15,6 @@ struct AttachmentOverview: View {
     @State private var shownFiles = 20
     @State private var shownImages = 24
     @State private var catalog: [AttachmentCatalog.Entry]
-    /// 上一次「加载更早历史」的结果提示；nil 表示还没加载过。
-    /// 总览按 messages.reversed() 排列，更早的条目落在列表末尾，
-    /// 不给出可见反馈时用户会以为按钮没生效。
     @State private var loadOutcome: LoadOutcome?
 
     init(model: NativeChatModel, baseURL: URL, sessionID: String, scope: String,
@@ -39,8 +32,6 @@ struct AttachmentOverview: View {
         let reachedEnd: Bool
     }
 
-    /// The index has stable row+path IDs even if earlier history is prepended;
-    /// classification and URL safety still pass through the existing parser.
     private var mediaItems: [AttachmentMediaItem] {
         AttachmentMediaIndex.candidates(catalog).compactMap { candidate in
             guard let attachment = HistoryAttachment.parse([candidate.path], baseURL: baseURL).first,
@@ -148,8 +139,6 @@ struct AttachmentOverview: View {
                                 await model.loadOlder()
                                 loading = false
                                 refreshCatalog()
-                                // Earlier entries append after the visible media/file budgets.
-                                // Reset the viewport windows and report the actual loaded delta.
                                 shownFiles = 20
                                 shownImages = 24
                                 loadOutcome = LoadOutcome(
@@ -202,7 +191,6 @@ struct AttachmentOverview: View {
 
     private func refreshCatalog() { catalog = AttachmentCatalog.entries(model.transcript.messages) }
 
-    /// 加载结果必须说清「多了几条」或「没有更多」，不能让按钮看起来没反应。
     private func outcomeText(_ outcome: LoadOutcome) -> String {
         if outcome.added > 0 {
             return outcome.reachedEnd

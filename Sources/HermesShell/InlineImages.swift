@@ -2,27 +2,19 @@ import SwiftUI
 import UIKit
 import ImageIO
 
-/// Internal and external images share a three-operation transfer/decode budget.
-/// Only credential-free external URLs share in-flight work and decoded cache.
 @MainActor
 final class RemoteImageLoader {
     static let shared = RemoteImageLoader()
 
     private let cache = NSCache<NSString, UIImage>()
-    /// 认证图片（会话内附件）的解码缓存。
-    /// 原先这类图片完全没有缓存，且池键用 `UUID()`，等于每次滚动到同一张图都要
-    /// 重新请求 WebUI + 重新解码：长会话来回滚动会持续打满网络与 CPU。
-    /// 现在键是「来源 + 会话 + 归一化路径」，同图复用；数量/体积都有上限。
     private let authenticatedCache = NSCache<NSString, UIImage>()
     private enum WorkKey: Hashable, Sendable {
         case remote(URL)
-        /// 认证请求按稳定键合并在途工作，而不是每次一个全新 UUID。
         case authenticated(String)
     }
     private let work = SharedAsyncResourcePool<WorkKey, DecodedRemoteImage>(maxConcurrent: 3)
     private var memoryObserver: NSObjectProtocol?
 
-    // UIImage is immutable here: it is decoded once off-main, then read by UI.
     private struct DecodedRemoteImage: @unchecked Sendable { let image: UIImage }
 
     private init() {
@@ -44,8 +36,6 @@ final class RemoteImageLoader {
 
     func cached(_ url: URL) -> UIImage? { cache.object(forKey: url.absoluteString as NSString) }
 
-    /// 账号/实例切换时调用：认证图片可能属于上一个账号，必须整片清掉，
-    /// 不能靠「会话 ID 恰好不同」来碰运气。
     func purgeAuthenticated() { authenticatedCache.removeAllObjects() }
 
     func load(_ url: URL) async throws -> UIImage {
@@ -55,8 +45,6 @@ final class RemoteImageLoader {
             throw AttachmentError.unsafeURL
         }
         let result = try await work.value(for: .remote(url)) {
-            // The transport checks status, raster MIME and the byte limit while
-            // receiving; no unbounded URLSession.data(for:) allocation occurs.
             let data = try await RemoteImageDataLoader().data(for: url)
             return try await Self.decode(data)
         }
@@ -67,15 +55,6 @@ final class RemoteImageLoader {
         return image
     }
 
-    /// Recognized same-origin API URLs are normalized to their opaque file
-    /// reference and rebound to the currently captured session. Other HTTP URLs
-    /// remain credential-free.
-    ///
-    /// 认证结果现在会缓存：键 = 账号作用域 + baseURL + sessionID + 归一化路径。
-    /// 四者共同决定「哪一份凭据能读到哪一张图」，因此跨账号/跨会话都不会串图。
-    ///
-    /// `accountScope` 为空表示调用方没有账号维度（例如单次打开的原图预览）：
-    /// 这种情况**不缓存**，宁可多请求一次，也不冒跨账号复用图片的风险。
     func load(path raw: String, baseURL: URL, sessionID: String,
               accountScope: String = "",
               authorization: AttachmentAuthorization = .anonymous) async throws -> UIImage {
@@ -108,8 +87,6 @@ final class RemoteImageLoader {
         return image
     }
 
-    /// 稳定的认证图片键。路径可能带 query/fragment 或不同前缀，这里只做
-    /// 「同账号 + 同来源 + 同会话 + 同字符串路径」的精确复用，不猜测等价关系。
     private static func authenticatedKey(scope: String, baseURL: URL, sessionID: String,
                                          path: String) -> String {
         scope + "\u{1}" + baseURL.absoluteString + "\u{1}" + sessionID + "\u{1}" + path
@@ -126,7 +103,6 @@ final class RemoteImageLoader {
 }
 
 enum InlineImageDecoder {
-    /// 降采样后再建 UIImage，绝不整幅解码不可信尺寸。
     nonisolated static func downsample(_ data: Data, maxPixel: Int) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData,
                                                        [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -146,19 +122,13 @@ enum InlineImageDecoder {
     }
 }
 
-/// 按真实纵横比排版的图片。
-///
-/// 比例在创建时冻结：加载完成只把真实比例写进缓存，不改变这一行的行高；
-/// 下次进入会话（新的快照）才会用上新的比例。未知比例用固定 4:3 占位。
 struct InlineImageView: View {
     let raw: String
     let baseURL: URL
     let sessionID: String
     var onTap: ((UIImage) -> Void)?
-    /// 真实比例（高/宽）回写；只影响下次进入会话的布局。
     var ratioScope: String
     var tile: Bool
-    /// 预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
     var authorization: AttachmentAuthorization = .anonymous
 
     @State private var layoutRatio: CGFloat?
@@ -166,8 +136,6 @@ struct InlineImageView: View {
     @State private var failed = false
     @State private var failureReason: String?
     @State private var attempt = 0
-    // Consent belongs to one exact source; a recycled SwiftUI row cannot carry
-    // approval to a different URL or another account/session.
     @State private var approvedExternalSource: String?
 
     init(raw: String, baseURL: URL, sessionID: String, ratio: CGFloat? = nil,
@@ -261,7 +229,6 @@ struct InlineImageView: View {
         }
     }
 
-    /// 长图固定高度并裁掉下半部分：只显示开头，比例仍然来自真实像素。
     private var longBox: some View {
         ZStack(alignment: .top) {
             if let image, let ratio = layoutRatio {
@@ -325,7 +292,6 @@ struct InlineImageView: View {
                 sessionID: sessionID, accountScope: ratioScope, authorization: authorization)
             try Task.checkCancellation()
             image = loaded
-            // 只写缓存，不动 layoutRatio：当前行高必须保持不变。
             if loaded.size.width > 0, loaded.size.height > 0 {
                 ImageRatioStore.shared.remember(token: writeToken, sessionID: sessionID,
                     path: raw, ratio: loaded.size.height / loaded.size.width)

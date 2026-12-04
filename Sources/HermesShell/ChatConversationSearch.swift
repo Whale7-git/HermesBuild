@@ -17,18 +17,14 @@ enum ChatConversationSearch {
     }
     struct Result: Sendable {
         let hits: [Hit]
-        /// True only when the (limit + 1)th match was actually observed.
         let hasMoreMatches: Bool
         let queryTooLong: Bool
     }
 
-    /// Compatibility entry point for callers that only need loaded-window hits.
     static func find(_ query: String, in documents: [Document], limit: Int = 300) -> [Hit] {
         findDetailed(query, in: documents, limit: limit).hits
     }
 
-    /// Search the loaded message window, not unpaged server history.
-    /// UTF-16 offsets stay inside NSString; snippets preserve grapheme boundaries.
     static func findDetailed(_ query: String, in documents: [Document], limit: Int = 300) -> Result {
         scan(query, in: documents, limit: limit, prepare: searchableText)
     }
@@ -56,7 +52,6 @@ enum ChatConversationSearch {
                 let range = source.range(of: term, options: [.caseInsensitive, .diacriticInsensitive],
                     range: NSRange(location: start, length: source.length - start))
                 guard range.location != NSNotFound, range.length > 0 else { break }
-                // Exact-limit is not proof of truncation; the extra match is.
                 if hits.count == limit {
                     return Result(hits: hits, hasMoreMatches: true, queryTooLong: false)
                 }
@@ -73,8 +68,6 @@ enum ChatConversationSearch {
         return Result(hits: hits, hasMoreMatches: false, queryTooLong: false)
     }
 
-    /// Use the same Foundation parser as the visible Markdown document. Source
-    /// syntax and link destinations must not shift visible occurrence ordinals.
     static func searchableText(_ document: Document) -> String {
         #if canImport(Darwin)
         if document.markdown,
@@ -87,9 +80,6 @@ enum ChatConversationSearch {
     }
 }
 
-/// Waiting and computing both own the single search slot. Content arriving
-/// during a computation schedules one later pass; it never cancels that pass.
-/// Tickets also prevent a cancelled old task from resetting its successor.
 struct FindWorkState {
     private(set) var ticket: UInt64 = 0
     private(set) var active = false
@@ -118,8 +108,6 @@ struct FindWorkState {
     }
 }
 
-/// Reuse unchanged rendered search text while the live tail grows. Parsing all
-/// loaded Markdown again every 200ms would compete with the visible renderer.
 actor ChatFindWorker {
     private struct Entry {
         let document: ChatConversationSearch.Document
@@ -165,9 +153,6 @@ actor ChatFindWorker {
                 plain = ChatConversationSearch.searchableText(document)
                 if let old = cache.removeValue(forKey: document.id) { bytes -= old.cost }
                 let cost = document.text.utf8.count + plain.utf8.count + 128
-                // Stable admission is deliberate: sequentially scanning more
-                // than capacity through an LRU evicts the ENTIRE previous pass.
-                // Keep a reusable subset until those documents leave/change.
                 if cache.count < countLimit, cost <= min(byteLimit, 256 * 1024), cost <= byteLimit - bytes {
                     cache[document.id] = Entry(document: document, plain: plain, cost: cost)
                     bytes += cost

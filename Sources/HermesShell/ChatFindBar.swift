@@ -1,8 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// A stable-height search surface: changes to loading/count never resize the
-/// scroll viewport. Navigation only occurs for an explicit user action.
 struct ChatFindBar: View {
     @Binding var query: String
     let count: Int

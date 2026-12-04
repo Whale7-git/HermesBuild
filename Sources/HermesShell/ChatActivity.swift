@@ -1,6 +1,5 @@
 import Foundation
 
-/// Presentation of client knowledge, not a claim about server execution.
 enum ChatActivity: Equatable {
     case ready, loading, syncing, sending, connecting, replying, stopping
     case reconnecting, verifying, suspended, needsVerification, needsLogin, readOnly
@@ -41,8 +40,6 @@ enum ChatActivity: Equatable {
         }
     }
 
-    /// Old unfinished tools must never become active again just because a new
-    /// user turn starts. Nil/unloaded anchors remain unknown, never fabricated.
     static func activeToolIDs(messages: [ChatMessage], tools: [ChatTool]) -> Set<String> {
         let start = messages.lastIndex(where: { $0.role == "user" }) ?? messages.startIndex
         let anchors = Set(messages[start...].map(\.id))
@@ -54,9 +51,6 @@ enum ChatActivity: Equatable {
     }
 }
 
-
-/// A warning action and its label share one policy. An unresolved run takes
-/// precedence over a degraded recovery record without hiding real I/O errors.
 enum ChatNoticeAction: Equatable {
     case details, reconcilePending, verifyStatus, retry
 
@@ -78,9 +72,6 @@ enum ChatNoticeAction: Equatable {
     }
 }
 
-
-/// One product-facing projection for chrome, notices and task panels.
-/// It must never be used as authority to send, stop, or retire a receipt.
 struct SessionPresentationState: Equatable {
     let title: String
     let showsProgress: Bool

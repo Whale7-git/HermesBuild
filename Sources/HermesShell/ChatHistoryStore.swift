@@ -1,7 +1,5 @@
 import Foundation
 
-/// A display-only copy of history confirmed by a GET. Runtime stream state,
-/// cursors, credentials, drafts and optimistic messages never enter this DTO.
 struct ChatHistoryRecord {
     let sessionID: String
     var messages: [ChatMessage]
@@ -10,7 +8,6 @@ struct ChatHistoryRecord {
     var model: String?
     var usage: ChatUsage?
     var savedAt: Date
-    /// Count of tools which could not fit even as identity-only cache entries.
     var uncachedToolCount: Int = 0
 
     init(snapshot: ChatSnapshot, savedAt: Date = Date()) {
@@ -33,9 +30,6 @@ struct ChatHistoryRecord {
     }
 }
 
-/// Files live in the application's purgeable sandbox cache, never shared
-/// preferences or the document picker. All I/O and JSON coding use one utility
-/// queue; a burst of updates replaces a pending write instead of blocking UI.
 final class ChatHistoryStore: Sendable {
     enum WriteFailure: String, Hashable, Sendable {
         case serialization
@@ -47,21 +41,13 @@ final class ChatHistoryStore: Sendable {
     struct WriteReport: Sendable, Equatable {
         let failure: WriteFailure?
         var succeeded: Bool { failure == nil }
-        /// `nil` means the write was superseded, retired, or had nothing
-        /// pending. Those are lifecycle outcomes, not storage failures.
         static let ok = WriteReport(failure: nil)
         static func failed(_ failure: WriteFailure) -> WriteReport {
             WriteReport(failure: failure)
         }
     }
 
-    /// Called on the history-cache utility queue after a confirmed snapshot is
-    /// persisted. The store never reads the runtime log itself: it is compiled
-    /// into standalone offline suites and logging must not become an I/O
-    /// dependency of cache persistence. The callback carries only a category.
     private let report: (@Sendable (WriteReport) -> Void)?
-    /// Failure classes already reported by this page. A failing disk should not
-    /// add one identical warning for every streamed snapshot.
     private let reportedFailures = ReportedFailures()
 
     private final class ReportedFailures: @unchecked Sendable {
@@ -83,7 +69,6 @@ final class ChatHistoryStore: Sendable {
         var maxMessages = 1200
         var maxTools = 600
         var maxEntries = 512
-        /// Bounds each private tool-result sidecar; all files share maxTotalBytes.
         var maxResultFileBytes = 12 * 1024 * 1024
     }
 
@@ -141,10 +126,8 @@ final class ChatHistoryStore: Sendable {
         let done: Bool
         let isError: Bool
         let afterMessageID: String?
-        /// Optional keys decode build228's legacy cache envelopes unchanged.
         let omittedResultBytes: Int?
         let omittedArgsBytes: Int?
-        /// Optional on legacy envelopes. A missing sidecar is not full content.
         let resultFileID: String?
         init(_ value: ChatTool, omitResult: Bool = false, omitArgs: Bool = false,
              resultFileID: String? = nil) {
@@ -202,12 +185,10 @@ final class ChatHistoryStore: Sendable {
         var messages: [Message]
         var tools: [Tool]
         var olderOffset: Int
-        /// Optional key for backwards-compatible reading of earlier envelopes.
         var omittedToolCount: Int?
         let model: String?
         let usage: Usage?
         var value: ChatHistoryRecord {
-            // Build without passing an active-stream snapshot into the model.
             ChatHistoryRecord(sessionID: scope.sessionID, messages: messages.map(\.value), tools: tools.map(\.value),
                               olderOffset: olderOffset, model: model, usage: usage?.value, savedAt: savedAt,
                               uncachedToolCount: omittedToolCount ?? 0)
@@ -229,12 +210,7 @@ final class ChatHistoryStore: Sendable {
     private static let queue = DispatchQueue(label: "HermesNative.history-cache", qos: .utility)
     private static let generationLock = NSLock()
     private static var publishedGeneration: UInt = 0
-    // Protected by generationLock, not the I/O queue: a new page captures
-    // its scope generation immediately without blocking on disk writes.
-    // Deletion advances this generation; only subsequently created stores
-    // can write the same session ID. This replaces the permanent blacklist.
     private static var sessionGenerations: [String: UInt] = [:]
-    // Queue-owned namespace retirement keeps old signed-out accounts inert.
     private static var retired = Set<String>()
     private static var generation: UInt = 0
     private static var pending: [String: PendingWrite] = [:]
@@ -251,8 +227,6 @@ final class ChatHistoryStore: Sendable {
         root = rootDirectory ?? Self.defaultDirectory
         self.policy = policy
         self.report = report
-        // This short lock never covers I/O; creating a page must not wait for
-        // the utility queue to finish another session's JSON write.
         Self.generationLock.lock()
         generation = Self.publishedGeneration
         sessionGeneration = Self.sessionGenerations[scope.filename] ?? 0
@@ -291,13 +265,10 @@ final class ChatHistoryStore: Sendable {
         }
     }
 
-    /// Finish a debounced confirmed snapshot when the page closes. Encoding and
-    /// disk writes still happen on the utility queue, never in the UI callback.
     func flush() async {
         await withCheckedContinuation { continuation in
             Self.queue.async {
                 let key = self.root.appendingPathComponent(self.scope.filename).path
-                // 关页时顺手把待写快照落盘；失败只意味着「这次没存上」，不影响关页。
                 if self.valid {
                     let report = Self.writePending(key: key)
                     self.publish(report)
@@ -313,8 +284,6 @@ final class ChatHistoryStore: Sendable {
         self.report?(report)
     }
 
-    /// Delete only the named account's cache. Do not mistake an unreadable
-    /// directory or an undecodable envelope for a verified successful cleanup.
     @discardableResult
     static func remove(instanceID: String, accountScope: String,
                        rootDirectory: URL? = nil) async -> CleanupReport {
@@ -347,8 +316,6 @@ final class ChatHistoryStore: Sendable {
                 }
                 var attempted = 0, removed = 0, failed = 0
                 for url in urls {
-                    // Check scope without calling read(): read() may itself
-                    // delete invalid/expired cache files outside this account.
                     guard let data = try? Data(contentsOf: url),
                           let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else {
                         failed += 1 // ownership could not be established
@@ -376,8 +343,6 @@ final class ChatHistoryStore: Sendable {
         }
     }
 
-    /// Global cache deletion is explicit and returns the actual on-disk result.
-    /// Reset generations before deletion so stale writers cannot resurrect data.
     @discardableResult
     static func clearAll(rootDirectory: URL? = nil) async -> CleanupReport {
         await withCheckedContinuation { continuation in
@@ -428,8 +393,6 @@ final class ChatHistoryStore: Sendable {
     func remove() async -> CleanupReport {
         await withCheckedContinuation { continuation in
             Self.queue.async {
-                // A stale controller must never delete the cache of a new
-                // controller that reused the session ID after removal.
                 guard self.valid else {
                     continuation.resume(returning: .empty)
                     return
@@ -480,10 +443,6 @@ final class ChatHistoryStore: Sendable {
         let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = cache.appendingPathComponent("HermesNativeHistory-v1", isDirectory: true)
-        // 历史缓存含会话正文，不进设备备份：换机/恢复时不应把旧账号内容带到新设备。
-        // 目录级失败可以容忍：真正决定「这份文件能不能被备份走」的是写盘时对
-        // **文件本身**设的 `isExcludedFromBackup`（见 writePending，那一处失败会
-        // 直接删文件并放弃这次缓存）。
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var mutable = dir
@@ -491,9 +450,6 @@ final class ChatHistoryStore: Sendable {
         return dir
     }
 
-    /// 返回失败类别，表示这次**没有**把缓存写成功（序列化失败 / 超预算 / 写盘失败 /
-    /// 安全属性没设上）。缓存写失败不影响主流程，所以调用方可以忽略返回值，但签名
-    /// 上必须体现「可能失败」，否则又变成一处静默降级（F-55a / F-71）。
     @discardableResult
     private static func writePending(key: String, token: UUID? = nil) -> WriteReport {
         if let token, pending[key]?.token != token { return .ok }
@@ -515,8 +471,6 @@ final class ChatHistoryStore: Sendable {
         }
         let url = item.root.appendingPathComponent(item.scope.filename)
         var messages = Array(item.record.messages.compactMap(Message.init).suffix(max(1, item.policy.maxMessages)))
-        // Bound the first encode too. Otherwise a thousand very long messages
-        // could allocate hundreds of MB before the encoded-size check below.
         let budget = max(0, item.policy.maxEntryBytes - 1024)
         let messageCosts = messages.map { value in
             value.id.utf8.count + value.role.utf8.count + value.content.utf8.count
@@ -530,7 +484,6 @@ final class ChatHistoryStore: Sendable {
         }
         if removed > 0 { messages.removeFirst(removed) }
         guard messageBytes <= budget else {
-            // 连一条消息都放不下：删掉旧缓存而不是留一份过期窗口冒充最新。
             try? manager.removeItem(at: url)
             clean(root: item.root, policy: item.policy)
             return .failed(.sizeBudget)
@@ -543,8 +496,6 @@ final class ChatHistoryStore: Sendable {
         var tools: [Tool] = []
         var remaining = budget - messageBytes
         var omittedToolCount = max(0, eligible.count - candidates.count)
-        // Preserve latest tool identity and completion state, even when the
-        // full result is multi-megabyte. Missing payload != empty Gateway result.
         for tool in candidates.reversed() {
             let identity = tool.id.utf8.count + tool.name.utf8.count
                 + (tool.afterMessageID?.utf8.count ?? 0) + 512
@@ -555,7 +506,6 @@ final class ChatHistoryStore: Sendable {
                 tools.append(Tool(tool))
                 remaining -= fullCost
             } else if identity <= remaining {
-                // Oversized *arguments* do not justify dropping a small result.
                 let keepResult = resultBytes <= remaining - identity
                 let keepArgs = argsBytes <= remaining - identity - (keepResult ? resultBytes : 0)
                 tools.append(Tool(tool, omitResult: !keepResult, omitArgs: !keepArgs))
@@ -572,17 +522,11 @@ final class ChatHistoryStore: Sendable {
                                 omittedToolCount: omittedToolCount > 0 ? omittedToolCount : nil,
                                 model: item.record.model, usage: item.record.usage.map(Usage.init))
         let encoder = JSONEncoder()
-        // F-55a：`try?` 会把「序列化失败」变成「什么都没发生」，用户看到的是
-        // 「这次没存上」却毫无痕迹。改成显式 catch：删掉该条缓存文件（否则下次
-        // 冷启动会读到更旧的窗口，界面上像是「最新历史丢了」），并返回失败。
         guard var encoded = encode(envelope, using: encoder) else {
             try? manager.removeItem(at: url)
             clean(root: item.root, policy: item.policy)
             return .failed(.serialization)
         }
-        // Escaping JSON characters can exceed the conservative UTF-8 estimate.
-        // Shed tool *payloads* before removing confirmed messages. Preserve
-        // identity and a truthful omitted-byte marker on every re-encode.
         while encoded.count > item.policy.maxEntryBytes && !envelope.tools.isEmpty {
             let idx = envelope.tools.indices.max {
                 let a = envelope.tools[$0], b = envelope.tools[$1]
@@ -606,8 +550,6 @@ final class ChatHistoryStore: Sendable {
             }
             encoded = next
         }
-        // Keep complete messages. If a single newest message cannot fit, remove
-        // the old cache rather than silently truncating its content.
         while encoded.count > item.policy.maxEntryBytes && messages.count > 1 {
             messages.removeFirst(max(1, messages.count / 4))
             envelope.messages = messages
@@ -626,8 +568,6 @@ final class ChatHistoryStore: Sendable {
             clean(root: item.root, policy: item.policy)
             return .failed(.sizeBudget)
         }
-        // Persist authoritative multi-megabyte results independently of the
-        // 4 MiB history envelope. Never claim a missing sidecar is complete.
         for index in envelope.tools.indices {
             let cached = envelope.tools[index]
             guard cached.result.isEmpty,
@@ -647,29 +587,18 @@ final class ChatHistoryStore: Sendable {
             }
         }
         do {
-            // Atomic replacement also prevents interrupted writes from exposing
-            // half a JSON document. iOS data protection requires first unlock.
             #if os(iOS)
             try encoded.write(to: url, options: [.atomic, .completeFileProtection])
             #else
             try encoded.write(to: url, options: .atomic)
             #endif
         } catch {
-            // A cache failure must not replace the network result, but it must
-            // not leave a half-written or unprotected file behind either.
             try? manager.removeItem(at: url)
             diagnose("history cache write failed; entry dropped")
             clean(root: item.root, policy: item.policy)
             return .failed(.diskWrite)
         }
-        // 修改时间只影响淘汰顺序与 maxAge 判断，失败可以容忍。
         try? manager.setAttributes([.modificationDate: item.record.savedAt], ofItemAtPath: url.path)
-        // F-55b：`isExcludedFromBackup` 是安全语义，不是优化。目录级那道（见
-        // defaultDirectory）失败可以放过，因为这里还有文件级的一道；文件级失败
-        // 就必须放弃这份缓存 —— 宁可没有缓存，也不要一份能被备份走的明文。
-        //
-        // 只有 iOS 把它当硬失败：设备备份是 iOS 的行为，离线套件跑在 Linux 上，
-        // 那里这条属性本来就只是尽力而为，若也删文件，缓存会在测试环境里写不进去。
         var excluded = url
         var resources = URLResourceValues()
         resources.isExcludedFromBackup = true
@@ -685,8 +614,6 @@ final class ChatHistoryStore: Sendable {
         #else
         try? excluded.setResourceValues(resources)
         #endif
-        // The committed JSON envelope is the authoritative manifest. Retire
-        // stale result versions only after it has been written and protected.
         let referenced = Set(envelope.tools.compactMap(\.resultFileID))
         for sidecar in resultFiles(for: url, in: item.root) {
             let identifier = sidecar.deletingPathExtension().lastPathComponent
@@ -697,11 +624,6 @@ final class ChatHistoryStore: Sendable {
         return .ok
     }
 
-    /// 序列化失败只在这里留一行 stderr 诊断。
-    ///
-    /// 不走运行时日志记录器：本文件被 `tests/historycache` 等离线套件单独编译，
-    /// 那些套件没有链接日志模块；而且日志系统自身也可能因为磁盘问题失败，
-    /// 递归写日志在这里没有意义。
     private static func encode(_ envelope: Envelope, using encoder: JSONEncoder) -> Data? {
         do {
             return try encoder.encode(envelope)
@@ -711,14 +633,10 @@ final class ChatHistoryStore: Sendable {
         }
     }
 
-    /// 只写状态，不带会话/实例标识，避免诊断行本身泄漏作用域信息。
     private static func diagnose(_ message: String) {
         _ = try? FileHandle.standardError.write(contentsOf: Data(("[HermesNative][history-cache] " + message + "\n").utf8))
     }
 
-
-    /// Rehydrate only same-scope, same-tool authoritative bytes. If a sidecar
-    /// was purged, the existing omittedResultBytes marker remains unchanged.
     private static func restoreResults(_ envelope: Envelope, root: URL, policy: Policy) -> ChatHistoryRecord {
         var record = envelope.value
         for (index, metadata) in envelope.tools.enumerated() {
@@ -820,8 +738,6 @@ final class ChatHistoryStore: Sendable {
     }
 
     private static func clean(root: URL, policy: Policy) {
-        // Directory cleanup uses metadata, not a full JSON decode of every
-        // conversation. Validation of content/version is local to load().
         let existing = files(in: root).compactMap { url -> (URL, Date, Int64)? in
             let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
             let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
@@ -839,8 +755,6 @@ final class ChatHistoryStore: Sendable {
             if count >= policy.maxEntries || size > policy.maxTotalBytes - retained { try? FileManager.default.removeItem(at: url) }
             else { retained += size; count += 1 }
         }
-        // Include sidecars in the same total budget; reap any files whose
-        // transcript is gone or expired. Cache eviction is never authority.
         let liveStems = Set(files(in: root).map { $0.deletingPathExtension().lastPathComponent })
         let sidecars = resultFiles(in: root).compactMap { url -> (URL, Date, Int64)? in
             let stem = url.deletingPathExtension().lastPathComponent.split(separator: ".").first.map(String.init) ?? ""
@@ -870,8 +784,6 @@ final class ChatHistoryStore: Sendable {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
     }
 
-    /// Opaque filenames avoid putting instance/session names in directory lists.
-    /// Scope equality inside the envelope is still checked on every read.
     private static func digest(_ components: [String]) -> String {
         let bytes = (try? JSONEncoder().encode(components)) ?? Data()
         var first: UInt64 = 14695981039346656037

@@ -1,6 +1,5 @@
 import Foundation
 
-/// 工具组的折叠文案。只做展示，不改 `ChatTool` 结构、不改分组规则。
 enum ChatToolSummary {
     struct Item: Equatable {
         let name: String
@@ -8,8 +7,6 @@ enum ChatToolSummary {
         let isError: Bool
     }
 
-    /// 摘要：按名称合并计数，只显示最近两组，其余折成 `+N`。
-    /// 例：`terminal ×2 · read_file`；`read_file · write_file +2`。
     static func summary(_ items: [Item], allowsRunning: Bool = false) -> String {
         guard !items.isEmpty else { return "" }
         if allowsRunning, let active = items.last(where: { !$0.done && !$0.isError }) {
@@ -29,13 +26,9 @@ enum ChatToolSummary {
             return count > 1 ? "\(name) ×\(count)" : name
         }
         let joined = parts.joined(separator: " · ")
-        // `+N` 是折叠计数，不是第三个分组，不能再用分组分隔符连接。
         return hidden > 0 ? joined + " +\(hidden)" : joined
     }
 
-    /// A compact status line used when an execution needs attention.
-    /// A tool that hasn't reported done/error is never declared successful.
-    /// Do not describe these as the terminal status of the whole Run.
     static func statusLine(_ items: [Item], allowsRunning: Bool = false) -> String {
         var success = 0
         var failed = 0
@@ -55,13 +48,11 @@ enum ChatToolSummary {
         return labels.joined(separator: " · ")
     }
 
-    /// 折叠态标题：用用户语言说明结果，不把失败合并成"完成"。
     static func title(_ items: [Item], allowsRunning: Bool = false) -> String {
         guard !items.isEmpty else { return "" }
         let failures = items.filter(\.isError).count
         let settled = items.filter { $0.done || $0.isError }.count
         if allowsRunning, settled < items.count {
-            // A failed earlier tool does not hide the currently running one.
             let failuresLabel = failures > 0 ? " · \(failures) 个失败" : ""
             return "工具进度 \(settled)/\(items.count)\(failuresLabel)"
         }
@@ -71,9 +62,6 @@ enum ChatToolSummary {
     }
 }
 
-/// Stable, readable disclosure labels for a full Hermes execution segment.
-/// Only presentation changes: all messages/tool calls remain in the timeline
-/// and are available through the existing expansion bindings.
 enum ChatExecutionPresentation {
     static func title(messageCount: Int, toolItems: [ChatToolSummary.Item],
                       allowsRunning: Bool) -> String {
@@ -84,8 +72,6 @@ enum ChatExecutionPresentation {
         }
         if failures > 0 { return "执行过程 · \(failures) 项失败" }
         if toolItems.contains(where: { !$0.done }) {
-            // A disconnected run is neither visibly running nor verified as
-            // completed. Do not paint it as a green successful process.
             return "执行过程 · 结果未确认"
         }
         let steps = messageCount + toolItems.count
@@ -100,10 +86,6 @@ enum ChatExecutionPresentation {
     }
 }
 
- 
-/// Immutable, grapheme-safe page index for large tool parameters/results.
-/// Build once off-main when the reader opens. Search uses the complete source,
-/// not the preview or one visible page, and keeps UTF-16 coordinates for UIKit.
 struct ToolPayloadIndex: Sendable {
     struct Page: Sendable {
         let range: Range<String.Index>
@@ -174,7 +156,6 @@ struct ToolPayloadIndex: Sendable {
                 range: NSRange(location: 0, length: totalUTF16))
         }
         guard !isCancelled(), found.location != NSNotFound, found.length > 0 else { return nil }
-        // Binary search the containing page using the indexed UTF-16 offsets.
         var lo = 0, hi = pages.count - 1
         while lo < hi {
             let mid = (lo + hi + 1) / 2

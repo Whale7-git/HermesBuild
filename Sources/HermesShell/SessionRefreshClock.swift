@@ -1,7 +1,5 @@
 import Foundation
 
-/// Last successful home-list refresh, scoped by instance and account. The value
-/// is explanatory UI state only; it never participates in session ordering.
 final class SessionRefreshClock {
     private let defaults: UserDefaults
     private let lock = NSLock()

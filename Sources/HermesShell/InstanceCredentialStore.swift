@@ -3,8 +3,6 @@ import Foundation
 import Security
 #endif
 
-/// An injectable Keychain boundary. Linux tests must provide an explicit mock;
-/// the production implementation never falls back to plaintext preferences.
 protocol InstanceCredentialStorage: AnyObject {
     func read(reference: String) throws -> String?
     func write(_ value: String, reference: String) throws
@@ -57,8 +55,6 @@ final class InstanceCredentialStore: InstanceCredentialStorage {
         request[kSecValueData as String] = Data(value.utf8)
         request[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(request as CFDictionary, nil)
-        // Save creates a fresh immutable reference for every changed credential.
-        // Updating an old slot would make a later transaction failure destructive.
         guard status == errSecSuccess else { throw InstanceCredentialError.operation(status) }
         #else
         throw InstanceCredentialError.unavailable
@@ -77,16 +73,11 @@ final class InstanceCredentialStore: InstanceCredentialStorage {
     }
 }
 
-/// Preferences contain instance metadata and opaque Keychain references only.
-/// New secrets are staged in independent slots before the JSON commit. A failed
-/// write can leave an unreferenced slot, but cannot damage any existing secret.
 struct InstanceStore {
     private static let key = "hermes.instances"
     private static let activeKey = "hermes.activeInstance"
     private static let cleanupKey = "hermes.credentials.pendingCleanup.v1"
 
-    /// Inert setup record keeps the instance model nonempty without a preset host.
-    /// AppState rejects the blank address before issuing any network request.
     static let defaultInstanceName = "尚未配置"
     static let defaultInstanceBaseURL = ""
     static let defaultInstanceWebUIBaseURL = ""
@@ -127,8 +118,6 @@ struct InstanceStore {
 
     static func loadResult(defaults: UserDefaults = .standard,
                            credentials: any InstanceCredentialStorage = InstanceCredentialStore()) -> LoadResult {
-        // A missing preference is a normal first launch. Invalid stored metadata
-        // requires an explicit repair warning; both paths return an inert record.
         let rawData = defaults.data(forKey: key)
         let neverConfigured = (rawData == nil)
         let decoded: [StoredInstance]? = rawData.flatMap { try? JSONDecoder().decode([StoredInstance].self, from: $0) }
@@ -136,8 +125,6 @@ struct InstanceStore {
         let corrupt = !neverConfigured
             && (decoded == nil || stored.isEmpty || Set(stored.map { $0.instance.id }).count != stored.count)
         guard !corrupt, !stored.isEmpty else {
-            // Missing or corrupt configuration produces an inert setup record.
-            // Existing valid instances and their Keychain references are unchanged.
             return LoadResult(
                 instances: [HermesInstance(name: Self.defaultInstanceName,
                                            baseURL: Self.defaultInstanceBaseURL,
@@ -145,7 +132,6 @@ struct InstanceStore {
                                            apiKey: Self.defaultInstanceAPIKey,
                                            webuiBaseURL: Self.defaultInstanceWebUIBaseURL,
                                            gatewayDataPath: Self.defaultInstanceGatewayDataPath)],
-                // 只有数据损坏才提示。首次启动是正常状态，提示会制造不必要的恐慌。
                 warning: corrupt
                     ? "实例配置读取失败，请重新配置网关地址与密钥。"
                     : nil)
@@ -166,8 +152,6 @@ struct InstanceStore {
                     instance.apiKey = secret
                 } catch { failedRead = true }
             } else if instance.backend == .gateway {
-                // Restoring metadata without this-device-only Keychain items
-                // must lead to an explicit credential repair, never silent loss.
                 failedRead = true
             }
             instances.append(instance)
@@ -180,9 +164,6 @@ struct InstanceStore {
                 let warning = try save(instances, defaults: defaults, credentials: credentials)
                 return LoadResult(instances: instances, warning: warning)
             } catch {
-                // A failed secure write must never leave plaintext in preferences.
-                // Encode, persist and verify each step instead of treating set()
-                // as proof that the scrubbed metadata reached disk.
                 let scrubbed = scrubbedInstances(instances)
                 let warning = scrubLegacyPlaintext(
                     instances,
@@ -213,23 +194,14 @@ struct InstanceStore {
                 let old = previousByID[instance.id]?.reference.flatMap { valid(reference: $0, owner: instance.id) ? $0 : nil }
                 var reference = old
                 if !instance.apiKey.isEmpty {
-                    // F-80：必须区分「Keychain 读取抛错」和「读到了不同的值」。
-                    // 旧写法 `try?` 把两者压成 nil，设备刚重启未解锁时每个实例都会被
-                    // 判定为「密钥已变更」→ 批量 re-stage 新 slot、旧 slot 入清理队列，
-                    // 随后一旦 save 失败，用户原本可用的密钥就被静默丢弃。
-                    // 读抛错时整个事务中止并保留原配置：这次保存无法判断真伪，不该动盘。
                     let existing: String?
                     if let old {
-                        // 读抛错直接冒泡到外层 catch：那里会回收已 staged 的槽并抛出，
-                        // 从而保证 metadata 与旧 slot 都不被改动。
                         existing = try credentials.read(reference: old)
                     } else {
                         existing = nil
                     }
                     if existing != instance.apiKey {
                         let created = instance.id.uuidString + "/" + UUID().uuidString
-                        // Register before touching Keychain. An interrupted
-                        // transaction can reclaim its unreferenced slot on load.
                         enqueueCleanup([created], defaults: defaults)
                         staged.append(created)
                         try credentials.write(instance.apiKey, reference: created)
@@ -239,7 +211,6 @@ struct InstanceStore {
                 next.append(StoredInstance(instance: instance, reference: reference))
             }
             let data = try JSONEncoder().encode(next)
-            // No existing metadata or credential slot changes before this point.
             defaults.set(data, forKey: key)
             guard defaults.synchronize(), defaults.data(forKey: key) == data else {
                 throw InstanceCredentialError.invalidConfiguration
@@ -255,8 +226,6 @@ struct InstanceStore {
         return cleanPending(defaults: defaults, credentials: credentials)
     }
 
-    /// 引用格式 `<instanceUUID>/<slotUUID>` 的第一段就是 owner。
-    /// 格式不合法时返回一个不会匹配任何实例的哨兵 UUID。
     private static func ownerOf(_ reference: String) -> UUID {
         let head = reference.split(separator: "/", omittingEmptySubsequences: false).first.map(String.init) ?? ""
         return UUID(uuidString: head) ?? UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
@@ -281,9 +250,6 @@ struct InstanceStore {
             instances.map { StoredInstance(instance: $0, reference: nil) })
     }
 
-    /// Persists metadata without secrets and verifies the exact bytes that can be
-    /// read back. The closures keep the failure paths testable without touching
-    /// production preferences or credentials.
     static func scrubLegacyPlaintext(
         _ instances: [HermesInstance],
         encode: ([HermesInstance]) throws -> Data,
@@ -297,9 +263,6 @@ struct InstanceStore {
             guard let persisted = read(), persisted == data else {
                 return "网关密钥迁移失败，且无法确认明文副本已清除；设备上可能仍保留明文，请立即重试或重新录入密钥。"
             }
-            // StoredInstance intentionally encodes a blank apiKey without a
-            // key. Decode to reject malformed metadata; the exact-byte check
-            // above rejects any extra or legacy field.
             _ = try JSONDecoder().decode([StoredInstance].self, from: persisted)
             return "网关密钥迁移失败，已确认应用内的明文副本被清除；设备上其他位置可能仍保留明文，请立即重试或重新录入密钥。"
         } catch {
@@ -313,12 +276,9 @@ struct InstanceStore {
     }
 
     private static func cleanPending(defaults: UserDefaults, credentials: any InstanceCredentialStorage) -> String? {
-        // A partially completed cleanup can be retried after unlock or restart.
         let live = Set((defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([StoredInstance].self, from: $0) } ?? []).compactMap(\.reference))
         var pending: [String] = []
         for reference in defaults.stringArray(forKey: cleanupKey) ?? [] where !live.contains(reference) {
-            // 只删自己能认领的引用：格式非法或 owner 不匹配的条目一律不动，
-            // 避免清理队列被污染后误删其它实例/账号的 Keychain 项。
             guard valid(reference: reference, owner: ownerOf(reference)) else { continue }
             do { try credentials.remove(reference: reference) }
             catch { pending.append(reference) }

@@ -1,8 +1,5 @@
 import Foundation
 
-/// Persists only opaque session IDs and task categories for the active
-/// instance/account scope. Message text, titles, paths and credentials never
-/// enter this store.
 enum SessionTaskStore {
     private static let prefix = "HermesSessions.tasks.v1."
 
@@ -24,8 +21,6 @@ enum SessionTaskStore {
         guard let data = defaults.data(forKey: key) else { return .missing }
         guard let decoded = try? JSONDecoder().decode(
             [String: SessionTaskObservation].self, from: data) else {
-            // Do NOT overwrite or remove these bytes. A user must explicitly
-            // decide whether to discard a corrupt local task observation set.
             return .corrupt
         }
         return .loaded(decoded.mapValues { value in

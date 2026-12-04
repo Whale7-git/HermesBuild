@@ -1,10 +1,5 @@
 import Foundation
 
-/// Fast path for small, flat JSON objects on the streaming hot path.
-///
-/// Nested values deliberately fall back to Foundation. Streamed token payloads
-/// are flat in production, while terminal/control frames can contain arbitrary
-/// nested data that must retain Foundation's complete JSON semantics.
 enum FastJSONObject {
     enum Value {
         case string(String)
@@ -52,7 +47,6 @@ enum FastJSONObject {
         return value
     }
 
-    /// Encode the one-field token envelope without constructing an NSDictionary.
     static func textEnvelope(_ text: String) -> String {
         var output = "{\"text\":"
         output.reserveCapacity(output.utf8.count + text.utf8.count + 3)

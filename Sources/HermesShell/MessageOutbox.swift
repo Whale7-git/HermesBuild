@@ -1,22 +1,13 @@
 import Foundation
 
-/// One local message list and one verified persistence path. The legacy
-/// queue codec is deliberately retained here for lossless upgrade; it is
-/// not a second independently writable queue.
 extension ChatQueuedTurn {
     var localMessageID: String { "local-outbox-" + id }
 
-    /// A new message durably accepted locally but never attempted remotely.
     var isUnsubmittedAdmission: Bool {
         admission.isAdmitted && isWaiting && submittedAt == nil && steerRunID == nil
     }
 }
 
-/// The exact request reserved immediately before a POST may leave the device.
-///
-/// This belongs to the Outbox rather than to the UI model. `PendingSend` is
-/// retained as a model-scoped compatibility alias so existing callers and
-/// persisted records keep the same encoded shape.
 struct OutboxPendingSend: Codable, Equatable {
     struct ReplyCandidate: Equatable {
         let user: ChatMessage
@@ -35,16 +26,9 @@ struct OutboxPendingSend: Codable, Equatable {
     let historyEnd: Int?
     let knownIDs: Set<String>
     let createdAt: Double
-    /// Whether the user typed this message or the client supplied the
-    /// attachment-only placeholder. Retry preserves the original decision.
     let origin: ChatSendOrigin
-    /// Dismissing the provisional bubble cannot destroy POST evidence.
-    /// Optional preserves decoding of durable records created by old builds.
     var hiddenFromTranscript: Bool? = nil
-    // Optional for backward compatibility. Text and attachment equality never
-    // grants ownership of another queued transaction.
     var queuedTurnID: String? = nil
-    /// Optional so old protected records never falsely claim a keyed POST.
     var submissionKey: String? = nil
     var reasoningEffort: String? = nil
 
@@ -58,9 +42,6 @@ struct OutboxPendingSend: Codable, Equatable {
             knownIDs: knownIDs, pages: pages)
     }
 
-    /// Older FIFO admissions did not save a history boundary. The latest
-    /// matching text and reply can help the person identify the old request.
-    /// Neither row proves the submission key or grants automatic recovery.
     func replyCandidateForConfirmation(in head: ChatSnapshot) -> ReplyCandidate? {
         guard historyEnd == nil, submissionKey != nil, attachments.isEmpty,
               !head.readOnly, head.activeRunEvidence == .absent else { return nil }
@@ -83,19 +64,12 @@ struct OutboxPendingSend: Codable, Equatable {
     }
 
     func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult {
-        // Without a returned Run ID, an empty local Gateway index cannot prove
-        // either absence or execution completion. A matched user row proves
-        // delivery, not that the agent has finished.
         guard submissionKey == nil else { return .failed }
         return deliveryEvidence(in: pages)
     }
 }
 
 extension OutboxPendingSend {
-    /// A queued reservation already persisted the exact request and recovery
-    /// boundary. Copy it rather than resampling model state. Restored
-    /// in-flight rows are intentionally exposed as `.uncertain`, so all three
-    /// nonterminal delivery values are valid sources for this recovery proof.
     init?(queuedTurn: ChatQueuedTurn) {
         guard queuedTurn.delivery == .waiting ||
                 queuedTurn.delivery == .submitting ||
@@ -107,8 +81,6 @@ extension OutboxPendingSend {
               queuedTurn.knownIDs.count <= ChatQueuedTurn.maximumKnownIDs else {
             return nil
         }
-        // Preserve the identity used by records created before queue admission
-        // was persisted. New admissions keep the canonical Outbox row identity.
         let pendingID = queuedTurn.admittedAt == nil
             ? "local-recovered-" + queuedTurn.id
             : queuedTurn.localMessageID
@@ -127,8 +99,6 @@ extension OutboxPendingSend {
     }
 }
 
-/// Disposition of the exact pending delivery receipt. It does not describe
-/// Gateway execution, history loading or composer admission.
 enum OutboxDeliveryDisposition: Equatable, Sendable {
     case none, reconciling, awaitingDecision, acceptedUnretired, absent
 
@@ -156,8 +126,6 @@ enum OutboxStorageHealth: Equatable, Sendable {
     var label: String { self == .ok ? "ok" : "degraded" }
 }
 
-/// Reuse the Outbox display rows while only the text of an existing transcript
-/// row changes. Either a new structure token or changed entries invalidates them.
 struct OutboxTimelineOverlay {
     private var cachedStructure: UUID?
     private var cachedEntries: [ChatQueuedTurn] = []
@@ -213,9 +181,6 @@ struct MessageOutbox: Equatable {
     var stageCleanupFailed: Bool {
         stageInspectionFailed || !staleStageTurnIDs.isEmpty || !unresolvedStageFiles.isEmpty
     }
-    /// Once an exact uploaded payload is owned by the queue, PendingSend or
-    /// accepted receipt, a failed deletion is cleanup debt. Only missing
-    /// ownership or an uninspectable stage directory blocks network mutation.
     var stageCleanupBlocksNetworkMutation: Bool {
         stageInspectionFailed || !unresolvedStageFiles.isEmpty
     }
@@ -227,23 +192,14 @@ struct MessageOutbox: Equatable {
     var hasUnresolvedDelivery: Bool {
         disposition.unresolved
     }
-    /// Local record and attachment facts can make another network mutation
-    /// unsafe without claiming that the last reply or POST has an unknown
-    /// outcome. Keep the two user-facing meanings separate.
     var blocksNetworkMutation: Bool {
         hasUnresolvedDelivery || blocksLocalNetworkMutation
     }
-    /// Durable local damage blocks every network mutation. An unresolved
-    /// earlier delivery does not: canonical Gateway FIFO can accept a later,
-    /// different idempotency key while the exact earlier receipt is retained
-    /// and cannot be replayed as a fresh request.
     var blocksLocalNetworkMutation: Bool {
         storageHealth != .ok || attachmentOwnershipUnverified ||
             stageCleanupBlocksNetworkMutation
     }
 
-    /// One local admission proposal owns the durable queue row. The caller
-    /// publishes it only after `commit` verifies the complete snapshot write.
     func preparingAdmission(id: String, text: String,
                             attachments: [ChatAttachmentPayload], composerText: String,
                             origin: ChatSendOrigin, activeRunID: String?,
@@ -268,10 +224,6 @@ struct MessageOutbox: Equatable {
         storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupFailed
     }
 
-    /// Publish a decoded snapshot through the Outbox's recovery semantics.
-    /// A reservation may precede its PendingSend write, so restored
-    /// `.submitting` rows and waiting rows carrying a submitted timestamp are
-    /// represented as uncertain and cannot be dispatched automatically.
     mutating func restore(_ snapshot: [ChatQueuedTurn]) {
         entries = ChatQueueOrdering.prioritize(snapshot.map { original in
             var turn = original
@@ -284,18 +236,12 @@ struct MessageOutbox: Equatable {
         })
     }
 
-    /// A never-submitted admission can remain queued after restore. Any other
-    /// unresolved row must pause automatic dispatch until an explicit,
-    /// verified recovery action resolves it.
     var requiresRecoveryPauseAfterRestore: Bool {
         entries.contains {
             !$0.isUnsubmittedAdmission && $0.delivery != .accepted
         }
     }
 
-    /// A failed persistence attempt may still leave a possible network mutation
-    /// in memory as uncertain. This changes no stored snapshot and cannot grant
-    /// a retry or dispatch permission.
     mutating func failClosedAfterPersistenceFailure(id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[index].delivery = .uncertain
@@ -309,8 +255,6 @@ struct MessageOutbox: Equatable {
         }
     }
 
-    /// Queue editing and reordering are pure Outbox policy. Callers own only
-    /// runtime exclusion and the durable publish of a returned replacement.
     func removingQueuedTurn(id: String) -> QueueMutation {
         guard let index = entries.firstIndex(where: { $0.id == id }) else {
             return .rejected(.missing)
@@ -389,10 +333,6 @@ struct MessageOutbox: Equatable {
               Set(turns.map(\.id)).count == turns.count else {
             return .rejected(.invalid)
         }
-        // A bulk replacement cannot erase or rewrite an in-flight row. Those
-        // rows retain the only durable evidence for a possible POST. Preserve
-        // the exact protected row instead of rejecting every operation that
-        // also includes unrelated mutable rows.
         var protected = Set(entries.filter {
             $0.delivery == .submitting || $0.delivery == .accepted
         }.map(\.id))
@@ -421,8 +361,6 @@ struct MessageOutbox: Equatable {
         return .replacement(ChatQueueOrdering.prioritize(turns))
     }
 
-    /// Publish the snapshot only after the verified write. The durable queue
-    /// drops its stage reference before the bytes become eligible for removal.
     mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
         let result = Self.persist(next, to: store)
         guard result.succeeded else { return result }
@@ -437,16 +375,10 @@ struct MessageOutbox: Equatable {
             return .ok
         }
         guard store.supportsProtectedOutboxAttachments else { return .ok }
-        // Queue identity is already durable and published. A stage-file
-        // cleanup failure is a separate degraded fact tracked by
-        // MessageOutbox, so it must not tell the caller that admission failed.
         _ = reconcileAttachmentStages(sessionID: store.sessionID, to: store, releasedTurnIDs: released)
         return .ok
     }
 
-    /// Queue entries and delivery receipts share one transactional owner.
-    /// Persistence results are reported by the owning model, never duplicated
-    /// into a second ledger object.
     var pendingSend: OutboxPendingSend?
     private(set) var pendingSendIsPersisted = false
     var acceptedReceipt: ActiveTurnRecovery?
@@ -472,9 +404,6 @@ struct MessageOutbox: Equatable {
         pendingSendIsPersisted = pending != nil
     }
 
-    /// A queued request already has its exact key, payload and boundary in the
-    /// queue record. Hold the projection only in memory instead of duplicating
-    /// the same transaction in a second file.
     mutating func installPendingInMemory(_ pending: OutboxPendingSend) {
         pendingSend = pending
         pendingSendIsPersisted = false
@@ -549,8 +478,6 @@ struct MessageOutbox: Equatable {
         return commit(next, to: store)
     }
 
-    /// Commit the queue removal first so a failed write cannot erase the
-    /// pre-POST evidence. A surviving accepted receipt makes restart safe.
     mutating func settleAccepted(_ receipt: ActiveTurnRecovery,
                                  in store: ChatDraftStore?) -> (result: LocalStoreWriteResult,
                                                                 failedRecord: LocalDataRecord?) {
@@ -591,10 +518,6 @@ struct MessageOutbox: Equatable {
         let turn: ChatQueuedTurn
     }
 
-    /// Both the foreground sender and the server FIFO use the same immutable,
-    /// durably recorded pre-POST boundary and submission identity. Keep the
-    /// reservation distinct from `.submitting`: PendingSend must be durable
-    /// before the row says that a network request may have left the device.
     func preparingSubmission(id: String, historyEnd: Int?, knownIDs: Set<String>,
                              carriesSubmissionKey: Bool,
                              at date: Date = Date()) -> Submission? {
@@ -610,8 +533,6 @@ struct MessageOutbox: Equatable {
         return Submission(entries: next, turn: next[index])
     }
 
-    /// Display-only overlay, never included in the confirmed history cache
-    /// or in Run reconciliation. A canonical in-flight row owns the same ID.
     func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
         let admitted = entries.filter { $0.admittedAt != nil }
         let inFlight = Set(admitted.filter { !$0.isWaiting }.map(\.localMessageID))
@@ -636,18 +557,11 @@ struct MessageOutbox: Equatable {
            let row = acceptedDisplayMessage(receipt, excluding: canonical),
            !canonical.contains(where: { $0.id == row.id }),
            !result.contains(where: { $0.id == row.id }) {
-            // The accepted Run is at most one turn ahead of the remaining
-            // queue. Put its fallback row before followers that have not been
-            // admitted yet.
             result.insert(row, at: 0)
         }
         return result
     }
 
-    /// An accepted receipt remains the display owner until exactly one
-    /// canonical user row proves the same turn. Matching only text is unsafe:
-    /// the pre-POST boundary, known IDs, attachments and Run identity must all
-    /// still agree.
     func acceptedDisplayMessage(_ receipt: ActiveTurnRecovery,
                                 excluding canonical: [ChatMessage]) -> ChatMessage? {
         let matches = canonical.filter { row in
@@ -659,11 +573,6 @@ struct MessageOutbox: Equatable {
             if let historyEnd = receipt.historyEnd {
                 return index >= historyEnd
             }
-            // FIFO receipts have no pre-POST content boundary. A timestamp is
-            // weaker than an index, so require it to be present and no earlier
-            // than the reserved submission time. Otherwise keep the local
-            // accepted row rather than hiding it against an older identical
-            // message.
             guard let submittedAt = receipt.submittedAt,
                   let timestamp = row.timestamp, timestamp.isFinite else { return false }
             return timestamp + 2 >= submittedAt
@@ -698,10 +607,6 @@ struct MessageOutbox: Equatable {
         return (snapshot, .ok)
     }
 
-    /// Reconstruct cleanup ownership from the complete durable state. A stage
-    /// still referenced by its queue row is live. Once its exact uploaded
-    /// payload is in the queue, PendingSend or accepted receipt, its bytes are
-    /// redundant and may be removed. Anything else remains untouched.
     @discardableResult
     mutating func reconcileAttachmentStages(sessionID: String, to store: ChatDraftStore,
                                             releasedTurnIDs: Set<String> = []) -> LocalStoreWriteResult {
@@ -758,16 +663,10 @@ struct MessageOutbox: Equatable {
         return result
     }
 
-    /// Unreadable recovery records prevent attachment ownership from being
-    /// proven, so network mutations remain degraded until a later successful
-    /// read reconciles the actual stage files. Never invent a stage filename:
-    /// the synthetic entry has no filesystem owner and can permanently block
-    /// sending after the user explicitly abandons the damaged record.
     mutating func markAttachmentOwnershipUnverified() {
         attachmentOwnershipUnverified = true
     }
 }
-
 
 extension MessageOutbox {
     enum AttachmentAdmission {
@@ -776,8 +675,6 @@ extension MessageOutbox {
         case writeFailed
     }
 
-    /// Stage bytes before the queue commits its matching references. Staging
-    /// never consumes the composer draft or exposes an admitted queue row.
     func stageAttachments(_ batch: PersistedAttachmentBatch, turnID: String,
                           sessionID: String, to store: ChatDraftStore) -> AttachmentAdmission {
         let stage = OutboxAttachmentStage(turnID: turnID, batch: batch)
@@ -810,8 +707,6 @@ extension MessageOutbox {
 
         private var activeUpload: Task<ChatAttachmentPayload, Error>?
         private var cancelled = false
-        // A failed local write must not make the next attempt upload a file
-        // whose successful response is still available in this runtime.
         private var unpersistedReceipts: [String: Receipt] = [:]
 
         func cancel() {

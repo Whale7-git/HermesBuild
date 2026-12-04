@@ -1,7 +1,5 @@
 import Foundation
 
-/// Metadata only. The overview never scans files or downloads an attachment
-/// merely to discover its type, size or membership.
 enum AttachmentCatalog {
     struct Entry: Identifiable, Equatable {
         let id: String
@@ -28,10 +26,6 @@ enum AttachmentGridPlan {
     static func overflow(_ count: Int) -> Int { max(0, count - 4) }
 }
 
-
-/// Stable attachment identities for the overview's cross-message media gallery.
-/// Identical paths in different messages remain distinct gallery entries, and
-/// adding older pages never renumbers already displayed images.
 enum AttachmentMediaIndex {
     struct Candidate: Identifiable, Equatable {
         let rowID: String

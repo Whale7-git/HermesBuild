@@ -1914,14 +1914,32 @@ extension ModelTests {
             service.rows += [["id": "sent", "role": "user", "content": "lost response"],
                              ["id": "reply", "role": "assistant", "content": "answer"]]
             let result = await model.reconcilePending()
-            precondition(result == .failed && model.pendingDeliveryIsVerified &&
-                         model.canConfirmPendingEndedLocally && !model.canSend && !model.canResendPending)
-            let confirmed = await model.confirmDeliveredPendingEndedLocally()
-            precondition(confirmed && model.canSend && model.pendingSend == nil &&
-                          model.queueUserPaused && service.startCalls == 1)
+            precondition(result == .delivered && !model.pendingDeliveryIsVerified &&
+                         !model.canConfirmPendingEndedLocally && model.canSend &&
+                         model.pendingSend == nil && model.activeTurnRecovery == nil &&
+                         service.startCalls == 1,
+                         "one exact canonical user row and reply settle delivery without replaying POST")
             model.disconnect()
         }
-        print("PENDING_PASS keyed delivery versus execution; user-confirmed original session continuation")
+        print("PENDING_PASS keyed canonical reply settles content without inventing execution completion")
+
+        do {
+            let service = PendingRecoveryService()
+            service.carriesRunSubmissionIdentity = true
+            let model = NativeChatModel(sessionID: "test", api: service)
+            await model.load()
+            model.draft = "lost response without reply"
+            _ = await model.send()
+            service.rows += [["id": "sent", "role": "user", "content": "lost response without reply"]]
+            let result = await model.reconcilePending()
+            precondition(result == .failed && model.pendingDeliveryIsVerified &&
+                         model.canConfirmPendingEndedLocally && !model.canSend &&
+                         !model.canResendPending && model.pendingSend != nil &&
+                         service.startCalls == 1,
+                         "a user row without a reply retains fail-closed execution state")
+            model.disconnect()
+        }
+        print("PENDING_PASS keyed user row without reply remains fail-closed")
 
         // Restore a crash between queue and PendingSend commits. Recovery
         // reuses the original identity for read-only proof, never sends it.

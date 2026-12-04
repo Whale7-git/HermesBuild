@@ -1,7 +1,5 @@
 import Foundation
 
-/// One visible operation/presentation per message's attachment strip. Tickets
-/// survive asynchronous callbacks; a cancelled/retired ticket can never present.
 struct AttachmentInteractionState {
     enum Intent: Equatable, Sendable { case preview, share, image }
     struct Ticket: Equatable, Sendable {
@@ -76,8 +74,6 @@ struct AttachmentInteractionState {
         isActive = false
         cancel()
         presentationID = nil
-        // This only retires local UI state. An actual system surface retains its
-        // independent lifetime/URL until that surface has really ended.
     }
 
     @discardableResult
@@ -88,8 +84,6 @@ struct AttachmentInteractionState {
     }
 }
 
-/// Sibling message rows can own separate controllers. Their attachment panels
-/// still share one reservation, released only after actual dismissal/cancel.
 @MainActor
 final class AttachmentPresentationGate {
     static let shared = AttachmentPresentationGate()
@@ -104,9 +98,6 @@ final class AttachmentPresentationGate {
     }
 }
 
-/// Both the presenting model and the actual system controller retain this
-/// lease. Losing either owner alone cannot remove a file the other still uses.
-/// A thread-safe cleanup closure runs exactly once after the final owner exits.
 final class AttachmentPresentationLifetime: @unchecked Sendable {
     private let cleanup: @Sendable () -> Void
     init(cleanup: @escaping @Sendable () -> Void) { self.cleanup = cleanup }

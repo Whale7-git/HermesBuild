@@ -17,8 +17,6 @@ extension ChatDraftStore {
     }
 }
 
-
-/// Separate protected attachment batch, bound to its exact Outbox row.
 struct OutboxAttachmentStage: Codable, Equatable, Sendable {
     let turnID: String
     var batch: PersistedAttachmentBatch

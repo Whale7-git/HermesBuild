@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Full-page cross-host browser. Drawer and native chat stay untouched while
-/// read-only discovery runs; changing the active instance happens only on tap.
 struct UnifiedSessionBrowser: View {
     @EnvironmentObject var app: AppState
     @Environment(\.scenePhase) private var scenePhase
@@ -9,8 +7,6 @@ struct UnifiedSessionBrowser: View {
     let backToSingleInstance: Bool
     let backToDrawer: Bool
     let onSingleInstance: () -> Void
-    /// Separate read-only cross-instance evidence from the active host's local
-    /// actionable task center; do not invent a cross-instance run on a miss.
     let onOpenCurrentTaskCenter: () -> Void
     let onSelect: (UnifiedSessionRecord) -> Bool
 
@@ -27,13 +23,9 @@ struct UnifiedSessionBrowser: View {
     @Binding var section: Int
     @State private var navigationError: String?
     @State private var userRefreshing = false
-    /// Read other hosts' persisted facts only on entering a task scope, not
-    /// for every SwiftUI render or every finger movement of its parent card.
     @State private var otherTaskSnapshots: [UnifiedSessionIdentity: SessionTaskStore.LoadResult] = [:]
     @State private var taskEvidenceNow = Date()
 
-    /// Explicit initializer: @EnvironmentObject is injected by the parent,
-    /// while the root-owned model and bindings are supplied by RootView.
     init(center: UnifiedSessionModel, query: Binding<String>,
          taskSearch: Binding<String>,
          sessionScrollAnchor: Binding<String?>, taskScrollAnchor: Binding<String?>,
@@ -60,9 +52,6 @@ struct UnifiedSessionBrowser: View {
         self.onSelect = onSelect
     }
 
-    /// Rotate the dataset on endpoint edits, account retirement or instance deletion.
-    /// The active instance's switching generation is intentionally absent:
-    /// browsing cannot silently change the meaning of a scoped result.
     private var scopeStamp: String {
         app.instances.map { instance in
             let id = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
@@ -121,12 +110,8 @@ struct UnifiedSessionBrowser: View {
         }
     }
 
-    /// Task view never runs full-body search to invent task state. Its local
-    /// search filters the complete scoped session-list snapshot instead.
     private var requestQuery: String { section == 1 ? "" : query }
 
-    /// Refreshes only when the task tab or host/account identity changes.
-    /// Active-host observations remain live via AppState's @Published field.
     private func refreshTaskSnapshots() {
         guard section == 1 else { return }
         var next: [UnifiedSessionIdentity: SessionTaskStore.LoadResult] = [:]
@@ -143,8 +128,6 @@ struct UnifiedSessionBrowser: View {
         taskEvidenceNow = Date()
     }
 
-    /// Schedule only the next evidence expiry. No periodic network polling,
-    /// and no per-second redraw while the user is reading the task list.
     private var nextEvidenceDeadline: Date? {
         let dates = app.instances.compactMap { instance -> Date? in
             let endpoint = ChatHistoryIdentity.instanceID(
@@ -365,9 +348,6 @@ struct UnifiedSessionBrowser: View {
                 visibleScrollID = next
             } else if let next, available.contains(next),
                       !scrollOwnership.userOwnsScroll, visibleScrollID != next {
-                // A failed host may return with the very same bookmarked row.
-                // The view's transient fallback position must not block a
-                // delayed restore after that row becomes measurable again.
                 visibleScrollID = next
             }
         } else {
@@ -398,7 +378,6 @@ struct UnifiedSessionBrowser: View {
 
     private func handleScrollEvent(_ event: UnifiedBrowserScrollEvent) {
         if case .idle = event, scrollOwnership.userOwnsScroll {
-            // Commit the final momentum row before releasing user ownership.
             rememberScrollBookmark(visibleScrollID)
         }
         if scrollOwnership.receive(event) {
@@ -407,9 +386,6 @@ struct UnifiedSessionBrowser: View {
     }
 
     private func rememberScrollBookmark(_ id: String?, in targetSection: Int? = nil) {
-        // SwiftUI also publishes scrollPosition changes caused by restored
-        // frames, filtering and refresh. Only a real user interaction may
-        // overwrite the root-owned reading bookmark.
         let target = targetSection ?? section
         let available = target == 1 ? taskEntries.map(\.id) : visible.map(\.id)
         guard UnifiedBrowserScrollPolicy.shouldCapture(
@@ -535,7 +511,6 @@ struct UnifiedSessionBrowser: View {
             SessionRefreshList(scrollID: $visibleScrollID,
                                onUserScroll: handleScrollEvent,
                                refresh: {
-                // Join an in-flight identical request rather than replacing it.
                 let run = center.start(sources: sources(), query: requestQuery)
                 await run.value
             }) {
@@ -702,16 +677,12 @@ struct UnifiedSessionBrowser: View {
             }
             guard !Task.isCancelled else { return }
             navigationError = nil
-            // Cache-first: no network for a fresh query/scope. Expired
-            // snapshots refresh silently without clearing the visible rows.
             if let run = center.refreshIfNeeded(sources: sources(), query: requestQuery,
                                                    maxAge: section == 1
                                                        ? UnifiedTaskWorkspace.freshnessWindow : nil) {
                 await run.value
             }
         }
-        // Snapshot decoding is scoped and amortized, not repeated by each
-        // task row's body evaluation or by the card's drag progress.
         .task(id: scopeStamp + "|task|" + String(section)
                   + "|host|" + String(app.activeChangeToken)) {
             refreshTaskSnapshots()
@@ -767,9 +738,6 @@ struct UnifiedSessionBrowser: View {
             guard phase == .active, oldPhase != .active else { return }
             taskEvidenceNow = Date()
             refreshTaskSnapshots()
-            // The existing .task(id:) is not restarted by a scene transition.
-            // Revalidate only expired per-host snapshots; keep current rows
-            // and the root-owned scroll bookmarks while requests run.
             if let run = center.refreshIfNeeded(
                 sources: sources(), query: requestQuery,
                 maxAge: ForegroundListRefreshPolicy.freshnessWindow) {

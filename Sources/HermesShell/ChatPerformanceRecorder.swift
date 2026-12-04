@@ -2,7 +2,6 @@ import SwiftUI
 import UIKit
 import Darwin
 
-/// Opt-in, memory-only statistics. No timer or display link when disabled.
 @MainActor
 final class ChatPerformanceRecorder: NSObject, ObservableObject {
     static let shared = ChatPerformanceRecorder()
@@ -10,7 +9,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         let generation: UInt64
         let time: TimeInterval
     }
-    /// 采样点快照。除内存外都是计数，读取代价恒定；内存只在提交时采样。
     struct GaugeSnapshot: Sendable {
         var loadedRows = 0
         var loadedMessages = 0
@@ -25,7 +23,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
     private var capture = ChatPerformanceCapture()
     private var statistics = ChatPerformanceStatistics()
     private var displayLink: CADisplayLink?
-    // Geometry-only, bounded trace. Never retains message text, IDs, or secrets.
     private var scrollEvents: [String] = []
     private var scrollTraceStart: TimeInterval = 0
 
@@ -42,14 +39,9 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         scrollEvents.removeAll(keepingCapacity: true)
         scrollTraceStart = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(frame(_:)))
-        // This configures the sampler's callback request, not the actual screen
-        // rate. ProMotion/system scheduling can choose a different cadence.
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 240, preferred: 120)
-        // preferredFrameRateRange.preferred is optional in the iOS SDK; fall back
-        // to the value we just requested when the system does not report one.
         capture.start(requestedFrameRate: Double(link.preferredFrameRateRange.preferred ?? 120))
         isRecording = true
-        // 记录起点足迹，避免只有首次提交之后才有内存峰值样本。
         noteFootprint()
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -62,8 +54,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         statistics.pauseFrames()
     }
 
-    /// Captures unexpected UIKit adjustments while a session is being recorded.
-    /// Explicit user drags are excluded by callers, so this traces layout churn.
     func recordScrollAdjustment(reason: String, from: Double, to: Double,
                                 viewport: Double, following: Bool, moving: Bool) {
         guard isRecording, from.isFinite, to.isFinite, viewport.isFinite,
@@ -102,8 +92,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         statistics.record(metric, milliseconds: milliseconds)
     }
 
-    /// Optional, generation-scoped bridge for work timed off-main. The producer
-    /// records seconds only while this callback exists; no document enters it.
     func durationSink(for metric: ChatPerformanceStatistics.Metric) -> (@Sendable (Double) -> Void)? {
         guard capture.isRecording else { return nil }
         let sample = Sample(generation: capture.generation, time: 0)
@@ -122,7 +110,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         gauges.attachedHosts = attached
     }
 
-    /// 规模 gauge：只在采集中更新，未开始录制时只多一次布尔判断。
     func gauges(loadedRows: Int, loadedMessages: Int, measuredHeights: Int) {
         guard isRecording else { return }
         gauges.loadedRows = loadedRows
@@ -130,8 +117,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         gauges.measuredHeights = measuredHeights
     }
 
-    /// 物理足迹（task_vm_info.phys_footprint）。系统没有暴露进程历史峰值，
-    /// 这里的“峰值”是本轮采样点观测到的最大值，不是进程生命周期的绝对峰值。
     func sampleMemory() {
         guard isRecording else { return }
         noteFootprint()
@@ -192,9 +177,6 @@ final class ChatPerformanceRecorder: NSObject, ObservableObject {
         return result == KERN_SUCCESS ? Double(info.resident_size) / 1_048_576 : nil
     }
 
-    /// 明细里的 resident_size 会低估压缩页与 GPU 相关占用；task_vm_info 的
-    /// phys_footprint 更接近系统统计的应用内存。取不到时返回 nil，报告回退到
-    /// 常驻内存，不伪造峰值。
     private func footprintMiB() -> Double? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)

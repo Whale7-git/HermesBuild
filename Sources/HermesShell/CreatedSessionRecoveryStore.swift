@@ -1,9 +1,5 @@
 import Foundation
 
-/// Known remote Session IDs from a partially completed create operation.
-/// Only opaque IDs are persisted, never message text, model options or keys.
-/// A timed-out create with NO returned ID cannot be recovered here; the caller
-/// must ask the user to compare the authoritative remote Session list.
 enum CreatedSessionRecoveryStore {
     private static let prefix = "HermesSessions.createdRecovery.v1."
     private static let limit = 32

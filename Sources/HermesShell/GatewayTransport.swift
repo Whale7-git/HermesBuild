@@ -3,17 +3,14 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// The same backend coordinator runs against a scripted transport in offline tests.
 @MainActor
 protocol GatewayTransport: AnyObject {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
     func events(for request: URLRequest, onFrame: (SSEFrame) async throws -> Bool) async throws
-    /// 上传走专用 session，resource 上限 120s。实现方可用同一 session 兜底。
     func uploadData(for request: URLRequest,
                     onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> (Data, HTTPURLResponse)
 }
 
-/// Never forward a configured Bearer credential through an HTTP redirect.
 private final class GatewayRedirectPolicy: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
@@ -26,10 +23,7 @@ private final class GatewayRedirectPolicy: NSObject, URLSessionTaskDelegate, @un
 @MainActor
 final class GatewayURLTransport: GatewayTransport {
     private let session: URLSession
-    /// 上传专用 session：multipart 传输常超过 45s 的资源上限。
-    /// 两级超时对齐 120s，与 `AttachmentMultipart` 的请求级一致。
     private let uploadSession: URLSession
-    /// 流式专用 session：SSE 是长期连接，不能被 45s 资源总时限掐断。
     private let streamSession: URLSession
 
     init() {
@@ -38,8 +32,6 @@ final class GatewayURLTransport: GatewayTransport {
         cfg.waitsForConnectivity = true
         #endif
         cfg.timeoutIntervalForRequest = 30
-        // waitsForConnectivity 下必须有资源级超时，否则离线时请求永不失败、
-        // 界面无限转圈且输入栏锁死。
         cfg.timeoutIntervalForResource = 45
         cfg.httpShouldSetCookies = false
         cfg.httpCookieStorage = nil
@@ -59,12 +51,6 @@ final class GatewayURLTransport: GatewayTransport {
         uploadCfg.urlCache = nil
         uploadSession = URLSession(configuration: uploadCfg, delegate: GatewayRedirectPolicy(), delegateQueue: nil)
 
-        // 流式专用 session。
-        //
-        // 共享 session 的 `timeoutIntervalForResource` 是 45s，而它是「整次传输
-        // 总时限、永不重置」——SSE 是一条长期连接，长回复几分钟后就被系统掐断，
-        // 客户端进入「连接中断，正在恢复」的循环。`timeoutIntervalForRequest`
-        // 管「多久没收到字节」，对流式才是正确的语义。
         let streamCfg = URLSessionConfiguration.default
         #if !canImport(FoundationNetworking)
         streamCfg.waitsForConnectivity = true
@@ -90,11 +76,8 @@ final class GatewayURLTransport: GatewayTransport {
         return (data, http)
     }
 
-    /// 上传走专用 session，resource 上限 120s。
     func uploadData(for request: URLRequest,
                     onProgress: (@Sendable (AttachmentTransferProgress) -> Void)?) async throws -> (Data, HTTPURLResponse) {
-        // 有进度回调时才建带 delegate 的 session；没有就走原来的快路径，
-        // 避免每次上传都为没人看的进度付一次 delegate 开销。
         guard let onProgress else {
             let (data, response) = try await uploadSession.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw APIError.badResponse }

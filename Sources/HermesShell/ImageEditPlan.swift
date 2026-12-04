@@ -36,7 +36,6 @@ enum ImageEditStep: Equatable, Sendable {
     case mark(ImageEditMark)
 }
 
-/// Small operation history, never a stack of decoded full-resolution images.
 struct ImageEditHistory: Equatable, Sendable {
     static let limit = 40
     private(set) var steps: [ImageEditStep] = []
