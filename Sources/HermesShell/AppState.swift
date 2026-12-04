@@ -48,7 +48,7 @@ enum SessionRefreshLoader {
     static func load(api: GatewayBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
         let timeoutNanoseconds = UInt64(max(0.001, policy.totalTimeout) * 1_000_000_000)
         return try await withThrowingTaskGroup(of: [SessionSummary].self) { group in
-            group.addTask { @MainActor in return try await api.sessions() }
+            group.addTask { try await api.sessions() }
             group.addTask {
                 try await Task.sleep(nanoseconds: timeoutNanoseconds)
                 throw SessionRefreshTimeout()
@@ -1036,7 +1036,7 @@ final class AppState: ObservableObject {
     private func deliver(_ notification: TaskNotification?) {
         guard let notification else { return }
         let deliverer = notifier, sound = NotificationPreference.sound
-        Task { await deliverer.deliver(notification, sound: sound) }
+        Task { @MainActor in await deliverer.deliver(notification, sound: sound) }
     }
 
     private func notifyRunFinished(sessionID: String, title: String) {
@@ -1107,7 +1107,7 @@ final class AppState: ObservableObject {
         let key = requestKey(kind: kind, sessionID: sessionID, requestID: requestID)
         let identifiers = pendingRequestNotificationIDs.removeValue(forKey: key) ?? [stableID]
         let deliverer = notifier
-        Task {
+        Task { @MainActor in
             for identifier in identifiers { await deliverer.remove(identifier: identifier) }
         }
     }
