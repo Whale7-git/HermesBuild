@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 #if !canImport(SwiftUI)
 protocol ObservableObject:AnyObject {}
-enum PublicationProbe { @MainActor static var assignments = 0 }
+@MainActor enum PublicationProbe { static var assignments = 0 }
 @propertyWrapper struct Published<Value> {
     private var value: Value
     init(wrappedValue: Value) { value = wrappedValue }
