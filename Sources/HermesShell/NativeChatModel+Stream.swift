@@ -159,7 +159,8 @@ extension NativeChatModel {
     private func retireRunPresentation(runID: String,
                                        outcome: RunTerminalStatus?,
                                        retireTransportEvidence: Bool = true,
-                                       detachArchivedProjection: Bool = true) -> Bool {
+                                       detachArchivedProjection: Bool = true,
+                                       resetReconciliation: Bool = true) -> Bool {
         guard clearAcceptedTurnRecovery() else { return false }
         if retireTransportEvidence {
             api.retireTerminalOutput(sessionID: sessionID, runID: runID)
@@ -176,8 +177,10 @@ extension NativeChatModel {
         if let outcome { observedRun.observe(.settled(runID: runID, outcome: outcome)) }
         else { observedRun = .none }
         submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
-        reconciling = false
-        streamActivity = .detached
+        if resetReconciliation {
+            reconciling = false
+            streamActivity = .detached
+        }
         return true
     }
 
@@ -218,11 +221,7 @@ extension NativeChatModel {
                 historyContentReadGeneration = nil
             }
             if generation == revision, !running {
-                if let savedAt = cachedHistoryDate {
-                    historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-                } else {
-                    historyReadActivity = .idle
-                }
+                finishIdleHistoryRead()
                 if needsAutomaticReconciliation {
                     scheduleAutomaticReconciliation()
                 }
@@ -392,11 +391,7 @@ extension NativeChatModel {
                     self.error = HermesErrorPresentation.userMessage(for: error)
                     preserveExecutionOnHistoryFailure(independentRunEvidence,
                                                       historyActiveRunID: serverHistoryActiveRunID)
-                    if let savedAt = cachedHistoryDate {
-                        historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-                    } else {
-                        historyReadActivity = .idle
-                    }
+                    finishIdleHistoryRead()
                     notice = pendingSend != nil
                         ? "上一条消息尚未确认送达，新消息会先保存在本机。"
                         : "网络暂时不可用，正在自动重试。"
@@ -407,11 +402,9 @@ extension NativeChatModel {
                     self.error = HermesErrorPresentation.userMessage(for: error)
                     preserveExecutionOnHistoryFailure(independentRunEvidence,
                                                       historyActiveRunID: serverHistoryActiveRunID)
-                    if let savedAt = cachedHistoryDate {
-                        historyReadActivity = .cached(savedAt: savedAt, syncing: false)
+                    finishIdleHistoryRead()
+                    if cachedHistoryDate != nil {
                         notice = "暂未更新历史，仍可撰写消息。"
-                    } else {
-                        historyReadActivity = .idle
                     }
                 }
             }
@@ -646,7 +639,8 @@ extension NativeChatModel {
               api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID) else { return }
         guard retireRunPresentation(runID: receipt.runID, outcome: nil,
                                     retireTransportEvidence: false,
-                                    detachArchivedProjection: false) else { return }
+                                    detachArchivedProjection: false,
+                                    resetReconciliation: false) else { return }
         confirmedHistoryEnd = nil
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         historyFresh = false
@@ -1014,11 +1008,8 @@ extension NativeChatModel {
                 if DispatchTime.now().uptimeNanoseconds - began >= 20_000_000_000 {
                     self.automaticRecoveryQuiet = false
                 }
-                guard !self.suspended, !self.authenticationRequired, !self.stopping,
-                      (self.activeTurnRecovery?.runID == runID ||
-                       (runID != nil && self.activeTurnRecovery == nil)),
-                      (self.pendingSend?.id == pendingID ||
-                       (pendingID != nil && self.pendingSend == nil)) else { return }
+                guard self.stillOwnsReconciliation(ticket: ticket, runID: runID,
+                                                   pendingID: pendingID) else { return }
                 if self.running || !self.needsAutomaticReconciliation { return }
                 if self.pendingAbsent && self.activeTurnRecovery == nil { return }
                 if self.error != nil && !self.historyLoadFailurePending &&
@@ -1047,19 +1038,11 @@ extension NativeChatModel {
                 } else {
                     failures = 0
                 }
-                guard !Task.isCancelled, self.automaticReconciliationTicket == ticket,
-                      !self.suspended, !self.authenticationRequired, !self.stopping,
-                      (self.activeTurnRecovery?.runID == runID ||
-                       (runID != nil && self.activeTurnRecovery == nil)),
-                      (self.pendingSend?.id == pendingID ||
-                       (pendingID != nil && self.pendingSend == nil)) else { return }
+                guard self.stillOwnsReconciliation(ticket: ticket, runID: runID,
+                                                   pendingID: pendingID) else { return }
                 if let probe = self.activeRunProbeTask { await probe.value }
-                guard !Task.isCancelled, self.automaticReconciliationTicket == ticket,
-                      !self.suspended, !self.stopping, !self.authenticationRequired,
-                      (self.activeTurnRecovery?.runID == runID ||
-                       (runID != nil && self.activeTurnRecovery == nil)),
-                      (self.pendingSend?.id == pendingID ||
-                       (pendingID != nil && self.pendingSend == nil)) else { return }
+                guard self.stillOwnsReconciliation(ticket: ticket, runID: runID,
+                                                   pendingID: pendingID) else { return }
                 #if !canImport(SwiftUI)
                 let now = DispatchTime.now().uptimeNanoseconds
                 if !self.usesProtectedRunArchive, self.activeTurnRecovery != nil && !self.running && self.error == nil,
@@ -1094,6 +1077,16 @@ extension NativeChatModel {
                 attempt += 1
             }
         }
+    }
+
+    private func stillOwnsReconciliation(ticket: UUID, runID: String?,
+                                         pendingID: String?) -> Bool {
+        !Task.isCancelled && automaticReconciliationTicket == ticket &&
+            !suspended && !authenticationRequired && !stopping &&
+            (activeTurnRecovery?.runID == runID ||
+             (runID != nil && activeTurnRecovery == nil)) &&
+            (pendingSend?.id == pendingID ||
+             (pendingID != nil && pendingSend == nil))
     }
 
     func probeAcceptedRun(_ receipt: ActiveTurnRecovery) {
@@ -1716,11 +1709,7 @@ extension NativeChatModel {
         streamTask = nil
         stopStatusPollTask = nil
         stopStatusPollTicket = nil
-        if let savedAt = cachedHistoryDate {
-            historyReadActivity = .cached(savedAt: savedAt, syncing: false)
-        } else {
-            historyReadActivity = .idle
-        }
+        finishIdleHistoryRead()
         if streamActivity != .detached && !stopping {
             streamActivity = .streaming(connected: false)
         }

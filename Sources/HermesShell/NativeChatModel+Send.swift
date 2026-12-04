@@ -793,19 +793,23 @@ extension NativeChatModel {
                         try await api.readHistoryPage(sessionID: id, before: before)
                     }
                 guard stillOwnsProof() else { return false }
-                let verifiedHead = try await readDeliveryEvidenceHead()
-                guard stillOwnsProof(), verifiedHead.sessionID == sessionID,
-                      !verifiedHead.readOnly, verifiedHead.activeRunEvidence == .absent,
-                      verifiedHead.olderOffset == snapshot.olderOffset,
-                      verifiedHead.rawMessageEndIndex == snapshot.rawMessageEndIndex,
-                      verifiedHead.messages == snapshot.messages,
-                      verifiedHead.tools == snapshot.tools else {
-                    error = "同步期间消息发生变化，请稍后重试。"
-                    return false
+                var verifiedHead = snapshot
+                var proof = snapshot
+                if content.olderOffset < snapshot.olderOffset {
+                    verifiedHead = try await readDeliveryEvidenceHead()
+                    guard stillOwnsProof(), verifiedHead.sessionID == sessionID,
+                          !verifiedHead.readOnly, verifiedHead.activeRunEvidence == .absent,
+                          verifiedHead.olderOffset == snapshot.olderOffset,
+                          verifiedHead.rawMessageEndIndex == snapshot.rawMessageEndIndex,
+                          verifiedHead.messages == snapshot.messages,
+                          verifiedHead.tools == snapshot.tools else {
+                        error = "同步期间消息发生变化，请稍后重试。"
+                        return false
+                    }
+                    proof = try ChatSnapshot(page: content, run: SessionRunEvidence(
+                        sessionID: verifiedHead.sessionID, evidence: .absent,
+                        pendingControls: verifiedHead.gatewayPendingControls))
                 }
-                let proof = try ChatSnapshot(page: content, run: SessionRunEvidence(
-                    sessionID: verifiedHead.sessionID, evidence: .absent,
-                    pendingControls: verifiedHead.gatewayPendingControls))
                 let decision = original.resolution(in: [proof])
                 guard decision != .failed else {
                     error = "尚不能确认消息是否送达，已保留原消息。"
