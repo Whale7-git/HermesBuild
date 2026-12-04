@@ -341,7 +341,7 @@ final class GatewayRunStore {
         guard isValid, unresolvedRunID(for: sessionID) == runID else { return false }
         var next = defaults?.dictionary(forKey: unresolvedKey) as? [String: String] ?? unresolved
         next.removeValue(forKey: sessionID)
-        return persistUnresolved(next)
+        return persistUnresolved(next, updateMemory: false)
     }
 
     @discardableResult
@@ -349,20 +349,22 @@ final class GatewayRunStore {
         guard isValid, current()[sessionID] == runID else { return false }
         var next = defaults?.dictionary(forKey: unresolvedKey) as? [String: String] ?? unresolved
         next[sessionID] = runID
-        guard persistUnresolved(next) else { return false }
+        guard persistUnresolved(next, updateMemory: true) else { return false }
         let remaining = current().filter { !($0.key == sessionID && $0.value == runID) }
         values = remaining
         persistenceFailed = !persist(remaining)
         return !persistenceFailed
     }
 
-    private func persistUnresolved(_ next: [String: String]) -> Bool {
+    private func persistUnresolved(_ next: [String: String], updateMemory: Bool) -> Bool {
         if let defaults {
             defaults.set(next, forKey: unresolvedKey)
             guard (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:]) == next else {
                 persistenceFailed = true
                 return false
             }
+            if updateMemory { unresolved = next }
+            return true
         }
         unresolved = next
         return true

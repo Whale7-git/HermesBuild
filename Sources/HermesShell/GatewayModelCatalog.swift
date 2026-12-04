@@ -3,9 +3,9 @@ import Foundation
 enum GatewayModelCatalog {
 
     static func options(_ data: Data) throws -> ModelCatalog {
-        let root = try gatewayRoot(data, what: "模型目录")
+        let root = try GatewayJSON.root(data, what: "模型目录")
         if let raw = root["error"], !(raw is NSNull) {
-            let text = gatewayString(raw)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let text = GatewayJSON.string(raw)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if !text.isEmpty { throw GatewayDecodeError.server(text) }
         }
         guard let providers = root["providers"] as? [Any] else {
@@ -43,7 +43,7 @@ enum GatewayModelCatalog {
         }
 
         var out: [String: Any] = ["groups": groups]
-        if let model = gatewayString(root["model"])?.trimmingCharacters(in: .whitespacesAndNewlines),
+        if let model = GatewayJSON.string(root["model"])?.trimmingCharacters(in: .whitespacesAndNewlines),
            !model.isEmpty {
             let provider = gatewayIdentifier(root["provider"])
             if indexed.contains(catalogKey(provider: provider, model: model)) {
@@ -63,8 +63,7 @@ enum GatewayModelCatalog {
     }
 
     static func hasUsableModels(_ data: Data) -> Bool {
-        guard let object = try? JSONSerialization.jsonObject(with: data),
-              let root = object as? [String: Any],
+        guard let root = GatewayJSON.object(data),
               let providers = root["providers"] as? [Any] else {
             return false
         }
@@ -74,6 +73,14 @@ enum GatewayModelCatalog {
         }
         return false
     }
+}
+
+// MARK: - 宽松取值
+
+private func catalogIdentifier(_ value: Any?) -> String? {
+    guard let text = GatewayJSON.string(value)?.trimmingCharacters(in: .whitespacesAndNewlines),
+          !text.isEmpty else { return nil }
+    return text
 }
 
 private func catalogModels(_ value: Any?) -> [String] {

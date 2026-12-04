@@ -10,7 +10,9 @@ enum GatewayEventMap {
     }
 
     static func map(_ frame: SSEFrame) -> [SSEFrame] {
-        transportFrame(frame).mapped
+        if let fast = fastTextFrames(frame) { return fast }
+        guard let body = object(from: frame.data) else { return [] }
+        return mapped(frame, body: body)
     }
 
     static func map(_ frame: SSEFrame, body: [String: Any]) -> [SSEFrame] {
@@ -110,12 +112,8 @@ enum GatewayEventMap {
                     .filter { !$0.isEmpty && allowed.contains($0.lowercased()) }
                 if !usable.isEmpty { payload["choices"] = usable }
             }
-            if let requestID = text(body["prompt_id"]) ?? text(body["request_id"]),
-               !requestID.isEmpty {
-                payload["request_id"] = requestID
-            }
-            if let generation = body["execution_generation"] as? Int {
-                payload["execution_generation"] = generation
+            payload.merge(controlIdentity(body, requestKeys: ["prompt_id", "request_id"])) {
+                _, new in new
             }
             if let command = text(body["command"]), !command.isEmpty, command != detail {
                 payload["command"] = command
@@ -130,12 +128,7 @@ enum GatewayEventMap {
                 let usable = choices.compactMap { text($0) }.filter { !$0.isEmpty }
                 if !usable.isEmpty { payload["choices"] = usable }
             }
-            if let requestID = text(body["prompt_id"]), !requestID.isEmpty {
-                payload["request_id"] = requestID
-            }
-            if let generation = body["execution_generation"] as? Int {
-                payload["execution_generation"] = generation
-            }
+            payload.merge(controlIdentity(body, requestKeys: ["prompt_id"])) { _, new in new }
             if let multi = body["multi_select"] as? Bool {
                 payload["multi_select"] = multi
             }
@@ -273,6 +266,11 @@ extension GatewayEventMap {
 
 private extension GatewayEventMap {
 
+    static func fastTextFrames(_ frame: SSEFrame) -> [SSEFrame]? {
+        guard let fields = FastJSONObject.scalarObject(frame.data) else { return nil }
+        return fastTextFrames(frame, fields: fields)
+    }
+
     static func fastTextFrames(_ frame: SSEFrame,
                                fields: [String: FastJSONObject.Value],
                                wirePayload: Bool = true) -> [SSEFrame]? {
@@ -357,5 +355,17 @@ private extension GatewayEventMap {
             if let tid = text(body[key]), !tid.isEmpty { return tid }
         }
         return nil
+    }
+
+    static func controlIdentity(_ body: [String: Any], requestKeys: [String]) -> [String: Any] {
+        var identity: [String: Any] = [:]
+        if let requestID = requestKeys.lazy.compactMap({ text(body[$0]) })
+            .first(where: { !$0.isEmpty }) {
+            identity["request_id"] = requestID
+        }
+        if let generation = body["execution_generation"] as? Int {
+            identity["execution_generation"] = generation
+        }
+        return identity
     }
 }
