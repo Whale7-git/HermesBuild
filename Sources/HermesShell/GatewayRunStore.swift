@@ -444,13 +444,12 @@ final class GatewayRunStore {
                 return false
             }
             guard !rows[index].released else { return false }
+            guard !rows.contains(where: {
+                $0.runID != runID && $0.order > rows[index].order
+                    && !$0.released && !$0.historySettled
+            }) else { return false }
             if let existing = rows[index].terminal {
                 guard existing == outcome else { return false }
-                if rows.contains(where: {
-                    $0.order > rows[index].order && $0.isOpen
-                }) {
-                    return false
-                }
                 if let output, !output.isEmpty {
                     rows[index].output = terminalOutput(
                         sessionID: sessionID,

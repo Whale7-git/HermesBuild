@@ -206,7 +206,7 @@ struct MessageOutbox: Equatable {
         storageHealth != .ok || attachmentOwnershipUnverified || stageCleanupBlocksNetworkMutation
     }
     var hasUnresolvedDelivery: Bool {
-        disposition == .acceptedUnretired || disposition == .reconciling
+        disposition.unresolved
     }
     var blocksNetworkMutation: Bool {
         hasUnresolvedDelivery || blocksLocalNetworkMutation
