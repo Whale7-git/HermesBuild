@@ -55,9 +55,18 @@ extension NativeChatView {
 
         var id: String {
             switch self {
-            case .approval(let request): return approvalKey(request)
-            case .clarify(let request): return clarifyKey(request)
+            case .approval(let request):
+                return Self.key("approval", request.runID, request.id,
+                                request.executionGeneration)
+            case .clarify(let request):
+                return Self.key("clarify", request.runID, request.id,
+                                request.executionGeneration)
             }
+        }
+
+        static func key(_ kind: String, _ run: String, _ id: String,
+                        _ generation: Int) -> String {
+            "\(kind):\(run.utf8.count):\(run):\(id.utf8.count):\(id):\(generation)"
         }
 
         var presentation: (kind: String, title: String, symbol: String) {
@@ -77,11 +86,15 @@ extension NativeChatView {
         }
     }
 
-    private func requestKey(_ kind: String, _ run: String, _ id: String, _ generation: Int) -> String { "\(kind):\(run.utf8.count):\(run):\(id.utf8.count):\(id):\(generation)" }
+    private func approvalKey(_ pending: ChatPendingApproval) -> String {
+        PendingRequest.key("approval", pending.runID, pending.id,
+                           pending.executionGeneration)
+    }
 
-    private func approvalKey(_ pending: ChatPendingApproval) -> String { requestKey("approval", pending.runID, pending.id, pending.executionGeneration) }
-
-    private func clarifyKey(_ pending: ChatPendingClarify) -> String { requestKey("clarify", pending.runID, pending.id, pending.executionGeneration) }
+    private func clarifyKey(_ pending: ChatPendingClarify) -> String {
+        PendingRequest.key("clarify", pending.runID, pending.id,
+                           pending.executionGeneration)
+    }
 
     private func approvalCard(_ pending: ChatPendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 10) {

@@ -149,7 +149,11 @@ struct NativeChatView: View {
             intent: app.homeAttachmentIntent, panelPresented: navigation.panel != nil, renaming: showRename, canAccept: model.canAcceptMessage, preparing: preparingAttachmentSend, draftUnreadable: model.draftRecoveryUnreadable, importing: attachments.isImporting)
     }
 
-    private func isCurrentPresentation(_ app: AppState, instance: String, account: String, change: UInt64) -> Bool { visible && app.active.id == instance && app.historyAccountScope == account && app.activeChangeToken == change && app.currentSessionID == sessionID }
+    private func isCurrentPresentation(_ app: AppState, instance: UUID,
+                                       account: String, change: Int) -> Bool {
+        visible && app.active.id == instance && app.historyAccountScope == account &&
+            app.activeChangeToken == change && app.currentSessionID == sessionID
+    }
 
     private func cancelForegroundResume() {
         foregroundResumeTask?.cancel()
