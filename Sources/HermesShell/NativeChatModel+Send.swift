@@ -1,17 +1,12 @@
 import Foundation
 
 extension NativeChatModel {
-    /// Production message admission. Return after the local transaction,
-    /// not after a network receipt. The dispatcher alone owns ordinary POST.
     @discardableResult
     func acceptMessage(attachments: [ChatAttachmentPayload] = [],
                        localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
         return admitMessage(attachments: attachments, localAttachments: localAttachments)
     }
 
-    /// Local admission has no suspension point. A send tap must either commit
-    /// its Outbox row now or report a local failure now; it must not be lost
-    /// when a presentation task is cancelled before its first execution.
     @discardableResult
     func admitMessage(attachments: [ChatAttachmentPayload] = [],
                       localAttachments: PersistedAttachmentBatch? = nil) -> Bool {
@@ -150,16 +145,11 @@ extension NativeChatModel {
         next[index].delivery = .uncertain
         next[index].automaticAfterStreamID = nil
         if !commitQueueMutation(next) {
-            // Disk still records submitting: restore maps it to uncertain.
             failClosedOutboxEntryAfterPersistenceFailure(id: id)
         }
         pauseQueueForRecovery()
     }
 
-    /// Resume the oldest durable, never-submitted message. Accepted or
-    /// unresolved predecessors remain exact evidence in the Outbox, but a
-    /// verified canonical FIFO can accept the later message under a different
-    /// idempotency key.
     func requestOutboxDispatch() {
         guard attachmentPreparationID == nil else { return }
         guard let candidate = queuedTurns.first(where: { $0.isUnsubmittedAdmission }) else {
@@ -235,9 +225,6 @@ extension NativeChatModel {
         }
     }
 
-    /// Move a queued ambiguous POST back under its existing queue row before a
-    /// different message is admitted. Both records keep the original key and
-    /// request; only the single global PendingSend slot is released.
     private func parkQueuedPendingForServerFIFO() -> Bool {
         guard let pending = pendingSend else { return true }
         guard let id = pending.queuedTurnID,
@@ -257,9 +244,6 @@ extension NativeChatModel {
         return true
     }
 
-    /// In canonical mode, deliver subsequent messages to the service FIFO.
-    /// Keep accepted IDs on their own Outbox rows until the corresponding
-    /// Run becomes the local stream owner. No current Run index is replaced.
     private func requestServerFIFOAdmission() {
         guard serverFIFOAdmissionVerified else {
             refreshServerFIFOAuthority()
@@ -283,8 +267,6 @@ extension NativeChatModel {
                     if accepted || !self.running { self.requestOutboxDispatch() }
                 }
             }
-            // Discovery is read-only. A deployment lacking canonical authority
-            // remains on the same local FIFO without any extra POST.
             guard self.revision == generation, !Task.isCancelled,
                   !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
                   self.queueEditingTurnID == nil,
@@ -306,8 +288,6 @@ extension NativeChatModel {
                       $0.delivery == .accepted || $0.delivery == .uncertain
                   }),
                   self.queuedTurns[index].stagedAttachments.isEmpty else { return }
-            // The earlier Run can still be writing history, so a FIFO
-            // admission records exact identity but no history boundary.
             guard let submission = self.messageOutbox.preparingSubmission(id: id, historyEnd: nil,
                       knownIDs: Self.recoveryKnownIDs(in: self.buffer.messages), carriesSubmissionKey: true),
                   let key = submission.turn.submissionKey,
@@ -339,7 +319,6 @@ extension NativeChatModel {
                     updated[i].delivery = .accepted
                     accepted = self.commitQueueMutation(updated)
                 } else {
-                    // nil means no request left the device.
                     updated[i].delivery = .waiting
                     updated[i].submittedAt = nil
                     _ = self.commitQueueMutation(updated)
@@ -358,8 +337,6 @@ extension NativeChatModel {
         }
     }
 
-    /// The remote task is already accepted, so adoption is observation,
-    /// not another POST. It is independent of local queue pause.
     private func adoptServerFIFOHead() -> Bool {
         guard !runtimeRetired, !suspended, !running, !readOnly,
               !recoveryRecordsUnreadable, !reconciling,
@@ -414,9 +391,6 @@ extension NativeChatModel {
         return true
     }
 
-    /// Both ordinary and server-queued acknowledgements enter here after
-    /// receipt persistence. Attach only after the Session echo or an exact
-    /// Run-status proof; a 202 without `session_id` is not Session authority.
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
         streamID = received.runID
         observedRun.observe(.active(runID: received.runID))
@@ -429,43 +403,27 @@ extension NativeChatModel {
     }
 
     #if !canImport(SwiftUI)
-    // Offline migration fixtures exercise pre-build247 direct receipts.
-    // This historical entry point is not compiled into the iOS product.
     @discardableResult
     func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
         guard canAcceptMessage else { return false }
         let originalDraft = draft
-        // Transitional direct-submit/steer paths still own their composer
-        // draft until a receipt. Do not treat a second tap on that same
-        // in-flight draft as a different message.
         guard !sendingWhileRunning,
               !submitting || pendingSend?.composerText != originalDraft else { return false }
         let typed = originalDraft.trimmingCharacters(in:.whitespacesAndNewlines)
-        // 服务端要求 message 非空；只有附件时用明确占位，并在用户气泡里显示真实内容。
-        // 来源在这里判定一次：用户真的输入了这几个字，就不能算系统占位。
         let origin: ChatSendOrigin = typed.isEmpty && !attachments.isEmpty ? .systemPlaceholder : .userInput
         let text = typed.isEmpty ? (attachments.isEmpty ? "" : Self.attachmentOnlyText) : typed
         guard !text.isEmpty else { return false }
-        // 斜杠命令（`/compress` 等）由服务端 agent 解释，客户端只负责原样转发。
-        // 这里识别它，是为了在"发出去了但服务端没反应"时给出可读说明，
-        // 而不是让用户以为命令静默失败了。识别失败（普通文本）返回 nil，行为不变。
         let slashCommand = attachments.isEmpty ? ChatSlashCommand.parse(text) : nil
-        // 运行中按用户选的语义分流；其余情况走原来的整轮发送。
         if running, canSendWhileRunning {
             return await sendWhileRunning(text: text, attachments: attachments,
                                           composerText: originalDraft, origin: origin,
                                           slashCommand: slashCommand)
         }
-        // Local acceptance is not execution permission. While the existing
-        // dispatcher is being migrated, preserve a new message even if an
-        // older Run or delivery receipt prevents another network POST.
         if !canSend || !queuedTurns.isEmpty || queueUserPaused {
             let accepted = enqueue(text: text, attachments: attachments,
                                    composerText: originalDraft, origin: origin,
                                    notice: "消息已保存，等待发送。")
             if accepted && canSend && !queueAutomaticDispatchPaused && queuedTurns.first?.automaticAfterStreamID == nil {
-                // Respect FIFO: a new tap cannot bypass older local messages.
-                // No suspension until the durable acceptance above has completed.
                 Task { [weak self] in
                     guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
                           self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
@@ -478,16 +436,11 @@ extension NativeChatModel {
                             consumeDraft: true, origin: origin, slashCommand: slashCommand)
     }
 
-    /// 运行中发送：steer 注入 / queue 挂起 / interrupt 先停再发。
-    /// 任何一条路径失败都必须把草稿还给用户，不能静默吞掉。
     private func sendWhileRunning(text: String, attachments: [ChatAttachmentPayload],
                                  composerText: String, origin: ChatSendOrigin,
                                  slashCommand: ChatSlashCommand.Match? = nil) async -> Bool {
         switch sendMode {
         case .steer:
-            // Neither backend has an attachment-bearing steer contract. Keep
-            // the uploaded refs in a complete queued turn instead of claiming
-            // success after submitting only its text.
             if !attachments.isEmpty {
                 return enqueue(text: text, attachments: attachments, composerText: composerText,
                                origin: origin, notice: "带附件的消息已排队，本轮结束后完整发送。")
@@ -521,9 +474,6 @@ extension NativeChatModel {
             error = "队列已满（最多 \(ChatQueuedTurn.maximumCount) 条），本次草稿和附件已保留。"
             return false
         }
-        // Publish and consume the draft only after the complete queue write
-        // succeeds. Failed persistence is a rejected local acceptance, not
-        // an accepted message that might disappear on restart.
         guard commitQueueMutation(admission.entries) else {
             queueSaveFailed = true
             error = "消息未保存，草稿和附件已保留。"
@@ -539,21 +489,10 @@ extension NativeChatModel {
         else { settledAttachmentPaths = attachments.map(\.path) }
         recordRuntimeLog(.info, "send",
             "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
-        // A local admission is a completed user-visible transaction. Publish
-        // the Outbox row now; waiting for an unrelated history/network callback
-        // made a successful tap look as if the message had disappeared.
         flush()
         return true
     }
 
-    static func queuedSummary(text: String, attachments: [ChatAttachmentPayload]) -> String {
-        ChatQueuedTurn(text: text, attachments: attachments, composerText: text,
-                       origin: .userInput, automaticAfterStreamID: nil).summary
-    }
-
-    /// steer：不打断当前轮，交给服务端在工具边界注入。
-    /// 服务端可能拒收（没有活跃 agent、流已结束等），此时降级成排队并明确告知，
-    /// 不能假装已经送达。
     #if !canImport(SwiftUI)
     func steer(text: String, composerText: String) async -> Bool {
         let generation = revision
@@ -571,14 +510,12 @@ extension NativeChatModel {
             }
             error = nil
             clearOriginalDraft(composerText)
-            // 引导内容不进本地消息列表：它不是一轮独立发言，服务端会把它并进工具结果。
             notice = "已发送引导，本轮回复继续。"
             recordRuntimeLog(.info, "send", "steer ok")
             return true
         } catch {
             guard generation == revision, !suspended, !Task.isCancelled else { return false }
             if handleAuthenticationFailure(error) { return false }
-            // 网络失败：草稿留着，提示重试；不回退成排队（否则用户以为已送达）。
             let failure = HermesErrorPresentation.userMessage(for: error)
             self.error = failure
             notice = "暂时无法确认补充消息是否送达，已保留草稿。"
@@ -587,8 +524,6 @@ extension NativeChatModel {
         }
     }
 
-    /// interrupt：先确认本轮停下，再把这条作为新消息发出。
-    /// 停止失败就不发 —— 否则两条回复会同时在跑。
     private func interruptThenSend(text: String, attachments: [ChatAttachmentPayload],
                                    composerText: String, origin: ChatSendOrigin,
                                    slashCommand: ChatSlashCommand.Match? = nil) async -> Bool {
@@ -602,7 +537,6 @@ extension NativeChatModel {
                             consumeDraft: true, origin: origin, slashCommand: slashCommand)
     }
 
-    /// steer 被拒时把服务端原因翻译成用户能懂的一句话。
     private static func steerFallbackNotice(_ fallback: String) -> String {
         let reason: String
         switch fallback {
@@ -618,8 +552,6 @@ extension NativeChatModel {
 
     #endif
 
-    /// Publish preparation state in the model; the Outbox owns ordering,
-    /// validation, upload cancellation and the durable file receipts.
     private func prepareOutboxAttachments(id: String) async -> Bool {
         guard attachmentPreparationID == nil, !runtimeRetired, !suspended,
               queueEditingTurnID == nil, let store = draftStore,
@@ -659,8 +591,6 @@ extension NativeChatModel {
         return false
     }
 
-    /// Dispatch the oldest eligible turn. The rest remain queued; each later
-    /// completion can dispatch the next turn in order.
     @discardableResult
     func flushQueuedIfNeeded(completedStreamID: String? = nil, expectedTurnID: String? = nil) async -> Bool {
         guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged else {
@@ -685,8 +615,6 @@ extension NativeChatModel {
             return false
         }
         if needsFIFO && !parkQueuedPendingForServerFIFO() { return false }
-        // Removing a submitting entry is owned by the completion path. It
-        // must never be dispatched again from a foreground/load callback.
         switch ChatQueueDispatchPlan.make(
             turns: queuedTurns, completedStreamID: completedStreamID,
             paused: queueAutomaticDispatchPaused, editing: queueEditingTurnID != nil,
@@ -713,8 +641,6 @@ extension NativeChatModel {
                   wasPaused || !queueAutomaticDispatchPaused else { return false }
             return await flushQueuedIfNeeded(completedStreamID: completedStreamID, expectedTurnID: queued.id)
         }
-        // Persist the exact pre-POST boundary before dispatch. A crash
-        // after this point restores an uncertain turn instead of resending it.
         guard let submission = messageOutbox.preparingSubmission(id: queued.id,
                   historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
                   carriesSubmissionKey: api.carriesRunSubmissionIdentity),
@@ -722,19 +648,12 @@ extension NativeChatModel {
             error = "无法安全保存待发送状态，未向服务器提交。请修复本地存储后重试。"
             return false
         }
-        // 排队的那条本身可能就是命令：重新解析一次，让它在真正发出时
-        // 也能拿到「已提交」提示与收尾兜底。不给 `QueuedSend` 加字段是为了
-        // 不改变它的持久化编码（`record` 的键集合是既有契约）。
         let slashCommand = queued.attachments.isEmpty ? ChatSlashCommand.parse(queued.text) : nil
         let result = await submitQueued(text: queued.text, attachments: queued.attachments,
                                         composerText: queued.composerText, origin: queued.origin,
                                         slashCommand: slashCommand, queuedTurnID: queued.id)
         guard !runtimeRetired else { return false }
         if result.accepted {
-            // performSubmit owns accepted-receipt settlement. A surviving row
-            // therefore means that settlement failed and already paused the
-            // Outbox. Retrying it here would create a second settlement owner
-            // and a second queue write for the same receipt.
         } else if queuedTurns.contains(where: { $0.id == queued.id }) {
             _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation)
         }
@@ -749,11 +668,9 @@ extension NativeChatModel {
         }
     }
 
-    /// Explicit recovery for a queue turn whose POST result was lost. The
-    /// caller has confirmed that the server has no accepted copy.
-    private func retryQueuedTurn(id: String) -> Bool {
+    private func retryQueuedTurn(id: String, allowSubmitting: Bool = false) -> Bool {
         guard queuedTurns.first?.id == id,
-              queuedTurns.first?.delivery != .submitting,
+              allowSubmitting || queuedTurns.first?.delivery != .submitting,
               let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return false }
         var next = queuedTurns
         next[index].delivery = .waiting
@@ -771,10 +688,6 @@ extension NativeChatModel {
         return true
     }
 
-    /// Recover an uncertain queued turn without guessing whether its failed
-    /// POST reached the server. In-process failures retain a pending snapshot.
-    /// Restored turns use the pre-POST boundary persisted by version 4. Legacy
-    /// queue records without evidence stay locked.
     func prepareQueuedTurnForRetry(id: String) async -> Bool {
         guard queueEditingTurnID == nil,
               !running, !submitting, !loading, !syncing, !reconciling,
@@ -789,7 +702,6 @@ extension NativeChatModel {
         if let pending = pendingSend, pending.queuedTurnID == id {
             switch await reconcilePending() {
             case .delivered:
-                // The common history settlement owns durable removal.
                 clearRecoveryPauseAfterQueueProof()
                 requestOutboxDispatch()
                 return false
@@ -804,9 +716,6 @@ extension NativeChatModel {
                 return false
             }
         } else if pendingSend != nil {
-            // The failed bubble belongs to an earlier explicit turn. It cannot
-            // prove whether this queued POST reached the server, so keep both
-            // records locked until the user resolves the visible pending send.
             error = "还有一条消息尚未确认送达，请先处理那条消息。"
             return false
         } else {
@@ -816,18 +725,10 @@ extension NativeChatModel {
                 return false
             }
             reconciling = true
-            // 核对窗口内必须继续挡发送：这是 GET 在途（可能是多次 await、数秒），
-            // 放行会让用户或自动 flush 把同一条 uncertain 队列消息再 POST 一次。
             submissionDisposition = .reconciling
-            // 但窗口一关就必须结清：`applySnapshot` 刻意绕过 `.reconciling`
-            // 不动它（那是并发发送的闸），所以任何提前 return 都得在这里收尾，
-            // 否则它会永久挡住发送。
             defer {
                 reconciling = false
                 if submissionDisposition == .reconciling {
-                    // 窗口关闭时账要结清，但落点取决于这笔 POST 有没有结算：
-                    // 还留着 pendingSend 说明它可能已经到达服务端，只能落回
-                    // 「结果未知」；写成 `.none` 就是放行重发。
                     submissionDisposition = pendingSend == nil ? .none : .awaitingDecision
                 }
             }
@@ -860,8 +761,6 @@ extension NativeChatModel {
                 var verifiedHead = snapshot
                 var proof = snapshot
                 if pages.count > 1 {
-                    // Only the head has execution evidence. Recheck both
-                    // content and execution before resolving the receipt.
                     let head = try await readDeliveryEvidenceHead()
                     guard stillOwnsProof() else { return false }
                     guard head.sessionID == sessionID, !head.readOnly,
@@ -886,8 +785,6 @@ extension NativeChatModel {
                 guard stillOwnsProof() else { return false }
                 try applySnapshot(verifiedHead, preserveLoadedOlder: true)
                 guard stillOwnsProof(), activeTurnRecovery == nil else {
-                    // 证明权已丢，或还有一份已受理未确认结束的 Run：这个 Run 的死活
-                    // 现在确认不了，只能记 `.unknown`（无 id 也要锁）。
                     observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
                     return false
                 }
@@ -897,8 +794,6 @@ extension NativeChatModel {
                     var next = queuedTurns
                     next.removeFirst()
                     guard commitQueueMutation(next) else {
-                        // 送达已被历史证实，锁的是「这条队列记录删不掉」；它不是
-                        // 「没送到」，所以只能是 acceptedUnretired。
                         submissionDisposition = .acceptedUnretired
                         return false
                     }
@@ -907,13 +802,8 @@ extension NativeChatModel {
                     notice = "已确认这条消息此前送达；队列记录已清除，不会重复发送。"
                     return false
                 case .absent:
-                    // 完整分页 + 稳定 head 证明服务端没有这条：这一笔待核对事务就此
-                    // 结清（随后 `retryQueuedTurn` 会把它排成一条**全新的** POST，
-                    // 不是重放旧请求）。不结清的话，`.reconciling` 会一直留在这里。
                     submissionDisposition = .none
                 case .failed:
-                    // 证据不足（分页不连续 / 窗口没覆盖 boundary / keyed 记录），
-                    // 投递结果仍未确定：保持锁，绝不当成 proven absent。
                     submissionDisposition = .awaitingDecision
                     error = "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
                     return false
@@ -921,8 +811,6 @@ extension NativeChatModel {
             } catch {
                 guard stillOwnsProof() else { return false }
                 if handleAuthenticationFailure(error) { return false }
-                // 触发源是历史读取失败（D），但这处断言的是「这笔 POST 仍未结算」；
-                // 按保守口径留在 pending，历史新鲜度只做记录。
                 historyFresh = false
                 submissionDisposition = .awaitingDecision
                 self.error = "同步队列消息失败：" +
@@ -937,8 +825,6 @@ extension NativeChatModel {
         return true
     }
 
-    /// Publish a queue mutation only after the new complete snapshot is durable.
-    /// All local acceptance and edits use the same verified snapshot write.
     @discardableResult
     private func commitQueueMutation(_ next: [ChatQueuedTurn]) -> Bool {
         guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
@@ -977,7 +863,6 @@ extension NativeChatModel {
               case .replacement(let next) = messageOutbox.editingQueuedTurn(
                   id: id, composerText: composerText,
                   attachmentOnlyText: Self.attachmentOnlyText) else { return false }
-        // Edit and enqueue share the same durable snapshot transaction.
         guard commitQueueMutation(next) else { return false }
         queueEditingTurnID = nil
         return true
@@ -996,11 +881,6 @@ extension NativeChatModel {
         }
     }
 
-    /// Restored legacy and uncertain rows can create a recovery pause even
-    /// when every other recovery record is healthy. Explicit removal of the
-    /// matching queue and PendingSend evidence retires that cause without
-    /// requiring a fresh remote history read. Unknown Run evidence, storage
-    /// faults and user pause remain independent and continue to fail closed.
     func clearRecoveryPauseAfterQueueProof() {
         guard messageOutbox.recoveryPaused,
               !recoveryOnly,
@@ -1022,9 +902,6 @@ extension NativeChatModel {
         queueRecoveryPaused = false
     }
 
-    /// Recovery only inspects user rows newer than the saved boundary, so IDs
-    /// already at or below that boundary are redundant. Keep a bounded recent
-    /// suffix so one durable queue record never grows with the whole transcript.
     private static func recoveryKnownIDs(in messages: [ChatMessage]) -> Set<String> {
         let recent = messages.suffix(ChatQueuedTurn.maximumKnownIDs)
         return Set(recent.map(\.id))
@@ -1060,10 +937,6 @@ extension NativeChatModel {
         }
     }
 
-    /// An explicitly deleted uncertain row owns the last local trace of its
-    /// potentially sent POST. Retire only the matching pre-POST evidence.
-    /// An accepted Run receipt remains the independent execution owner and
-    /// keeps network mutation closed until its existing terminal path settles.
     private func retireDiscardedPendingTransactions(ids: Set<String>) {
         guard !ids.isEmpty, activeTurnRecovery?.queuedTurnID.map(ids.contains) != true,
               let pending = pendingSend,
@@ -1084,12 +957,8 @@ extension NativeChatModel {
 
     func setQueueAutomaticDispatchPaused(_ paused: Bool) {
         guard paused || !recoveryRecordsUnreadable else { return }
-        // Persist intent before enabling automatic POST dispatch. A failed
-        // write must fail closed, not forget the user's pause on restart.
         let saved = draftStore?.saveQueueUserPaused(paused) ?? .ok
         guard saved.succeeded else {
-            // A failed pause write must not let a later network recovery
-            // override the user's explicit wish to stop automatic dispatch.
             if paused { queueUserPaused = true }
             recordLocalWrite(saved, record: .queuePause)
             pauseQueueForRecovery()
@@ -1103,17 +972,12 @@ extension NativeChatModel {
         }
         if !queueAutomaticDispatchPaused {
             if running, let active = streamID, !queuedTurns.isEmpty {
-                // A restored queue has no stream gate. Once the user enables
-                // automatic dispatch during the active reply, bind the next
-                // turn to that exact stream so it runs only after completion.
                 if queuedTurns[0].automaticAfterStreamID == nil {
                     var next = queuedTurns
                     next[0].automaticAfterStreamID = active
                     _ = commitQueueMutation(next)
                 }
             } else if !running, !queuedTurns.isEmpty {
-                // Enabling the switch is explicit user intent. Dispatch the
-                // first ready turn now; later turns remain stream-gated.
                 Task { [weak self] in
                     guard let self, !Task.isCancelled else { return }
                     await self.flushQueuedIfNeeded()
@@ -1124,9 +988,6 @@ extension NativeChatModel {
             paused ? "queue auto-dispatch paused" : "queue auto-dispatch resumed")
     }
 
-    /// Both composer and queue manager must dispatch the exact selected ID.
-    /// Stale taps, refused reorder and asynchronous reconciliation never
-    /// fall back to a different first item.
     func canDispatchSelectedQueuedTurn(id: String) -> Bool {
         guard attachmentPreparationID == nil, !runtimeRetired, !reconciling, queueEditingTurnID == nil,
               !running, !submitting, !loading, !syncing, !stopping,
@@ -1145,9 +1006,6 @@ extension NativeChatModel {
         return await flushQueuedIfNeeded(expectedTurnID: id)
     }
 
-    /// An explicit send action is the only migration boundary for a row saved
-    /// before request admission existed. The new admission, selected order and
-    /// dependency release become durable in one verified queue write.
     @discardableResult
     func markQueuedTurnForManualDispatch(id: String) -> Bool {
         guard queueEditingTurnID == nil,
@@ -1159,7 +1017,6 @@ extension NativeChatModel {
             let selected = next.remove(at: index)
             next.insert(selected, at: 0)
         }
-        // An unresolved or accepted row keeps ownership of the head.
         next = ChatQueueOrdering.prioritize(next)
         guard next.first?.id == id else {
             error = "前面还有一条发送状态未确认的消息，当前消息不能越过它提交。"
@@ -1187,8 +1044,6 @@ extension NativeChatModel {
         return true
     }
 
-    /// Re-run the same verified persistence path without changing queue order,
-    /// text, attachment references or delivery state.
     @discardableResult
     func retryQueuePersistence() -> LocalStoreWriteResult {
         guard !runtimeRetired, !queueRecoveryUnreadable, !pendingRecoveryUnreadable else {
@@ -1210,8 +1065,6 @@ extension NativeChatModel {
             outboxStorageHealth = .ok
         }
         guard !outboxStorageNeedsAttention else { return .failed(.diskWrite) }
-        // Retry the actual current pause intent, never enable dispatch as a
-        // side effect of fixing persistence. A failed unpause stays paused.
         if localRecordIssues[.queuePause] != nil {
             let saved = draftStore?.saveQueueUserPaused(queueUserPaused) ?? .ok
             guard saved.succeeded else {
@@ -1241,9 +1094,6 @@ extension NativeChatModel {
 
     #endif
 
-    /// A queued dispatch removes its durable record only after this method
-    /// reports an accepted POST. Keeping acceptance separate from the legacy
-    /// Boolean result avoids turning an ambiguous transport error into success.
     private func submitQueued(text: String, attachments: [ChatAttachmentPayload],
                               composerText: String, origin: ChatSendOrigin,
                               slashCommand: ChatSlashCommand.Match?, queuedTurnID: String,
@@ -1286,11 +1136,6 @@ extension NativeChatModel {
         publishTask = nil
         revision &+= 1
         let generation = revision
-        // A queued dispatch already persisted its exact reservation boundary
-        // in MessageOutbox. Reuse that timestamp instead of creating a second
-        // transaction identity at the PendingSend write.
-        // POST 在途 + 本轮已开始：`.submitting` 同时表达这两件事，
-        // 这正是「18 个布尔能组合出非法状态」的典型例子。
         submitting = true
         if case .settled = observedRun { observedRun = .none }
         lastFinalizedRecord = nil
@@ -1299,28 +1144,15 @@ extension NativeChatModel {
             else { recordLocalWrite(cleared, record: .runOutcome) }
         }
         error = nil
-        // 斜杠命令：立刻给出「已提交，等待服务端处理」的可见反馈。
-        //
-        // 之前命令被当成普通消息静默发出去，用户看到气泡却没有任何状态说明，
-        // 无法区分「服务端正在处理」与「服务端根本不认这条命令」。
-        // 这里只声明「已提交」——压缩是否真的发生只有服务端知道，
-        // 写成「正在压缩」会在服务端不支持时骗人。
         notice = slashCommand.flatMap(ChatSlashCommand.submissionNotice(for:))
-        // 记下本轮是命令：收尾时若无可见回应，用它补一句说明。
         pendingSlashCommand = slashCommand
         lastEventID = nil
-        // 先挂本地气泡再发 POST：网络往返期间用户就能看到自己发出的内容，
-        // 并在失败时凭同一行切换成「结果待核对」。
-        // 新建 ChatTranscript 保持原有「新回合从干净累加器开始」的语义
-        // （terminal/seenEventIDs 必须归零，否则新流的帧会被 terminal 吞掉）。
         let submissionKey: String?
         if api.carriesRunSubmissionIdentity {
             if queuedTurnID != nil {
                 guard let key = queuedRequest?.submissionKey,
                       RunSubmissionIdentity.valid(key) else {
                     submitting = false
-                    // 什么都没发出去：POST 根本没离开设备。锁必须落在「本地记录
-                    // 不完整」上，不能写成「投递未知」（那会诱使按结果未知处理）。
                     outboxStorageHealth = .degraded(reason: "queue-record-incomplete")
                     pauseQueueForRecovery()
                     error = "发送记录不完整，本次未发送。"
@@ -1332,12 +1164,9 @@ extension NativeChatModel {
         let effort = api.supportsReasoningEffort
             ? (queuedTurnID == nil ? requestedReasoningEffort : queuedRequest?.admittedReasoningEffort)
             : nil
-        // 记下这次 POST 的完整快照：失败后视图才有东西可核对、可重发、可放弃。
         settledAttachmentPaths = []
         let pending: PendingSend
         if let queuedRequest {
-            // The durable queue reservation is the one authoritative request
-            // boundary. Copy it exactly instead of resampling mutable history.
             guard let reserved = PendingSend(queuedTurn: queuedRequest) else {
                 submitting = false
                 outboxStorageHealth = .degraded(reason: "queue-record-incomplete")
@@ -1347,8 +1176,6 @@ extension NativeChatModel {
             }
             pending = reserved
         } else {
-            // A disconnected stream may be declared finished only if a new
-            // user row AND an assistant answer appear after this boundary.
             pending = PendingSend(
                 id: pendingID, text: text, attachments: attachments,
                 composerText: composerText, historyEnd: confirmedHistoryEnd,
@@ -1358,16 +1185,10 @@ extension NativeChatModel {
         }
         guard preparePendingSubmission(pending).succeeded else {
             submitting = false
-            // 同样没发出：PendingSend 已经在内存里（hasPendingSend 自会挡发送），
-            // 这里锁的是「写不进盘」这件事。
             outboxStorageHealth = .degraded(reason: "pending-save-failed")
             error = "发送记录保存失败，本次未发送。请检查本地存储后重试。"
             return SubmitResult(accepted: false, completed: false)
         }
-        // Publish the network-in-flight state only after the exact PendingSend
-        // and the queue reservation are both durable. Restore treats a
-        // reservation without PendingSend as uncertain and reconstructs it
-        // from the immutable key/boundary, never as a fresh POST.
         if let queuedTurnID,
            let index = queuedTurns.firstIndex(where: {
                $0.id == queuedTurnID && $0.submittedAt == pending.createdAt &&
@@ -1383,7 +1204,6 @@ extension NativeChatModel {
                 return SubmitResult(accepted: false, completed: false)
             }
         }
-        // 只有系统补的占位才标记：用户手打同样文字时 origin 是 .userInput，不产生记录。
         if pending.origin == .systemPlaceholder {
             ChatAttachmentPlaceholderStore.shared.rememberLocal(
                 scope: displayScope, sessionID: sessionID, id: pendingID)
@@ -1408,14 +1228,9 @@ extension NativeChatModel {
             attachmentPaths: Set(pending.attachments.map(\.path)))
         buffer = turn
         flush()
-        // 关键：**不在 POST 前清 draft**。draft 的 didSet 会落盘到 draftStore，
-        // 进程若在发送中被杀，重启后仍能从 draftStore 恢复正文；只有 POST
-        // 成功受理后才清（见下方两处 originalDraft 分支）。
         recordRuntimeLog(.info, "send",
             "post start chars=\(pending.text.count) attachments=\(pending.attachments.count) origin=\(pending.origin == .systemPlaceholder ? "placeholder" : "input")")
         do {
-            // 事实：POST 即将离开设备。key 为空表示这个后端不携带幂等身份
-            // （`submissionKey` 为 nil），此类发送本来就没有可重放的身份。
             let received: AdmittedRunReceipt
             if queuedTurnID != nil {
                 received = try await api.startAdmittedNativeTurn(
@@ -1438,12 +1253,6 @@ extension NativeChatModel {
                 received = AdmittedRunReceipt(runID: runID)
             }
             let active = received.runID
-            // 事实：服务端已受理并给出权威 run id。200 与 202 replay 在这里
-            // 汇合，`Idempotency-Replayed` 不改变「已受理」这个事实。
-            // A non-cooperative HTTP completion can arrive after the visible
-            // generation or authentication phase changed. The exact accepted
-            // receipt is session-scoped recovery evidence, so persist it before
-            // deciding whether this response may publish into the current UI.
             if runtimeRetired {
                 recordRuntimeLog(.warning, "send",
                     "retired POST success retained for read-only reconciliation")
@@ -1452,23 +1261,15 @@ extension NativeChatModel {
             noteRunRecoveryState()
             recordRuntimeLog(.info, "send",
                 "post accepted session=\(received.sessionVerified ? "verified" : "awaiting-status")")
-            // Persist a separate accepted-run receipt before discarding the
-            // original PendingSend. A crash between these writes is safe:
-            // at least one durable record still requires GET reconciliation.
             let acceptedRecoverySaved = rememberAcceptedTurn(
                 runID: active, text: pending.text,
                 attachments: pending.attachments, knownIDs: pending.knownIDs,
                 pendingSend: pending, command: slashCommand)
             if let originalDraft { clearOriginalDraft(originalDraft) }
             setDelivery(.accepted, for: pending.id)
-            // Keep the original PendingSend when persisting its replacement
-            // failed: this POST was accepted, so an automatic retry is unsafe.
             if acceptedRecoverySaved, let receipt = activeTurnRecovery,
                settleAcceptedReceipt(receipt) {
-                // Durable queue removal (if any) and pending retirement succeeded.
             } else {
-                // 服务端已受理，只是 receipt / 队列行没能结算掉。这里必须是
-                // acceptedUnretired：写成 `.none` 就等于放行重发同一条消息。
                 submissionDisposition = .acceptedUnretired
                 pauseQueueForRecovery()
                 notice = "服务端已接收消息，但本地记录未能保存。请勿重发，稍后同步。"
@@ -1481,9 +1282,6 @@ extension NativeChatModel {
                     submitting = false
                 }
                 flush()
-                // Session was switched while POST was in flight. Only
-                // reconcile its now-durable result; do not attach an old
-                // stream to a newer presentation/authentication phase.
                 let shouldResume = resumeRequested || (!suspended && !authenticationRequired)
                 resumeRequested = false
                 if shouldResume { await load(silent: true, preserveLoadedOlder: true) }
@@ -1494,41 +1292,39 @@ extension NativeChatModel {
             resumeAcceptedSubmission(received)
             return SubmitResult(accepted: true, completed: true)
         } catch {
-            // POST 失败时页面可能已经切走/刷新：失配就只做本地收尾，
-            // 不把旧请求的 error/draft/notice 写回新会话的状态。
             guard !runtimeRetired else { return SubmitResult(accepted: false, completed: true) }
             guard generation == revision else {
-                // A different phase or submission must never be reset by an
-                // old failure. The durable pending record stays fail-closed.
                 if submitting && pendingSend?.id == pendingID {
                     submitting = false
                 }
                 return SubmitResult(accepted: false, completed: true)
             }
-            // 事实：这次 POST 在传输层失败，服务端是否受理无人知道。只观察。
-            // 错误分类不能证明服务端明确拒绝还是已经受理，因此这里不把任何
-            // 失败类别转换成自动重发权限。
+            if api.definitivelyRefusedSubmission(after: error) {
+                submitting = false
+                let pendingCleared = clearPendingSend(expectedID: pending.id)
+                var queueReset = true
+                if pendingCleared, let queuedTurnID {
+                    queueReset = retryQueuedTurn(id: queuedTurnID, allowSubmitting: true)
+                    if !queueReset { pauseQueueForRecovery() }
+                }
+                setDelivery(.unconfirmed, for: pending.id)
+                let message = HermesErrorPresentation.userMessage(for: error)
+                self.error = message
+                notice = pendingCleared && queueReset
+                    ? "服务端未接收这条消息，原文已保留在待发送队列。"
+                    : "服务端未接收这条消息，本地待发送记录也未能完整更新。"
+                recordRuntimeLog(.error, "send",
+                    "post refused category=\(Self.runtimeErrorCategory(error))")
+                _ = handleAuthenticationFailure(error)
+                flush()
+                return SubmitResult(accepted: false, completed: true)
+            }
             self.error = HermesErrorPresentation.userMessage(for: error)
             recordRuntimeLog(.error, "send", "post fail category=\(Self.runtimeErrorCategory(error))")
-            // A key alone is not proof of durable server-side idempotency.
-            // Keep the original durable transaction for read-only recovery.
-            // The old retry path also bypassed the accepted-receipt handoff.
-            // Do not submit again until a verified protocol can safely recover it.
-            // POST 结果不明：退回静止态，用 pending 锁住发送。
-            // 不保留 `.submitting`——那会让界面永远停在「正在发送…」。
-            //
-            // 这里只写 `pending`，不写 `historyFresh`：错误的类型看起来像「读失败」，
-            // 但它断言的是「服务端可能已经执行了这轮工具调用」。按错误类型归到历史
-            // 新鲜度会立刻放开 canSend，用户重发即重复执行。
-            // 明确被拒（400/401）仍保留原提交证据，不推断远端已受理或缺席。
-            // 而 401 不能证明这次 POST 没被受理（见 handleAuthenticationFailure），
-            // 409 更是服务端已换会话、POST 其实已生效。宁可多锁一次会话，
-            // 也不在这里引入任何可重发路径。
             submitting = false
             submissionDisposition = .awaitingDecision
             setDelivery(.unconfirmed, for:pending.id)
             flush()
-            // 供用户直接重发：不覆盖等待期间新输入的内容。
             if draft.isEmpty, let originalDraft {
                 if let store = draftStore {
                     let current = store.loadDraftResult()
@@ -1545,50 +1341,23 @@ extension NativeChatModel {
         return SubmitResult(accepted: false, completed: true)
     }
 
-    /// 最后一条尚未确认送达的本地用户气泡 id；视图据此显示三态并提供核对入口。
-    /// 读 buffer 而不是 transcript，避免 40ms 发布节流造成短暂的不同步。
     func pendingUserMessageID() -> String? {
         buffer.messages.last(where: { $0.delivery != .confirmed })?.id
     }
 
-    /// 核对成功后丢弃本地占位气泡；只影响内存里的本地行，不触碰服务端历史。
-    func discardPendingMessage(id: String) {
-        guard let index = buffer.messages.firstIndex(where: { $0.id == id }) else { return }
-        ChatAttachmentPlaceholderStore.shared.forgetLocal(
-            scope: displayScope, sessionID: sessionID, id: id)
-        buffer.messages.remove(at: index)
-        flush()
-    }
-
-    /// A GET refresh settles against this POST's original history boundary and
-    /// attachment refs. It never sends a POST and never matches an older echo.
     func reconcilePending() async -> PendingReconcileResult {
         guard let pending = pendingSend else { return .failed }
         guard !runtimeRetired, !stopping, !loading, !syncing, !reconciling, !submitting else { return .failed }
-        // 核对期间必须置位：视图的 pendingBusy 读它来禁用「核对/重发/放弃」。
-        // silent 刷新不会设 loading，不置这个标志时三个按钮看起来都可用，
-        // 连点会并发发起多个 GET。
-        // 核对不是相位，而是与相位正交的事实：这次 GET 自己会走 `.syncing`，
-        // 「核对中」与「同步中」必须同时成立。
         reconciling = true
         pendingAbsent = false
-        // 核对窗口（可能跨多次 await）内禁止并发发送：这里绝不能只记历史新鲜度，
-        // 否则用户或自动 flush 会把同一笔尚未结算的 POST 再发一次。
         submissionDisposition = .reconciling
-        // 同 prepareQueuedTurnForRetry：窗口关闭时必须结清。
-        // `reconcilePending` 有多条提前 return（`pendingSend == nil`、
-        // `pendingAbsent`、`pendingDeliveryIsVerified`），它们都不会走到末尾的
-        // 赋值点，`applySnapshot` 又特意不清 `.reconciling`。
         defer {
             reconciling = false
             if submissionDisposition == .reconciling {
-                // 同上：GET 失败时 pendingSend 仍在，这一笔依然「结果未知」。
                 submissionDisposition = pendingSend == nil ? .none : .awaitingDecision
             }
         }
         latestRecoverySnapshot = nil
-        // A-07：这个 GET 归核对流程所有，必须允许在 reconciling 置位期间执行，
-        // 且不能再让 refresh() 把标志抹掉（resetReconciling: false）。
         await refresh(silent: true, preserveLoadedOlder: true, resetReconciling: false)
         guard !Task.isCancelled, error == nil else { return .failed }
         if pendingSend == nil { return .delivered }
@@ -1599,8 +1368,6 @@ extension NativeChatModel {
             return .failed
         }
 
-        // If the latest page does not cover the pre-POST boundary, read back
-        // through contiguous raw history indexes. These GETs never send a turn.
         guard let historyEnd = pending.historyEnd,
               let latest = latestRecoverySnapshot,
               latest.sessionID == sessionID, !latest.readOnly,
@@ -1661,16 +1428,12 @@ extension NativeChatModel {
             return .failed
         }
         if pending.submissionKey != nil {
-            // A durable keyed admission with a lost response still lacks a
-            // Run identity. Keep delivery proof separate from execution.
             notice = "历史已确认消息送达；请在服务端确认任务结束后恢复原会话。"
             return .failed
         }
         pendingHistoryWalk = nil
         if decision == .delivered {
             guard acknowledgeDeliveredQueuedTurn(matching: pending) else {
-                // 历史已证实送达，只是队列行删不掉（写失败 / key 不匹配）。
-                // 这不是「投递未知」，但同样不能放行：行还在，重试会再 POST。
                 submissionDisposition = .acceptedUnretired
                 return .failed
             }
@@ -1682,9 +1445,7 @@ extension NativeChatModel {
             submissionDisposition = .none
             pendingAbsent = false
         } else {
-            // A proven absence enables only explicit user choice, never POST.
             pendingAbsent = true
-            // 全文件唯一「服务端权威证明这条没送到」的地方：只有这个状态允许重发。
             submissionDisposition = .absent
             notice = "未找到这条消息，可自行决定是否重试。"
         }
@@ -1692,9 +1453,6 @@ extension NativeChatModel {
         return decision
     }
 
-    /// Positive absence grants an ordinary resend. An ambiguous keyed POST is
-    /// different: the exact same request may be replayed because the server
-    /// owns the durable idempotency reservation and returns the original Run.
     func resendPending() async -> Bool {
         guard canResendPending, let pending = pendingSend else { return false }
         if !pendingAbsent {
@@ -1707,9 +1465,6 @@ extension NativeChatModel {
             }
             return await dispatchSelectedQueuedTurn(id: id)
         }
-        // Upgrade a legacy direct-send receipt to the same durable Outbox
-        // dispatcher used by every new message. Write the successor first:
-        // interruption before retiring the old receipt must never lose text.
         let retryID = "legacy-retry-" + pending.id
         let retry = ChatQueuedTurn(id: retryID, text: pending.text,
             attachments: pending.attachments, composerText: pending.composerText,
@@ -1717,8 +1472,6 @@ extension NativeChatModel {
             submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil,
             admittedAt: pending.createdAt, admittedReasoningEffort: pending.reasoningEffort)
         if let existing = queuedTurns.first(where: { $0.id == retryID }) {
-            // A prior interrupted migration owns this exact row. Never
-            // create a second admission or change the frozen request.
             guard queuedTurns.first?.id == retryID, existing.isUnsubmittedAdmission,
                   existing.text == retry.text, existing.attachments == retry.attachments,
                   existing.composerText == retry.composerText, existing.origin == retry.origin,
@@ -1738,9 +1491,6 @@ extension NativeChatModel {
         return await flushQueuedIfNeeded(expectedTurnID: retryID)
     }
 
-    /// Automatic recovery performs at most one durable replay for this exact
-    /// request. Capability, retention, row identity and the full payload are
-    /// revalidated immediately before POST.
     func attemptAutomaticKeyedPendingReplay() async -> Bool {
         guard let pending = pendingSend,
               let row = exactKeyedReplayTurn(for: pending),
@@ -1816,9 +1566,7 @@ extension NativeChatModel {
         return false
     }
 
-    /// 放弃这条待核对消息：只清本地占位与待核对状态，不触碰服务端历史。
     func discardPending(restoreDraft: Bool = true) {
-        // 提交中不收尾：此时 pendingSend 已是新一次发送的快照。
         guard !submitting, !loading, !syncing, !reconciling, let pending = pendingSend else { return }
         let stillUncertain = !pendingAbsent
         if !stillUncertain {
@@ -1827,9 +1575,6 @@ extension NativeChatModel {
         ChatAttachmentPlaceholderStore.shared.forgetLocal(
             scope: displayScope, sessionID: sessionID, id: pending.id)
         buffer.messages.removeAll { $0.id == pending.id }
-        // 放弃时若核对还没证明后台不存在，锁必须留在 `pending` 上：此时
-        // `pendingSend` 被标记 hidden 但仍藏着证据，界面看起来 idle + 空队列，
-        // 解锁就等于允许重发一条可能已在服务端执行的消息。
         let retainedPending: OutboxDeliveryDisposition = stillUncertain ? .awaitingDecision : .none
         submissionDisposition = retainedPending
         pendingAbsent = false
@@ -1838,7 +1583,6 @@ extension NativeChatModel {
             retained.hiddenFromTranscript = true
             _ = preparePendingSubmission(retained)
         }
-        // 原文回填只填空输入框，不覆盖等待期间的新输入；附件占位不是用户文本。
         if restoreDraft, pending.queuedTurnID == nil,
            draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            !pending.composerText.isEmpty {

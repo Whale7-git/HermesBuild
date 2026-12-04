@@ -15,8 +15,6 @@ struct MarkdownRenderSnapshot: Sendable {
     let metrics: MarkdownRenderMetrics
 }
 
-/// Owns the mutable parse state outside MainActor. No SwiftUI or UIKit work is
-/// performed here; Foundation's parser is the same backend used by Textual.
 actor ChatMarkdownWorker {
     private struct Part {
         let source: String
@@ -31,8 +29,6 @@ actor ChatMarkdownWorker {
         "```\na\n```\n\n~~~text\nb\n~~~\nend",
         "你好🙂\n软换行\n\n第二段 café 👩🏽‍💻", "Title\n=====\n\nbody"
     ]
-    // First use validates joins on THIS Foundation runtime. If it differs, use
-    // the full parser; a performance optimization must never guess semantics.
     private static let joinStyle: JoinStyle? = JoinStyle.allCases.first { style in
         fixtures.allSatisfy { source in
             guard let full = try? parseFixture(source) else { return false }
@@ -91,8 +87,6 @@ actor ChatMarkdownWorker {
         let tail = Self.renumber(try Self.parse(plan.tail), after: maximum).0
         metrics.parsedBytes += plan.tail.utf8.count
         var output = Self.append(prefix, tail, style: style)
-        // Validate newly frozen boundaries against the authoritative full parse.
-        // Most streaming batches stay within the tail and skip this full pass.
         if changedBoundary {
             let canonical = try Self.parse(source)
             metrics.parsedBytes += source.utf8.count
@@ -104,24 +98,18 @@ actor ChatMarkdownWorker {
             }
         }
         metrics.frozenSegments = parts.count
-        // O(1) reuse accounting: a long stream may freeze hundreds of blocks,
-        // but every subsequent token batch must not rescan their UTF-8 bytes.
         metrics.reusedBytes = common == 0 ? 0 : parts[common - 1].cumulativeSourceBytes
         metrics.usedIncrementalPath = !semanticFallback && !parts.isEmpty
         return MarkdownRenderSnapshot(content: output, highlightAfter: maximum, metrics: metrics)
     }
 
     private static func parse(_ source: String) throws -> AttributedString {
-        // Textual 0.5.0 performs this exact parse when no opt-in syntax
-        // extensions are installed. Keep its custom attribute scope intact.
         try Task.checkCancellation()
         let result = try parseFixture(source)
         try Task.checkCancellation()
         return result
     }
 
-    // Process-wide semantic capability detection must not be poisoned forever
-    // by whichever document happens to be cancelled during the first render.
     private static func parseFixture(_ source: String) throws -> AttributedString {
         try AttributedString(markdown: source, including: \.textual, options: .init(), baseURL: nil)
     }
@@ -138,8 +126,6 @@ actor ChatMarkdownWorker {
         return result
     }
 
-    /// Independent fragments start identities at 1. Keep every container/item
-    /// identity distinct in the ONE final document, including nested tables.
     private static func renumber(_ value: AttributedString, after offset: Int) -> (AttributedString, Int) {
         let ids = Set(value.runs.flatMap { $0.presentationIntent?.components.map(\.identity) ?? [] }).sorted()
         let mapping = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, offset + $0.offset + 1) })
@@ -159,7 +145,6 @@ actor ChatMarkdownWorker {
         renumber(left, after: 0).0 == renumber(right, after: 0).0
     }
 
-    /// Runs only fixed local fixtures. No session contents, API or credentials.
     static func diagnostic() async -> String {
         let ticket = UUID()
         do { try await ChatRenderScheduler.shared.acquire(ticket, priority: .prefetch) }

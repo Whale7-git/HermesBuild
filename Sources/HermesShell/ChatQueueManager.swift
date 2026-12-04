@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Full queue editor. Ordering, editing and delivery stay in the Outbox;
-/// this view only supplies a complete, bounded surface for all queued turns.
 struct ChatQueueManager: View {
     @ObservedObject var model: NativeChatModel
     var onNewConversation: (() -> Void)? = nil
@@ -152,11 +150,7 @@ struct ChatQueueManager: View {
                     .disabled(model.queuedTurns.isEmpty || editingID != nil || hasSubmittingTurn)
                 }
             }
-            // Empty/uncertain states are List rows. They must not cover
-            // the auto-dispatch switch, toolbar, or queue action buttons.
             .interactiveDismissDisabled(editingID != nil)
-            // Closing the sheet detaches only its presentation. The session's
-            // editor lease and unsaved text remain intact for the next open.
             .alert("未保存队列修改", isPresented: $confirmDiscardEdit) {
                 Button("继续编辑", role: .cancel) {}
                 Button("放弃修改", role: .destructive) {
@@ -384,8 +378,6 @@ struct ChatQueueManager: View {
     }
 }
 
-/// Session-scoped presentation state. Dismissing the queue sheet cannot
-/// discard the editor lease or the user's uncommitted text.
 @MainActor
 final class QueueEditorPresentationState: ObservableObject {
     @Published var editingID: String?

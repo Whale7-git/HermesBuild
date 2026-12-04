@@ -1,32 +1,17 @@
 import SwiftUI
 
-/// 输入框文本的外部同步指令。父视图只在「确实要改写输入框」时递增 token：
-/// 发送成功后清空、分支预填。按键本身完全不经过父视图与模型。
-///
-/// 性能原因：`draft` 原先挂在 `NativeChatModel`（ObservableObject）上，每敲一个字都会
-/// 让整个会话页失效——重建 `ChatListSnapshot` 并对 2000 行做 `==` 比较。现在文本由
-/// 输入框自己持有（本视图的 `@State`），一次按键只让输入框子树失效。
 struct ChatComposerDraftSync: Equatable {
     var token = 0
     var text = ""
-    /// 仅当输入框当前内容等于该值时才覆盖。
-    /// 用于「发送成功后清空」：期间用户新敲的字不能被清空逻辑吞掉
-    /// （与原 `if draft == composerText { draft = "" }` 语义一致）。
     var onlyIfCurrent: String? = nil
-    /// 仅当输入框当前为空时才覆盖。
-    /// 用于「发送失败回填」：用户已经开始重新输入时不要再盖掉他的字
-    /// （与原 `if draft.isEmpty { draft = originalDraft }` 语义一致）。
     var onlyIfEmpty = false
 }
 
 struct ChatComposer: View {
     var draftSync = ChatComposerDraftSync()
     var insertion = ChatComposerInsertion()
-    /// 草稿落盘（与模型同一作用域键）。按键期间由本视图防抖写入，
-    /// 保证进程被杀后仍能恢复，同时不再逐字触发模型发布。
     var draftStore: ChatDraftStore? = nil
     var canPersistDraft: () -> Bool = { true }
-    /// Reports only a failure category to the chat page; draft text stays local.
     var onPersistenceResult: (LocalStoreWriteResult) -> Void = { _ in }
     var onLocalWriteSuccess: () -> Void = {}
     @Binding var focused: Bool
@@ -41,17 +26,13 @@ struct ChatComposer: View {
     let preparingSubmission: Bool
     var hasReadyAttachments = false
     var hasAttachmentItems = false
-    /// 提交回调带上当前文本：文本不再存在模型里逐字同步。
     let onSend: (String) -> Void
     let onStop: () -> Void
     let onAttach: () -> Void
     var attachments: AnyView? = nil
     var attachmentMenu: AnyView? = nil
     var readOnlyMessage: String? = nil
-    /// Hide the routine cache-verification banner, not the read-only gate.
-    /// Auth failures, uncertain sends and local persistence failures remain visible.
     var quietReadOnlyNotice = false
-    /// 运行中发送语义；由模型持有，输入栏只负责切换。
     @Binding var sendMode: ChatSendMode
     var contextPressure: ChatContextPressure? = nil
     var onShowContextUsage: () -> Void = {}
@@ -65,15 +46,11 @@ struct ChatComposer: View {
     @State private var sendTick = 0
     @State private var stopTick = 0
     @State private var composing = false
-    /// A tap is claimed synchronously. The lease is released only after the
-    /// parent's draft-sync rewrite reaches this view, preventing a second tap
-    /// from creating another durable admission during that update window.
     @State private var submissionInFlight = false
     @State private var caretOffset = 0
     @State private var commandInsertion: ChatDraftCommandInsertion?
     @State private var pendingCommand: String?
     @AppStorage("chatReturnSends") private var returnSends = true
-    /// A-04：动画必须响应「减弱动态效果」。
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -147,12 +124,9 @@ struct ChatComposer: View {
             inputCard
         }
         .background(AppTheme.canvas)
-        // 只冻结草稿驱动的尺寸变化；spinner、聚焦描边等系统动画保持存活。
         .animation(nil, value: text)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick)
         .sensoryFeedback(.impact(weight: .light), trigger: stopTick)
-        // 防抖落盘：继续输入会取消上一轮写入，停止输入 500ms 后才写一次。
-        // 相比原先「逐字写 UserDefaults」，磁盘写入次数下降一个数量级。
         .task(id: persistedText) {
             guard let draftStore else { return }
             do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
@@ -182,15 +156,11 @@ struct ChatComposer: View {
         .onChange(of: focused) { _, value in
             if !value {
                 composing = false
-                // 失焦立刻落盘：防抖窗口只有 500ms，但用户「打完就切走」很常见，
-                // 这里补一次同步写入，保证进程被杀也不会丢草稿。
                 if let draftStore, canPersistDraft() { report(draftStore.save(persistedText)) }
             }
         }
     }
 
-    /// 外部改写输入框（清空 / 分支预填 / 失败回填）。token 是唯一的触发条件，
-    /// 因此父视图不必把输入内容纳入自己的状态。
     private func applyDraftSync() {
         submissionInFlight = false
         if let expected = draftSync.onlyIfCurrent, persistedText != expected { return }
@@ -200,7 +170,6 @@ struct ChatComposer: View {
         text = parsed.reply
         quoteReference = parsed.reference
         quoteExpanded = false
-        // 立即落盘：避免「已清空」与「防抖写盘」之间的窗口把旧草稿写回磁盘。
         if let draftStore, canPersistDraft() { report(draftStore.save(persistedText)) }
     }
 
@@ -209,8 +178,6 @@ struct ChatComposer: View {
         else { onPersistenceResult(result) }
     }
 
-    /// Quoting updates a compact, removable preview. The transmitted quote
-    /// remains in persistedText for recovery, but never enters UITextView.
     private func applyInsertion() {
         if let reference = insertion.quote {
             quoteReference = reference
@@ -221,15 +188,12 @@ struct ChatComposer: View {
         }
         guard !insertion.text.isEmpty else { return }
         let next = ChatComposerInsertionPlan.append(insertion.text, to: text)
-        // Reuse the editor's document insertion path so the selection moves to
-        // the end of the quote instead of staying at the old caret.
         pendingCommand = next
         commandInsertion = ChatDraftCommandInsertion(
             token: (commandInsertion?.token ?? 0) &+ 1, text: next)
         focused = true
     }
 
-    /// 只读态不再整体消失，说明行固定 32pt，输入框保留为禁用态。
     private var readOnlyNotice: some View {
         HStack(spacing: 8) {
             Image(systemName: loading || preparingSubmission ? "clock" : "info.circle")
@@ -283,9 +247,6 @@ struct ChatComposer: View {
         .accessibilityHint(pressure.severity == .critical ? "在输入框插入压缩命令" : "查看上下文用量")
     }
 
-    /// Compact, single-line-first conversation composer. The SAME UIKit
-    /// editor remains mounted as it grows, preserving marked Chinese IME text
-    /// and selection while the keyboard follows the system safe area.
     private var inputCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             if showsAttachments, let attachments {
@@ -311,8 +272,6 @@ struct ChatComposer: View {
                             Text(quoteReference.preview)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                                // An expanded quotation remains a preview;
-                                // an unbounded quote can push the editor offscreen.
                                 .lineLimit(quoteExpanded ? 8 : 2)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
@@ -329,8 +288,6 @@ struct ChatComposer: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.semibold))
-                            // Keep the glyph compact but make the whole
-                            // control safely tappable in the composer.
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
@@ -357,9 +314,6 @@ struct ChatComposer: View {
                                 },
                                 commandInsertion: commandInsertion)
                     .opacity(readOnly ? 0.6 : 1)
-                    // Never ask a UIViewRepresentable for its unconstrained
-                    // intrinsic height: it can inherit a previously expanded
-                    // UITextView frame and leave a huge empty editor at rest.
                     .frame(maxWidth: .infinity, minHeight: 30, alignment: .center)
                     .padding(.vertical, 1)
 
@@ -384,9 +338,6 @@ struct ChatComposer: View {
                             }
                         }
                         .frame(width: 44, height: 44)
-                        // Keep the running-mode selector inside the existing 44pt
-                        // action rail. Adding/removing an entire row at run start
-                        // used to shift the editor and resize the transcript.
                         if running { sendModePicker }
                         Spacer(minLength: 0)
                         Button(action: onChooseModel) {
@@ -400,8 +351,6 @@ struct ChatComposer: View {
                             }
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
-                            // Allow the model title to yield horizontal space to
-                            // the fixed 44pt send/stop targets on narrow phones.
                             .frame(maxWidth: 114, minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -422,8 +371,6 @@ struct ChatComposer: View {
                                             hasContent: !trimmed.isEmpty || hasReadyAttachments),
                                          busy: preparingSubmission, action: submit)
                         }
-                        // Running without a draft: keep the inert 44pt send slot
-                        // so Stop stays at the same x-position once typing begins.
                         if ChatComposerActionPolicy.reservesSendSlot(
                             running: running, sendEnabled: sendEnabled,
                             hasReadyAttachments: hasReadyAttachments || preparingSubmission) {
@@ -517,7 +464,6 @@ struct ChatComposer: View {
             token: (commandInsertion?.token ?? 0) &+ 1, text: next)
     }
 
-    /// 运行中可主动切换发送方式。未选择时按顺序排队。
     private var sendModePicker: some View {
         Menu {
             ForEach(ChatSendMode.allCases) { mode in
@@ -554,7 +500,6 @@ struct ChatComposer: View {
                 if busy { ProgressView().controlSize(.small) }
                 else {
                     Image(systemName: symbol)
-                        // 发送 ↔ 停止是高频切换，硬切显得突兀。
                         .contentTransition(.symbolEffect(.replace))
                 }
             }

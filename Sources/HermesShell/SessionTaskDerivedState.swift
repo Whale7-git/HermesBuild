@@ -1,11 +1,8 @@
 import Foundation
 
-/// Immutable-to-read derived snapshots. AppState marks them dirty from every
-/// input write; update is called lazily, after a complete synchronous mutation.
 struct SessionTaskDerivedState {
     private(set) var summaries: [SessionTaskSummary] = []
     private(set) var byID: [String: SessionTaskSummary] = [:]
-    /// Only visible task changes advance this revision, not titles/timestamps.
     private(set) var revision: UInt64 = 0
     private(set) var all = SessionHomeSections(sessions: [])
     private(set) var pinnedOnly = SessionHomeSections(sessions: [])

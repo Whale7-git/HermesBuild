@@ -1,6 +1,5 @@
 import Foundation
 
-/// Pure display policy. Calendar-day arithmetic also works across DST changes.
 enum SessionRecencyBucket: Int, CaseIterable, Identifiable {
     case today, yesterday, week, earlier, unknown
     var id: Int { rawValue }
@@ -26,17 +25,12 @@ enum SessionRecencyBucket: Int, CaseIterable, Identifiable {
     }
 }
 
-/// One ordinary status surface, without pretending a disconnected run stopped.
 struct ChatTaskSummary: Equatable {
     enum Kind { case idle, progress, queued, attention }
     let kind: Kind
     let title: String
     let detail: String?
     var visible: Bool { kind != .idle }
-    /// Ordinary progress belongs in the navigation subtitle. A second progress
-    /// bar directly above the composer competes with the answer and repeats the
-    /// same state. Queue, errors, verification and local-storage issues remain
-    /// actionable and therefore keep their own entry.
     var needsActionBar: Bool { kind == .queued || kind == .attention }
     init(activity: String, progressing: Bool, queued: Int, submitting: Int,
          uncertain: Int, accepted: Int = 0, needsVerification: Bool, hasError: Bool, storageIssue: Bool) {
@@ -55,9 +49,6 @@ struct ChatTaskSummary: Equatable {
             title = waiting > 0 ? "待发送 \(waiting) 条" : "已提交 \(accepted) 条，等待回复"
             detail = waiting > 0 ? "另有 \(accepted) 条已提交，等待回复" : "查看消息队列"
         } else if waiting > 0 {
-            // A queued message is user-owned work that can still be inspected
-            // or edited. Do not hide that action merely because another request
-            // is currently streaming.
             kind = .queued
             title = "待发送 \(waiting) 条"
             detail = progressing ? "\(activity) · 查看消息队列" : "查看消息队列"

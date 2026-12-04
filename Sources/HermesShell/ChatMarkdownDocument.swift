@@ -2,8 +2,6 @@ import SwiftUI
 import UIKit
 import Combine
 
-/// Coalesces append bursts without debounce starvation. Foundation work belongs
-/// to the worker actor; only ready immutable documents are published to SwiftUI.
 @MainActor
 final class ChatMarkdownDocument: ObservableObject {
     typealias Request = MarkdownRenderRequest
@@ -77,8 +75,6 @@ final class ChatMarkdownDocument: ObservableObject {
             return
         }
         pending = request
-        // Wake a pacing wait on finalization; continuous live input does not
-        // reset the deadline. A running Foundation parse still owns its slot.
         if finished { pacingSleep?.cancel() }
         startIfNeeded()
     }
@@ -126,8 +122,6 @@ final class ChatMarkdownDocument: ObservableObject {
                 catch is CancellationError { break }
                 catch { result = nil }
                 guard !Task.isCancelled, self.epoch == token else { break }
-                // A valid older append may be displayed while a newer append
-                // waits. A replacement/collapse/final cache must reject it.
                 let valid = MarkdownRenderGate.allows(request, latest: self.latest)
                 let publicationSample = ChatPerformanceRecorder.shared.begin()
                 if valid, let result {
@@ -137,8 +131,6 @@ final class ChatMarkdownDocument: ObservableObject {
                         ChatMarkdownParser.remember(result.content, source: request.source)
                     }
                 } else if valid {
-                    // Even a parser failure must leave the actual message
-                    // readable. Never replace new content with a stale prefix.
                     self.content = AttributedString(request.source)
                     self.highlightAfter = nil
                 }
@@ -166,8 +158,6 @@ final class ChatMarkdownDocument: ObservableObject {
         try Task.checkCancellation()
         guard epoch == token, context.isActive, isPresented else { throw CancellationError() }
         ChatPerformanceRecorder.shared.finish(.queue, queueSample)
-        // Re-read after queueing. A slow history parse must not force every
-        // superseded streaming prefix through the worker before the latest one.
         let actual = pending ?? request
         pending = nil
         let start = CACurrentMediaTime()

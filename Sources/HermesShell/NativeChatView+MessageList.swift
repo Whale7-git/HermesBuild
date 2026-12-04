@@ -83,13 +83,11 @@ extension NativeChatView {
                         }
                     }
                     .tint(AppTheme.accent)
-                    // Hosted rows inherit live UIKit content size traits.
                     .environment(\.colorScheme, colorScheme))
                 },
                 footer: {
                     AnyView(ChatStatusFooter(state: statusSnapshot)
                     .tint(AppTheme.accent)
-                    // Hosted rows inherit live UIKit content size traits.
                     .environment(\.colorScheme, colorScheme))
                 },
                 onDistance: note,
@@ -99,12 +97,9 @@ extension NativeChatView {
                     if !restoringReading && !showFind { readingStore.save(value) }
                 },
                 onUserScroll: {
-                    // A finger gesture takes ownership from any pending find jump.
                     controllerBox.value?.cancelFindNavigation()
                     restoreCancelled = true
                     restoringReading = false
-                    // A manual history gesture overrides both an in-flight
-                    // focus request and an optimistic→confirmed ID handoff.
                     pendingUserTurnFocus = false
                     focusedUserTurnID = nil
                     focusedUserTurnProof = nil
@@ -123,22 +118,17 @@ extension NativeChatView {
                 }
             }
         }
-        // Never change the scroll viewport height as a consequence of
-        // scroll.following: a conditional safeAreaInset creates a feedback loop
-        // (distance -> following -> inset -> distance) during keyboard transitions.
         .overlay(alignment: .bottom) {
             if !scroll.following { jumpBar }
         }
     }
 
-    /// UIKit supplies distance from the upright visual bottom, including viewport height.
     private func note(_ offset: Double) {
         var next = scroll
         guard next.update(distanceFromBottom: offset) else { return }
         scroll = next
     }
 
-    /// 折叠/展开状态按 item id 保留，与视口位置无关。
     private func cellStateBinding(for id: String) -> Binding<ChatCellState> {
         Binding(
             get: { cellStates[id] ?? ChatCellState() },
@@ -146,7 +136,6 @@ extension NativeChatView {
         )
     }
 
-    /// 与草稿/阅读位置同一作用域键，账号与实例切换后互不可见。
     var cellStateStore: ChatCellStateStore {
         let key = objects.runtimeKey
         return ChatCellStateStore(instanceID: key.instanceID,
@@ -163,7 +152,6 @@ extension NativeChatView {
         }
     }
 
-    /// 首屏只给「上次读到」摘要；真正的定位仍交给 restoreReadingPosition。
     func prepareResumeHint() {
         guard let position = initialReadingPosition, position.following == false else { return }
         let messages = model.transcript.messages.map { message in
@@ -175,8 +163,6 @@ extension NativeChatView {
         resumePosition = position
     }
 
-    /// Cancel the view-owned pagination without settling any backend Run.
-    /// A cancelled old response must not clear a newer page's loading state.
     func retirePagination() {
         paginationOwnership.retire()
         paginationTask?.cancel()
@@ -185,7 +171,6 @@ extension NativeChatView {
         isLoadingOlder = false
     }
 
-    /// 顶部距离触发分页；UIKit 对本次加载统一保位。
     private func loadOlderIfNeeded() {
         guard visible, !restoringReading, !isLoadingOlder,
               model.canLoadOlderHistory, paginationTask == nil else { return }
@@ -197,7 +182,6 @@ extension NativeChatView {
         controllerBox.value?.notePaginationBegan()
         paginationTask = Task {
             await model.loadOlder()
-            // 让本轮保位与高度提交跑完再收尾，样本覆盖「请求→prepend→一次布局」。
             do { try await Task.sleep(nanoseconds: 60_000_000) }
             catch { return }
             guard !Task.isCancelled, paginationOwnership.owns(ticket),
@@ -212,16 +196,12 @@ extension NativeChatView {
         }
     }
 
-    /// Search pages only by explicit user request. This delegates to the exact
-    /// same pagination owner as scroll-to-top, never a second concurrent GET.
     func loadOlderForFind() {
         guard showFind else { return }
         loadOlderIfNeeded()
     }
 
     private var emptyState: some View {
-        // A calm, centered start state, like a modern conversation-first app.
-        // No fake suggestion chips: every visible affordance must be actionable.
         VStack(spacing: 14) {
             HermesLogo(size: 48)
                 .padding(.bottom, 8)
@@ -240,7 +220,6 @@ extension NativeChatView {
         .accessibilityElement(children: .combine)
     }
 
-    /// 首屏失败：错误不能只留在页脚，否则整页只剩空白。
     private var failedState: some View {
         ContentUnavailableView {
             Label("暂时无法连接", systemImage: "wifi.exclamationmark")
@@ -256,13 +235,9 @@ extension NativeChatView {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppTheme.canvas)
     }
-    /// A floating control outside transcript geometry: its appearance must not
-    /// affect viewport size or the reading anchor. It only appears while detached.
     private var jumpBar: some View {
         HStack(spacing: 10) {
             Spacer(minLength: 0)
-            // Two compact reading actions share the existing floating
-            // overlay. Neither one changes the transcript's layout.
             Button { showMessageNavigation = true } label: {
                 Image(systemName: "list.bullet.rectangle")
                     .font(.system(size: 15, weight: .medium))
@@ -302,10 +277,8 @@ extension NativeChatView {
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .frame(height: 48, alignment: .bottom)
-        // Animate only the indicator treatment; never the transcript viewport.
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16),
                    value: scroll.hasUnreadContent)
-        // No safeAreaInset or full-width translucent mask over live text.
         .transition(.opacity)
     }
     private func forkAction(_ message: ChatMessage, regenerate: Bool) {
@@ -331,9 +304,6 @@ extension NativeChatView {
             token: composerInsertion.token &+ 1, quote: reference)
     }
 
-    /// Sharing is a local temporary file; no server write occurs. The existing
-    /// SharedTemporaryFile lifetime removes the file after the system surface
-    /// releases it.
     func shareReply(endingAt id: String) {
         guard let file = makeReplyShareFile(endingAt: id) else { return }
         export.sharingFile = file
@@ -363,7 +333,6 @@ extension NativeChatView {
     }
     // MARK: scroll helpers
 
-    /// An explicit command is the only action allowed to interrupt user scrolling.
     func goToLatest(animated: Bool) {
         cancelAutomaticTurnFocus()
         restoreCancelled = true
@@ -404,15 +373,8 @@ extension NativeChatView {
               scenePhase == .active, !restoringReading, !restoreCancelled, !Task.isCancelled else { return }
         restoringReading = true
         defer { restoringReading = false }
-        // Bound automatic history reads. A very old anchor can be retried from
-        // the menu; gestures and Send cancel restoration and always take priority.
         for page in 0...12 {
             guard visible, scenePhase == .active, !restoreCancelled, !Task.isCancelled else { return }
-            // 查已算好的 `timeline.items`，不重建整条时间线。
-            // 原先这里每轮都调 `ChatTimeline.build` 全量重建——最坏 13 次，
-            // 而 `items` 是 `ChatTimelineProjection` 早就维护好的同一份结果。
-            // 分页会在 `loadOlder()` 里刷新 transcript，`items` 随之更新，
-            // 所以下一轮看到的仍是当前真实行集合，不需要自己重建。
             if items.contains(where: { $0.id == position.rowID }) {
                 navigate(to: position.rowID, offset: position.offsetInRow, restoring: true)
                 return

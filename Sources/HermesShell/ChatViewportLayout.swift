@@ -1,6 +1,5 @@
 import Foundation
 
-/// Stable identity of a computed UIKit viewport window.
 struct ChatScrollWindowSignature: Equatable {
     let offset: Double
     let viewport: Double
@@ -11,8 +10,6 @@ struct ChatScrollWindowSignature: Equatable {
     let interactionDirty: Bool
 }
 
-/// Upright content coordinates, shared by UIKit and the Linux regression tests.
-/// Heights come from the mounted SwiftUI views, never from text-length estimates.
 enum ChatViewportLayout {
     struct Row: Equatable {
         let id: String
@@ -31,10 +28,6 @@ enum ChatViewportLayout {
         let offsetInRow: Double
     }
 
-    /// UIKit's scrollable content may include a temporary turn-reading reserve
-    /// below the last measured transcript row. Clamp manual anchors to that
-    /// ACTUAL content height, not to the row-only bottom. Otherwise a new
-    /// streamed paragraph silently pulls the reader out of their viewport.
     static func maximumOffset(contentHeight: Double, viewport: Double) -> Double {
         guard contentHeight.isFinite, viewport.isFinite, viewport > 0 else { return 0 }
         return max(0, contentHeight - viewport)
@@ -49,10 +42,6 @@ enum ChatViewportLayout {
         }
     }
 
-    /// Apply already-validated, sorted row-height deltas in one tail pass.
-    /// Earlier implementation shifted the entire suffix once per changed row
-    /// (O(rows × changes)); opening several tool cards at once amplified that.
-    /// The cumulative offset preserves the exact old frame coordinates.
     static func applyHeightDeltas(to frames: inout [Frame],
                                   sortedChanges: [(index: Int, delta: Double)]) {
         guard let first = sortedChanges.first else { return }
@@ -74,15 +63,11 @@ enum ChatViewportLayout {
                      "geometry deltas must have unique, ascending committed indices")
     }
 
-    /// Keep several visible edges, so deleting the first visible row can still
-    /// preserve its surviving neighbour at the same screen coordinate.
     static func anchors(in frames: [Frame], offset: Double, viewport: Double) -> [Anchor] {
         frames[intersecting(in: frames, lower: offset, upper: offset + viewport)]
             .map { Anchor(id: $0.id, offsetInRow: offset - $0.top) }
     }
 
-    /// Binary searches keep every pan tick independent of total history length.
-    /// Bounds are exclusive: touching the viewport has zero visible pixels.
     static func intersecting(in frames: [Frame], lower: Double, upper: Double) -> Range<Int> {
         guard lower.isFinite, upper.isFinite, upper > lower else { return 0..<0 }
         var low = 0
@@ -102,8 +87,6 @@ enum ChatViewportLayout {
         return start..<low
     }
 
-    /// A target cannot be aligned until measured rows below it can fill the
-    /// viewport. Otherwise a temporary clamp would land on an earlier message.
     static func navigationOffset(in frames: [Frame], id: String, offsetInRow: Double,
                                  viewport: Double, measurementPending: Bool) -> Double? {
         let frameByID = index(for: frames)
@@ -115,13 +98,10 @@ enum ChatViewportLayout {
             previous: frame.top, viewport: viewport, following: false)
     }
 
-    /// One index per commit instead of one linear scan per anchor.
     static func index(for frames: [Frame]) -> [String: Frame] {
         Dictionary(frames.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
-    /// Indexed form used by the controller: O(1) per anchor after a single pass
-    /// over the frames, instead of O(anchors × rows).
     static func offset(after frames: [Frame], frameByID: [String: Frame], anchors: [Anchor],
                        previous: Double, viewport: Double, following: Bool) -> Double {
         readingOffset(anchors: anchors, previous: previous,
@@ -129,9 +109,6 @@ enum ChatViewportLayout {
                       following: following, frameForID: { frameByID[$0] })
     }
 
-    /// Shared with UIKit's actual scroll content, including the turn reserve.
-    /// The fallback neighbour may have a negative offset: preserve its screen
-    /// position when the original top row disappears.
     static func readingOffset(anchors: [Anchor], previous: Double,
                               contentHeight: Double, viewport: Double,
                               following: Bool, frameForID: (String) -> Frame?) -> Double {
@@ -147,8 +124,6 @@ enum ChatViewportLayout {
         return previous.isFinite ? min(maximum, max(0, previous)) : 0
     }
 
-    /// Legacy signature kept for the geometry tests: builds the index once and
-    /// forwards, so callers that already hold an index use the overload above.
     static func offset(after frames: [Frame], anchors: [Anchor], previous: Double,
                        viewport: Double, following: Bool) -> Double {
         offset(after: frames, frameByID: index(for: frames), anchors: anchors,

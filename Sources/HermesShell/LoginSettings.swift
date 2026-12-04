@@ -7,7 +7,6 @@ struct LoginView: View {
     @State private var busy = false
     @State private var loginTask: Task<Void, Never>?
     @State private var loginAttempt = UUID()
-    /// 已播报过的错误文案，避免同一错误在重复渲染时反复打断 VoiceOver。
     @State private var lastAnnouncedError: String?
     @FocusState private var passwordFocused: Bool
 
@@ -86,7 +85,6 @@ struct LoginView: View {
             .navigationTitle("网关凭证")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // 明确的退出路径：与下滑关闭（sheet 默认）并存，避免登录页无法离开。
                 ToolbarItem(placement: .topBarLeading) {
                     Button("稍后登录") { app.needsLogin = false }
                         .accessibilityLabel("稍后登录，关闭登录页")
@@ -110,7 +108,6 @@ struct LoginView: View {
         app.instances.indices.contains(app.activeIndex) ? app.instances[app.activeIndex] : nil
     }
 
-    /// 实例切换入口：登录页也要能换实例，否则实例填错就彻底出不去。
     @ViewBuilder
     private var instanceSelector: some View {
         if app.instances.isEmpty {
@@ -151,8 +148,6 @@ struct LoginView: View {
         guard app.instances.indices.contains(index), index != app.activeIndex else { return }
         app.switchTo(index)
         password = ""
-        // switchTo 内部会置 needsLogin = false，sheet 因此收起。
-        // 用户是在登录页里主动换实例，说明仍想登录，立即恢复意图，避免被当成取消登录。
         if !app.needsLogin { app.needsLogin = true }
     }
 
@@ -169,8 +164,6 @@ struct LoginView: View {
         "network", "timeout", "timed out", "connection", "offline", "internet", "socket", "ssl", "tls"
     ]
 
-    /// 只做视图层分流：网络类失败别让用户以为自己密码输错。
-    /// `needsLogin == false`（例如非 401 的刷新失败）也按网络/服务异常处理。
     private var errorDisplay: LoginErrorDisplay? {
         guard let raw = app.errorText?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
@@ -209,7 +202,6 @@ struct LoginView: View {
             if !app.needsLogin {
                 password = ""
             } else {
-                // 同一错误重复提交时 errorText 不变、onChange 不会再触发，这里补播一次。
                 announceErrorIfNeeded(force: true)
             }
         }
@@ -240,17 +232,11 @@ struct SettingsView: View {
     }
     @AppStorage("chatReturnSends") private var returnSends = true
     @State private var exportedLogText = ""
-    /// 分享与日志预览合并成同一个 sheet：同一视图上挂两个 `.sheet` 时，
-    /// 后挂的那个会被先挂的吞掉，表现为「点查看所选日志没有任何反应」。
     @State private var activeSheet: SettingsSheet?
-    /// 日志分区的实际内容为空时的原因，用于区分「没有分区」和「分区在但没内容」。
     @State private var logEmptyReason: String?
-    /// 诊断页可选的日志分区（应用级 + 最近会话），导出时不再依赖「当前活动作用域」。
     @State private var logScopes: [RuntimeLogRecorder.ScopeSummary] = []
     @State private var selectedLogScope: String?
-    /// 附件上传失败等场景留下的本地留底文件。
     @State private var localLogFiles: [URL] = []
-    /// 待确认移除的实例 id；nil 表示当前没有确认弹窗。
     @State private var pendingRemoval: UUID?
     @State private var showClearHistoryConfirm = false
 
@@ -259,7 +245,6 @@ struct SettingsView: View {
     @AppStorage(NotificationPreference.finishedKey) private var notifyFinished = true
     @AppStorage(NotificationPreference.recoveryKey) private var notifyRecovery = true
     @AppStorage(NotificationPreference.soundKey) private var notifySound = false
-    /// 通知权限是否被拒。只在被拒时提示，未决定不打扰。
     @State private var notificationAuthDenied = false
     @State private var notificationAuthStatus: TaskNotificationAuthorization = .notDetermined
 
@@ -398,14 +383,6 @@ struct SettingsView: View {
     private var diagnosticSettings: some View {
                 Section {
                     NavigationLink("体验诊断") { ChatPerformanceView() }
-                    // The two stress fixtures remain internal: the experience
-                    // recorder is opt-in and off by default, while these pages
-                    // generate synthetic workloads and should not be exposed in
-                    // the production package.
-                    #if DEBUG
-                    NavigationLink("键盘测试") { ChatKeyboardTestView() }
-                    NavigationLink("渲染检查") { MarkdownRenderCheckView() }
-                    #endif
                     if logScopes.isEmpty {
                         Text("暂无日志。发一条消息或上传附件后回来查看。")
                             .font(.caption)
@@ -470,7 +447,6 @@ struct SettingsView: View {
         }
     }
 
-    /// 通知开关。三类都是「需要你知道」的事实，默认开；声音默认关。
     private var notificationSettings: some View {
         Section {
             if notificationAuthStatus == .denied {
@@ -504,11 +480,6 @@ struct SettingsView: View {
             }
         }
         .task { await refreshNotificationAuthorization() }
-        // P1：用户主动打开任一通知开关时才申请系统权限。
-        //
-        // 不在启动时申请：那会在用户还没表达意愿时弹框，拒绝一次之后就再也
-        // 申请不到了（iOS 只允许弹一次）。放在这里，用户点开关的瞬间申请，
-        // 意图明确；被拒则把「前往系统设置」的提示显示出来。
         .onChange(of: notifyApproval) { _, on in
             guard on else { return }
             Task { await requestNotificationAuthorizationIfNeeded() }
@@ -523,7 +494,6 @@ struct SettingsView: View {
         }
     }
 
-    /// 只在 `.notDetermined` 时申请；已授权/已拒绝都不再弹框。
     private var notificationAuthorizationLabel: String {
         switch notificationAuthStatus {
         case .notDetermined: return "尚未申请"
@@ -545,7 +515,6 @@ struct SettingsView: View {
         notificationAuthDenied = (result == .denied)
     }
 
-    /// 读取当前授权状态，只用于「被拒」提示。
     private func refreshNotificationAuthorization() async {
         let status = await SystemNotificationDeliverer.shared.authorizationStatus()
         notificationAuthStatus = status
@@ -563,10 +532,6 @@ struct SettingsView: View {
         Form { content() }
             .scrollContentBackground(.hidden).background(AppTheme.canvas)
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            // The sheet is still presented when this page is pushed. Keep an
-            // explicit dismissal action available without relying on the
-            // native BackButton's accessibility hit point (which has been
-            // intermittently invalid in simulator XCTest).
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { app.showSettings = false }
@@ -612,8 +577,6 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .onAppear { reloadLogScopes() }
             .onChange(of: app.activeChangeToken) { _, _ in
-                // Settings remains open while selecting another instance.
-                // Discard cached previews and file URLs from the old account.
                 activeSheet = nil
                 exportedLogText = ""
                 logEmptyReason = nil
@@ -626,8 +589,6 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: [app.historyInstanceID, app.historyAccountScope]) { await updateHistoryStatistics() }
-            // Returning from iOS Settings does not recreate this navigation view.
-            // Re-read authorization so the status and recovery link are accurate.
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 Task { await refreshNotificationAuthorization() }
@@ -679,7 +640,6 @@ struct SettingsView: View {
                     }
                 case .share(let url):
                     ShareSheet(items: [url]) {
-                        // 只删本次导出的临时文件；失败留底是持久副本，保留供重复取证。
                         if url.deletingLastPathComponent().standardizedFileURL
                             == FileManager.default.temporaryDirectory.standardizedFileURL {
                             try? FileManager.default.removeItem(at: url)
@@ -703,23 +663,17 @@ struct SettingsView: View {
         }
     }
 
-    /// 只让「这条实例」的弹窗响应共享的待确认状态，避免多行各自绑定同一个 Bool。
     private func removalBinding(for instance: HermesInstance) -> Binding<Bool> {
         Binding(get: { pendingRemoval == instance.id },
                 set: { if !$0 { pendingRemoval = nil } })
     }
 
-    /// 按 id 定位再删：确认弹窗期间列表变化也不会误删别的实例。
     private func removeInstance(id: UUID) {
         pendingRemoval = nil
         guard let index = app.instances.firstIndex(where: { $0.id == id }) else { return }
         app.deleteInstance(at: IndexSet(integer: index))
     }
 
-    /// Writes the sanitized in-memory scope to a temporary .txt and hands it to
-    /// the system share sheet; the file is removed when sharing ends.
-    /// 分区列表随页面出现刷新：用户在会话里复现完问题、退出来打开设置，
-    /// 此时 activeToken 已为空，只能靠这份历史分区列表找回日志。
     private func reloadLogScopes() {
         logScopes = RuntimeLogRecorder.shared.recentScopes()
         if let selected = selectedLogScope, !logScopes.contains(where: { $0.key == selected }) {
@@ -737,12 +691,9 @@ struct SettingsView: View {
             activeSheet = .logPreview
             return
         }
-        // 留底文件是只读副本，分享后不删除，方便重复取证。
         activeSheet = .share(url)
     }
 
-    /// 打开所选分区的日志预览。选中分区可能已失效（会话被清、分区被 LRU 淘汰），
-    /// 此时回退到首个可用分区，而不是静默显示空白页。
     private func showSelectedLog() {
         reloadLogScopes()
         let resolved = selectedLogScope.flatMap { key in
@@ -808,7 +759,6 @@ struct SettingsView: View {
     }
 }
 
-/// 设置页需要弹出的 sheet。合并成一个枚举，避免同视图多个 `.sheet` 互相覆盖。
 private enum SettingsSheet: Identifiable {
     case logPreview
     case share(URL)

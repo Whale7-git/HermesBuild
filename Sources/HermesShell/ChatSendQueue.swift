@@ -1,12 +1,5 @@
 import Foundation
 
-/// A complete turn waiting behind the active response.
-///
-/// The attachment payload is retained until the turn is actually submitted.
-/// Persisted records use the same JSON shape as the old single-slot queue, so
-/// an update can recover a queue written by build117 without turning an image
-/// message into a text-only placeholder.
-/// Pure UI exit policy, testable without presenting a UIKit sheet.
 enum QueueEditorExitPolicy {
     static func needsDiscardConfirmation(editingID: String?,
                                          original: String, current: String) -> Bool {
@@ -19,9 +12,6 @@ struct OutboxAttachmentReference: Equatable, Codable, Sendable {
     let name: String
 }
 
-/// Queue delivery may start only from a durable local admission. Records from
-/// builds that predate admission remain readable, but require an explicit
-/// atomic migration before they can create a PendingSend or POST.
 enum ChatQueuedAdmission: Equatable {
     case admitted(at: Double, reasoningEffort: String?)
     case legacyRestored
@@ -34,8 +24,6 @@ enum ChatQueuedAdmission: Equatable {
 
 struct ChatQueuedTurn: Identifiable, Equatable {
     static let maximumCount = 20
-    /// Only IDs newer than the saved history boundary matter for recovery.
-    /// A long transcript must not turn one queue record into an unbounded blob.
     static let maximumKnownIDs = 256
 
     let id: String
@@ -43,35 +31,17 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var attachments: [ChatAttachmentPayload]
     var composerText: String
     var origin: ChatSendOrigin
-    /// The stream after which this turn may be dispatched automatically.
-    /// `nil` means a restored/manual turn and prevents an unrelated completion
-    /// from sending it.
     var automaticAfterStreamID: String?
-    /// Local dispatch state. A turn remains persisted until the server accepts
-    /// its POST; an interrupted submission is never silently dropped.
     var delivery: ChatQueuedDelivery
-    /// Authoritative history boundary captured immediately before POST. These
-    /// three fields are the evidence used after a process restart: only rows
-    /// after this boundary, absent from `knownIDs`, can prove that the turn
-    /// reached the server. Version 2/3 records have no boundary and therefore
-    /// remain fail-closed until the user explicitly discards them.
     var historyEnd: Int?
     var knownIDs: Set<String>
     var submittedAt: Double?
-    /// Persisted before POST; optional in older version-4 records.
     var submissionKey: String?
-    /// New message admissions freeze request options before any network work.
-    /// nil identifies a pre-migration record whose options were not captured.
     var admittedAt: Double?
     var admittedReasoningEffort: String?
-    /// Non-nil denotes a steer receipt, not an ordinary Run submission.
     var steerRunID: String?
-    /// A server-side FIFO admission, independent of the currently displayed Run.
     var acceptedRunID: String?
-    /// Number of durable, same-key replays attempted for an ambiguous POST.
-    /// Optional so queue records created before keyed recovery still decode.
     var keyedReplayAttempts: Int? = nil
-    /// Immutable local attachment identities; bytes live in a protected stage.
     var stagedAttachments: [OutboxAttachmentReference] = []
 
     var attachmentNames: [String] { attachments.map(\.name) + stagedAttachments.map(\.name) }
@@ -115,8 +85,6 @@ struct ChatQueuedTurn: Identifiable, Equatable {
             steerRunID == nil && acceptedRunID == nil
     }
 
-    /// In-place editing retains identity, attachments, ordering and the
-    /// original stream gate. No change is allowed to an uncertain POST.
     func edited(composerText: String, attachmentOnlyText: String) -> ChatQueuedTurn? {
         guard isWaiting else { return nil }
         let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -132,7 +100,6 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         return next
     }
 
-    /// A restored or interrupted submission cannot be resent automatically.
     var needsReconcile: Bool { delivery == .uncertain || delivery == .submitting }
 
     var summary: String {
@@ -146,10 +113,6 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         return true
     }
 
-    /// Resolve a restored in-flight turn against an authoritative history
-    /// window. A unique matching user row proves delivery. Absence is only
-    /// accepted when the window covers the saved boundary, contains no other
-    /// new user row, and has no active server run.
     func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult {
         resolution(in: [snapshot])
     }
@@ -158,15 +121,10 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         let result = DeliveryReconciliationPolicy.resolve(
             text: text, attachments: attachments, historyEnd: historyEnd,
             knownIDs: knownIDs, pages: pages)
-        // Keyed uncertain queue records require the same pending-delivery
-        // and execution recovery path as direct sends, not a separate exit.
         return submissionKey != nil ? .failed : result
     }
 }
 
-/// One conservative history reconciliation policy for manual and queued POSTs.
-/// Without a server-issued receipt, multiple new user rows are ambiguous even
-/// when only one echoes our text. Never unlock automatic resend on ambiguity.
 enum DeliveryReconciliationPolicy {
     static func resolve(text: String, attachments: [ChatAttachmentPayload],
                         historyEnd: Int?, knownIDs: Set<String>,
@@ -175,8 +133,6 @@ enum DeliveryReconciliationPolicy {
                 knownIDs: knownIDs, pages: [snapshot])
     }
 
-    /// A bounded, contiguous read-only history window, newest page first.
-    /// A partial page must never prove that a POST was absent.
     static func resolve(text: String, attachments: [ChatAttachmentPayload],
                         historyEnd: Int?, knownIDs: Set<String>,
                         pages: [ChatSnapshot]) -> PendingReconcileResult {
@@ -206,15 +162,11 @@ enum DeliveryReconciliationPolicy {
                 return .delivered
             }
         }
-        // Absence is a much stronger assertion than not finding a row in the
-        // newest page. Require a complete suffix and a stable final head.
         if newer.isEmpty { return .absent }
         return .failed
     }
 }
 
-/// Delivery state is local-only. It never grants permission to resend; an
-/// uncertain turn must be reconciled or discarded explicitly.
 enum ChatQueuedDelivery: String, Equatable {
     case waiting
     case submitting
@@ -231,8 +183,6 @@ enum ChatQueuedDelivery: String, Equatable {
     }
 }
 
-/// One queue summary shared by the composer, manager and recovery center.
-/// Status is derived from every turn so warning colour and copy cannot drift.
 struct ChatQueueStatus: Equatable {
     let waiting: Int
     let submitting: Int
@@ -285,20 +235,9 @@ struct ChatQueueStatus: Equatable {
     }
 }
 
-/// Versioned encoding for the multi-turn queue.
-///
-/// Version 1 is the build117 single-object shape. Version 2 is the build119
-/// multi-turn shape. Version 3 added delivery state. Version 4 adds the
-/// pre-POST history boundary, known IDs and submission time so a queue restored
-/// after process termination can be reconciled before it is ever resent.
-/// Malformed records are rejected as a whole instead of silently dropping only
-/// some attachment references.
 enum ChatSendQueueCodec {
     static let storageVersion = 5
 
-    /// An Outbox row, submission key, and accepted Run each identify one
-    /// distinct message. Reject collisions before saving or restoring; do not
-    /// silently select one row or permit a second adoption of the same Run.
     private static func hasUniqueIdentities(_ turns: [ChatQueuedTurn]) -> Bool {
         let keys = turns.compactMap(\.submissionKey)
         let runs = turns.compactMap(\.acceptedRunID)
@@ -318,7 +257,6 @@ enum ChatSendQueueCodec {
               }) else { return nil }
         let records = turns.map(record)
         guard JSONSerialization.isValidJSONObject(records) else { return nil }
-        // Old readers must reject, rather than silently omit, staged files.
         let version = turns.contains { !$0.stagedAttachments.isEmpty } ? storageVersion : 4
         let root: [String: Any] = ["version": version, "items": records]
         guard JSONSerialization.isValidJSONObject(root) else { return nil }
@@ -339,7 +277,6 @@ enum ChatSendQueueCodec {
             guard hasUniqueIdentities(decoded) else { return nil }
             return decoded
         }
-        // build117 persisted one turn without a version wrapper.
         guard let legacy = decodeTurn(root, version: 1) else { return nil }
         return [ChatQueuedTurn(id: "legacy-queued-turn", text: legacy.text,
                                attachments: legacy.attachments,
@@ -389,8 +326,6 @@ enum ChatSendQueueCodec {
             ?? "queued-" + UUID().uuidString
         let automatic = (object["automatic_after_stream_id"] as? String)
             .flatMap { $0.isEmpty ? nil : $0 }
-        // Version 2 had no delivery field. A process cannot have restored an
-        // actually in-flight turn there, so `.waiting` is the only safe default.
         let delivery: ChatQueuedDelivery
         if let raw = object["delivery"] {
             guard let name = raw as? String, let parsed = ChatQueuedDelivery(rawValue: name) else { return nil }
@@ -467,8 +402,6 @@ enum ChatSendQueueCodec {
         }
         let keyedReplayAttempts: Int?
         if let raw = object["keyed_replay_attempts"] {
-            // A replay writes its budget before entering submitting.
-            // Cold restore keeps that budget and marks delivery uncertain.
             guard let attempts = raw as? Int, (0...2).contains(attempts),
                   delivery == .uncertain || delivery == .submitting,
                   submissionKey != nil, submittedAt != nil else {
@@ -506,8 +439,6 @@ enum ChatSendQueueCodec {
     }
 }
 
-/// Pure transition used by dispatch and persistence tests. Only a waiting turn
-/// may start a POST, and only an accepted result removes it.
 enum ChatQueueDispatchPlan: Equatable {
     case blocked
     case admissionRequired(index: Int)
@@ -549,12 +480,7 @@ enum ChatQueueDispatchPlan: Equatable {
     }
 }
 
-/// Pure queue ordering used by the management sheet. SwiftUI's drag callback
-/// reports insertion offsets against the pre-move array; normalizing that here
-/// keeps the persisted queue deterministic and testable without UIKit.
 enum ChatQueueOrdering {
-    /// Reconciliation work must never sit behind ordinary queued text. The
-    /// sort is stable within each state, preserving the user's chosen order.
     static func prioritize(_ turns: [ChatQueuedTurn]) -> [ChatQueuedTurn] {
         turns.enumerated().sorted { left, right in
             let leftPriority = priority(left.element.delivery)

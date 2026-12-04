@@ -27,8 +27,6 @@ enum ChatPanelAction {
     case locateMessage(String), latestMessage
 }
 
-/// The current conversation's task detail. Cross-session discovery belongs on
-/// the home list, where every row is backed by server truth or a local fact.
 struct ChatTaskPanel: View {
     @ObservedObject var model: NativeChatModel
     let onQueue: () -> Void
@@ -193,7 +191,6 @@ struct ChatConversationInfo: View {
     let baseURL: URL
     let sessionID: String
     let scope: String
-    /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
     var authorization: AttachmentAuthorization = .anonymous
     let ratios: ImageRatioSnapshot
     let canExportFullHistory: Bool

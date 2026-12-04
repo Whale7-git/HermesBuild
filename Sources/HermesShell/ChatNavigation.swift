@@ -2,19 +2,8 @@ import Foundation
 import SwiftUI
 import UIKit
 
-/// F-45：路由的身份不能只有 `sessionID`。
-///
-/// 服务端会话 ID 在切实例、换账号（账号域轮换）之后可能被复用，而 SwiftUI 的
-/// `navigationDestination(for:)` 只用 `Hashable` 值判断「是不是同一页」。只按
-/// sessionID 比较时，切换后端/账号后会复用上一作用域已经挂载的视图（连同它持有的
-/// api、草稿、历史缓存引用）。这里把作用域一并纳入相等性/哈希，让旧作用域的路由
-/// 与新作用域的路由天然不相等，`NavigationStack` 必须重建目标视图。
-///
-/// 作用域值来自 `ChatRouteScope.current`（由 AppState 在切实例、退账号、
-/// 清缓存时写入），所以既有的 `ChatRoute(sessionID:)` 调用点无需改动。
 struct ChatRoute: Hashable {
     let sessionID: String
-    /// `instanceID + accountScope + activeChangeToken` 的快照，见 `ChatRouteScope`。
     let scope: String
 
     init(sessionID: String, scope: String = ChatRouteScope.current) {
@@ -23,11 +12,6 @@ struct ChatRoute: Hashable {
     }
 }
 
-/// 进程内「当前路由作用域」快照。只由 `AppState` 在作用域真正变化时写入。
-///
-/// 用锁而不是 `@MainActor`：`ChatRoute(sessionID:)` 的默认参数可能在非隔离上下文
-/// 求值（例如 SwiftUI 的 diffing 代码路径），这里必须是无隔离可读的。
-/// 值放在 `static let` 的盒子里，避免可变全局状态触发并发检查告警。
 enum ChatRouteScope {
     private final class Box: @unchecked Sendable {
         private let lock = NSLock()
@@ -47,44 +31,6 @@ enum ChatRouteScope {
     }
 }
 
-/// 页面隐藏了系统导航栏（聊天页有自己的头部），这会让 UIKit 关掉
-/// `interactivePopGestureRecognizer`。这里只做一件事：把它重新打开，
-/// 并且只在栈深 > 1 时允许触发，避免在列表页边缘右滑把栈拉空导致假死。
-struct NavigationPopGestureEnabler: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> UIViewController { Controller() }
-
-    func updateUIViewController(_ controller: UIViewController, context: Context) {}
-
-    final class Controller: UIViewController, UIGestureRecognizerDelegate {
-        override func didMove(toParent parent: UIViewController?) {
-            super.didMove(toParent: parent)
-            install()
-        }
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            install()
-        }
-
-        private func install() {
-            guard let nav = navigationController ?? parent?.navigationController else { return }
-            let gesture = nav.interactivePopGestureRecognizer
-            gesture?.isEnabled = true
-            gesture?.delegate = self
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let nav = navigationController, nav.viewControllers.count > 1 else { return false }
-            // Replacing UIKit's default delegate must retain its transition
-            // guard: a second edge pan cannot begin during an ongoing push/pop.
-            return nav.transitionCoordinator == nil
-        }
-    }
-}
-
-/// Lightweight in-conversation navigation. It reads the already loaded
-/// transcript and asks the existing scroll controller to reveal an exact row.
-/// The sheet contains no text editing or network work.
 struct ChatNavigationView: View {
     let nodes: [ChatNavigationNode]
     var canLoadOlder = false
@@ -201,7 +147,6 @@ struct ChatNavigationView: View {
                 }
             }
             .searchable(text: $query, prompt: "查找问题")
-            // Empty state is inside its Section, never above navigation actions.
             .navigationTitle("消息导航")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

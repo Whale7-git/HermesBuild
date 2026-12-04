@@ -1,9 +1,6 @@
 import Foundation
 
-/// Authorization for anonymous resources and scoped Gateway file requests.
 struct AttachmentAuthorization: Sendable, Equatable {
-    /// Bearer identity must survive a temporarily missing/empty API key.
-    /// Distinguish a missing Gateway key from an anonymous request.
     var header: String?
     var requiresBearer: Bool = false
 
@@ -32,20 +29,12 @@ struct ChatAttachmentPayload: Equatable, Codable {
     }
 }
 
-/// Extraction is metadata-only: external URLs are returned but NEVER fetched here.
-/// Unsupported: data/base64 image blocks and full CommonMark nested destination parsing.
 enum AttachmentHistory {
-    /// 正则只编译一次。总览页每次渲染都会对整份 catalog 调用 `paths`，
-    /// 在循环里编译模式会把滚动/搜索拖成 O(条目数) 的正则编译。
     private static let attachmentPatterns: [NSRegularExpression] = [
         #"MEDIA:([^\s\)\]]+)"#,
         #"!\[[^\]\n]*\]\(<?([^\s\)<>]+)>?(?:\s+\"[^\"]*\")?\)"#
     ].compactMap { try? NSRegularExpression(pattern: $0) }
 
-    /// Only attachment syntax in actual prose is eligible for discovery.
-    /// Examples in Markdown quotes, fenced code, indented code and inline code
-    /// must never become downloadable files (or trigger authenticated requests).
-    /// Structured attachment metadata is handled separately and is untouched.
     private static func extractableSource(_ text: String) -> String {
         var fence: Character?
         var fenceWidth = 0
@@ -114,7 +103,6 @@ enum AttachmentHistory {
             }
         }
         func scan(_ text: String) {
-            // Keep work bounded for malformed/untrusted transcripts.
             let text = Self.extractableSource(String(text.prefix(1_048_576)))
             for expression in attachmentPatterns {
                 let range = NSRange(text.startIndex..., in:text)
@@ -137,4 +125,3 @@ enum AttachmentHistory {
         return result
     }
 }
-

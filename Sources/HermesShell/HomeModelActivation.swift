@@ -1,9 +1,5 @@
 import Foundation
 
-/// A successful model-change HTTP response is only an acknowledgement of
-/// the request. Only an independent history snapshot with the exact session,
-/// model and (when selected) provider may authorize local confirmation.
-/// This pure check protects ordinary model changes; it never issues a chat POST.
 enum SessionModelConfirmation {
     enum Failure: LocalizedError {
         case sessionMismatch

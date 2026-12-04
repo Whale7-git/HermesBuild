@@ -1,12 +1,5 @@
 import SwiftUI
 
-/// One full-bleed, safe-area-aware card for BOTH drawer reveal and pushed-page
-/// back navigation. Route ownership and drag recognition stay with RootView.
-///
-/// The status-bar background, scrollable transcript, composer, home-indicator
-/// background and optional dismiss scrim are clipped by the SAME shape.
-/// Changing only a local overlay/cornerRadius can no longer introduce square
-/// corners outside the moving page.
 struct ChatCardContainer<Content: View>: View {
     let size: CGSize
     let topInset: CGFloat
@@ -42,9 +35,6 @@ struct ChatCardContainer<Content: View>: View {
 
     var body: some View {
         content
-            // Once the horizontal return gesture wins, the underlying
-            // SwiftUI lists must not scroll vertically at the same time.
-            // UIKit-based chat scrolling observes this same environment.
             .scrollDisabled(suppressVerticalScroll)
             .frame(width: size.width, height: size.height)
             .padding(.top, topInset)

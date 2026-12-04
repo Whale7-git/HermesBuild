@@ -2,8 +2,6 @@ import SwiftUI
 import UIKit
 import Textual
 
-/// User text remains literal. A native surface is needed only while finding,
-/// so ordinary bubble selection and its existing layout stay on their old path.
 struct ChatFindPlainText: UIViewRepresentable {
     let text: String
     let query: String
@@ -45,8 +43,6 @@ struct ChatFindPlainText: UIViewRepresentable {
 }
 
 enum ChatFindGeometry {
-    /// Called only for an explicit Find command and only in its target host.
-    /// No private UIKit APIs, reflection, selectedRange writes or pan-tick scans.
     static func occurrence(_ ordinal: Int, in root: UIView) -> (UITextView, CGRect)? {
         if let text = root as? UITextView, let content = text.attributedText, content.length > 0 {
             var found: NSRange?
@@ -68,8 +64,6 @@ enum ChatFindGeometry {
         return nil
     }
 
-    /// Reveal code/table content horizontally without disturbing the outer
-    /// transcript's vertical offset, which its scroll controller owns.
     static func revealHorizontally(_ rect: CGRect, in text: UITextView, stoppingAt root: UIView) {
         var ancestor = text.superview
         while let view = ancestor, view !== root {

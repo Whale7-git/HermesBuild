@@ -8,7 +8,6 @@ struct ChatPerformanceView: View {
     @State private var report = "尚未采样"
     @State private var exportedReport: ExportedPerformanceReport?
 
-    /// 足迹只在采样时写入：从未采过就是 nil，用来区分「还没跑过」与「跑完但指标为零」。
     private var hasSamples: Bool { recorder.gauges.currentFootprintMiB != nil || recorder.isRecording }
 
     var body: some View {
@@ -78,7 +77,6 @@ struct ChatPerformanceView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        // 横屏与未来 iPad：内容最多 640 并居中。
         .frame(maxWidth: 640)
         .frame(maxWidth: .infinity)
         .background(AppTheme.canvas)

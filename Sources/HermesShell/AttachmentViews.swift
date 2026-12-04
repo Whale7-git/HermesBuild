@@ -5,15 +5,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 import ImageIO
 import UIKit
-import Photos
 import PhotosUI
-// PhotosUI's SwiftUI overlay is a cross-import module. The Linux xtool
-// typecheck driver does not discover it from `import PhotosUI` alone.
 import _PhotosUI_SwiftUI
 
-/// PhotosUI can export an asset as a temporary file. Copy it into our own
-/// temporary directory before the provider's security scope ends, then inspect
-/// only the image header and stream the bytes into the attachment batch.
 private struct AttachmentPickerFile: Transferable {
     let url: URL
 
@@ -41,7 +35,6 @@ private struct AttachmentPickerFile: Transferable {
     }
 }
 
-/// Composes a local attachment draft. Durably admitted files are uploaded by MessageOutbox.
 @MainActor final class AttachmentComposerModel: ObservableObject {
     @Published private(set) var batch: AttachmentBatch
     @Published private(set) var isImporting = false
@@ -49,9 +42,6 @@ private struct AttachmentPickerFile: Transferable {
     @Published var errorMessage: String?
     @Published private(set) var draftRecoveryUnreadable = false
     @Published private(set) var lastPersistenceResult: LocalStoreWriteResult?
-    /// nil 表示 `attachmentBaseURL` 没通过 `AttachmentPreviewPolicy` 的校验
-    /// （非 http(s)、带 userinfo/query、含 `..` 段）。此时禁用图片预览，
-    /// 而不是用 `try!` 崩掉整个输入框（F-37）。
     let previewLoader: AttachmentPreviewLoader?
     private let draftStore: ChatDraftStore
     private let onPersistenceResult: (LocalStoreWriteResult) -> Void
@@ -59,8 +49,6 @@ private struct AttachmentPickerFile: Transferable {
     private var importGeneration = UUID()
     var mayPersistDraft: () -> Bool = { true }
 
-    /// No stale composer may write after another presentation claims the
-    /// same session. Cancel the import and editor for the retired presentation.
     func detachPresentation() {
         importGeneration = UUID()
         importTask?.cancel()
@@ -71,7 +59,6 @@ private struct AttachmentPickerFile: Transferable {
 
     func consumeAdmittedIDs(_ ids: Set<UUID>) {
         guard mayPersistDraft(), !ids.isEmpty else { return }
-        // Outbox already transferred the durable bytes. Update only this presentation.
         let admitted = batch.items.map(\.id).filter(ids.contains)
         for id in admitted { batch.remove(id) }
     }
@@ -141,8 +128,6 @@ private struct AttachmentPickerFile: Transferable {
     }
 
     private func restorePersistedDraft() {
-        // Freeze writes until the existing draft has been restored.
-        // An unreadable snapshot is not evidence of an empty draft.
         draftRecoveryUnreadable = true
         let loaded = draftStore.loadAttachmentDraft()
         if loaded.result.failure != nil {
@@ -168,12 +153,8 @@ private struct AttachmentPickerFile: Transferable {
             if batch.restoreSizeMismatches > 0 {
                 errorMessage = "已有附件的服务器大小与原始文件不同，已保留已上传引用；请检查附件内容。"
             } else if batch.items.contains(where: { if case .ready = $0.state { return true }; return false }) {
-                // No confirmed DELETE contract exists on the deployed gateway.
-                // Never silently imply that an unsubmitted remote file was deleted.
                 errorMessage = "部分附件已上传但未确认发送；丢弃草稿后，服务器上的副本可能仍保留。"
             }
-            // No implicit network request on foreground/cold restore. Upload
-            // resumes only from the user's next explicit send action.
         } catch {
             errorMessage = "草稿附件无法恢复：\(error.localizedDescription)"
             reportPersistence(.failed(.corruptFile))
@@ -202,7 +183,6 @@ private struct AttachmentPickerFile: Transferable {
         let urls: [URL]
         do { urls = try result.get() }
         catch {
-            // Cancelling the system picker is not a failed upload.
             if (error as NSError).code != NSUserCancelledError { errorMessage = error.localizedDescription }
             return
         }
@@ -233,8 +213,6 @@ private struct AttachmentPickerFile: Transferable {
         }
     }
 
-    /// Photos picker returns data blobs, not file URLs. Infer a stable name and
-    /// MIME from the item's preferred type; never fabricate an upload progress.
     func importPhotos(_ items: [PhotosPickerItem]) {
         guard !isImporting, !draftRecoveryUnreadable else { return }
         guard !items.isEmpty else { return }
@@ -247,14 +225,9 @@ private struct AttachmentPickerFile: Transferable {
         importTask = Task { [weak self] in
             for item in items {
                 do {
-                    // 只接受相册里声明为图片的项：先看类型，再取字节，避免为无关内容读数据。
                     guard item.supportedContentTypes.contains(where: { $0.conforms(to: .image) }) else {
                         throw AttachmentPhotoImportError.notImage
                     }
-                    // PhotosUI can hand us a temporary file. Inspect that file's
-                    // image header before reading its full bytes into memory.
-                    // The Data fallback remains for providers that do not export
-                    // a file representation.
                     let picked = try? await item.loadTransferable(type: AttachmentPickerFile.self)
                     let data: Data
                     if let picked {
@@ -279,8 +252,6 @@ private struct AttachmentPickerFile: Transferable {
                     try Task.checkCancellation()
                     guard let self, self.importGeneration == generation, self.batch.sessionID == sessionID else { return }
                     let type = item.supportedContentTypes.first
-                    // 与 importFiles 一致：推断不出就回退 octet-stream，不硬编码 image/jpeg。
-                    // 否则类型未知的相册项会被误标成 JPEG，服务端按扩展名判 MIME 时也不匹配。
                     let mime = type?.preferredMIMEType ?? "application/octet-stream"
                     let ext = type?.preferredFilenameExtension ?? "bin"
                     let name = "photo-\(UUID().uuidString.prefix(8)).\(ext)"
@@ -297,26 +268,20 @@ private struct AttachmentPickerFile: Transferable {
         }
     }
 
-    /// 相机拍摄结果复用相册导入的文件校验与草稿保存，
-    /// 不新增上传路径。nil 表示取消拍摄，直接丢弃。
     func importCameraImage(_ data: Data?) {
         guard !isImporting, !draftRecoveryUnreadable, let data, !data.isEmpty else { return }
         guard batch.items.count + 1 <= batch.maxCount else {
             errorMessage = "最多添加 \(batch.maxCount) 个附件"; return
         }
-        // 与 importPhotos 同一 100MP 图头阈值与文案，不复制魔法数。
         guard !Self.exceedsPixelLimit(data) else {
             errorMessage = AttachmentPhotoImportError.dimensionsTooLarge.localizedDescription
             return
         }
         let name = "photo-\(UUID().uuidString.prefix(8)).jpg"
         do { try addDraft(name: name, mime: "image/jpeg", data: data) }
-        // 超过 20MB 由上传统一的 AttachmentMultipart 上限拦下，文案与相册导入一致。
         catch { errorMessage = error.localizedDescription }
     }
 
-    /// 只读图头像素尺寸；超过 100MP（与预览降采样的保护阈值一致）直接拒绝。
-    /// 读不出尺寸时返回 false：保持原有导入行为，不额外拦下可上传的文件。
     nonisolated static func exceedsPixelLimit(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -326,7 +291,6 @@ private struct AttachmentPickerFile: Transferable {
         return width.doubleValue * height.doubleValue > 100_000_000
     }
 
-    /// Inspect a picker's temporary file without materializing its full Data.
     nonisolated static func exceedsPixelLimit(at url: URL) -> Bool {
         guard let source = CGImageSourceCreateWithURL(url as CFURL,
               [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -417,8 +381,6 @@ private struct AttachmentPickerFile: Transferable {
     func cancelEditing() { editingID = nil }
 }
 
-/// Native Files picker supports files AND images. No full-page WebUI / WebView.
-/// Pass isLocked=true for the entire captured-submission/acceptance window.
 struct AttachmentComposerBar: View {
     @ObservedObject var model: AttachmentComposerModel
     var isLocked = false
@@ -450,7 +412,6 @@ struct AttachmentComposerBar: View {
                     Menu {
                         Button { choosingPhotos = true } label: { Label("从相册选择", systemImage: "photo.on.rectangle") }
                         if CameraPicker.isAvailable {
-                            // 已被拒绝时只给一行提示，不再触发系统弹窗；模拟器/无相机设备自动隐藏。
                             Button { openCamera() } label: { Label("拍照", systemImage: "camera") }
                         }
                         Button { choosingFiles = true } label: { Label("选择文件", systemImage: "folder") }
@@ -479,8 +440,6 @@ struct AttachmentComposerBar: View {
                                     }
                                 },
                                 preview:{ attachment in
-                                    // 预览地址校验失败（previewLoader 为 nil）时不给入口，
-                                    // 否则会打开一个永远读不到图的页面。
                                     guard model.previewLoader != nil else { return }
                                     var images = model.batch.items.compactMap { draft -> UploadedAttachment? in
                                         if case .ready(let value) = draft.state, value.isImage { return value }
@@ -555,7 +514,6 @@ struct AttachmentComposerBar: View {
             Button("取消", role: .cancel) {}
         }
         .fileImporter(isPresented:$choosingFiles, allowedContentTypes:[.item], allowsMultipleSelection:true) { result in
-            // A picker opened before the send lock must not mutate a submitted draft.
             if !isLocked { model.importFiles(result) }
         }
         .photosPicker(isPresented: $choosingPhotos, selection: $photoItems,
@@ -569,7 +527,6 @@ struct AttachmentComposerBar: View {
         .fullScreenCover(isPresented:$choosingCamera) {
             CameraPicker { data in
                 choosingCamera = false
-                // 拍摄期间进入提交锁时丢弃，不把照片插进已提交的批次。
                 if !isLocked { model.importCameraImage(data) }
             }
         }
@@ -594,10 +551,8 @@ struct AttachmentComposerBar: View {
     private func openCamera() {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .denied, .restricted:
-            // 系统已在设置里关闭：只走现有 errorMessage 文案，不反复弹窗。
             model.errorMessage = "无法使用相机，请在系统设置中允许 Hermes 访问相机"
         default:
-            // .notDetermined 交给 UIImagePickerController 自己弹系统授权提示。
             choosingCamera = true
         }
     }
@@ -614,7 +569,6 @@ struct AttachmentComposerBar: View {
                         }
                     }
                 } else {
-                    // 与上方预览失败态同一套组件，文案说明「为什么没有预览入口」。
                     ContentUnavailableView {
                         Label("无法预览", systemImage: "photo.badge.exclamationmark")
                     } description: {
@@ -636,8 +590,6 @@ private struct AttachmentChip: View {
     let edit: () -> Void
     let preview: (UploadedAttachment) -> Void
 
-    /// 只有「已上传 + 图片 + 可安全解码的 raster 格式」才允许点开预览。
-    /// 队列中、上传中、失败态一律没有预览入口。
     private var previewable: UploadedAttachment? {
         guard case .ready(let attachment) = draft.state,
               attachment.isImage,
@@ -647,8 +599,6 @@ private struct AttachmentChip: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 4) {
-            // 预览主体用点击手势而不是 Button：删除/重试是它内部的独立 Button，
-            // 再套一层 Button 会形成嵌套并吞掉子按钮的点击。
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
                     Image(systemName: draft.mime.hasPrefix("image/") ? "photo" : "doc")
@@ -690,11 +640,8 @@ private struct AttachmentChip: View {
     private var status: some View {
         switch draft.state {
         case .queued:
-            // Unsent local bytes never start a gateway request until Send.
             Text(draft.reuploading ? "编辑版将在发送时上传" : "发送时上传").font(.caption)
         case .uploading(let fraction):
-            // 有确定比例就画进度条 + 百分比；`fraction` 为 0 且还没收到首个
-            // 回调时仍显示不确定态，避免「0%」看起来像卡住。
             VStack(alignment: .leading, spacing: 2) {
                 if fraction > 0 {
                     ProgressView(value: fraction).frame(width: 140)
@@ -711,7 +658,6 @@ private struct AttachmentChip: View {
             Label("已上传 · 待发送", systemImage: "checkmark.circle")
                 .font(.caption).foregroundStyle(.secondary)
         case .failed(let message):
-            // 编辑版重新上传失败要和首次上传失败区分：否则用户不知道重试的是编辑版。
             Text(draft.reuploading ? "编辑版上传失败：\(message)" : message)
                 .font(.caption).foregroundStyle(.red).lineLimit(3)
                 .frame(maxWidth: 200, alignment: .leading)
@@ -723,7 +669,6 @@ private struct AttachmentChip: View {
     }
 }
 
-/// 主区域只在可预览时合并成一个按钮元素；否则保留名称、大小与状态三段朗读。
 private struct AttachmentPreviewAccessibility: ViewModifier {
     let name: String
     let enabled: Bool
@@ -743,9 +688,7 @@ private struct AttachmentPreviewAccessibility: ViewModifier {
     }
 }
 
-/// Created only after an explicit preview tap. External Markdown URLs are not accepted.
 struct SecureAttachmentPreview: View {
-    /// 预览始终用 1600px 降采样；原始字节只在当前页存活，超过该阈值就不保留。
     private static let maxRetainedOriginalBytes = 40 * 1024 * 1024
 
     let attachment: UploadedAttachment
@@ -753,16 +696,11 @@ struct SecureAttachmentPreview: View {
     let loader: AttachmentPreviewLoader
     var isActive = true
     @StateObject private var sharing = ImageOriginalShare()
+    @StateObject private var saver = ImageOriginalSaver()
     @State private var image: UIImage?
     @State private var errorMessage: String?
     @State private var originalData: Data?
     @State private var originalTooLarge = false
-    @State private var saving = false
-    @State private var saved = false
-    @State private var saveNotice: String?
-    @State private var saveError: String?
-    @State private var saveTask: Task<Void, Never>?
-    @State private var saveGeneration = UUID()
     @State private var attempt = 0
     private var identity: String { "\(loader.policy.baseURL.absoluteString)|\(sessionID)|\(attachment.path)|\(attempt)|\(isActive)" }
     var body: some View {
@@ -785,7 +723,6 @@ struct SecureAttachmentPreview: View {
                 let decoded = await Task.detached(priority:.userInitiated) { Self.thumbnail(data) }.value
                 try Task.checkCancellation()
                 guard let decoded else { throw AttachmentError.unsupportedPreview }
-                // 超大原图不留常驻副本，保存时再取一次；不要静默丢弃，给出可见状态。
                 if data.count > Self.maxRetainedOriginalBytes { originalTooLarge = true } else { originalData = data }
                 image = decoded
             } catch is CancellationError { }
@@ -796,35 +733,43 @@ struct SecureAttachmentPreview: View {
         .sheet(item: $sharing.file) { file in
             ShareSheet(items: [file.url], lifetime: file.lifetime) { sharing.file = nil }
         }
-        .alert(saveError != nil ? "未能保存图片" : "未能分享原图",
-            isPresented: Binding(get: { saveError != nil || sharing.error != nil }, set: {
-                if !$0 { saveError = nil; sharing.error = nil }
+        .alert(saver.error != nil ? "未能保存图片" : "未能分享原图",
+            isPresented: Binding(get: { saver.error != nil || sharing.error != nil }, set: {
+                if !$0 { saver.error = nil; sharing.error = nil }
             })) {
-            Button("知道了", role: .cancel) { saveError = nil; sharing.error = nil }
-        } message: { Text(saveError ?? sharing.error ?? "") }
+            Button("知道了", role: .cancel) { saver.error = nil; sharing.error = nil }
+        } message: { Text(saver.error ?? sharing.error ?? "") }
     }
 
     private func retireWork() {
             image = nil
             originalData = nil
             originalTooLarge = false
-            saveGeneration = UUID(); saveTask?.cancel(); saveTask = nil; saving = false
+            saver.cancel()
             sharing.cancelPreparation()
     }
 
     @ViewBuilder private var saveOverlay: some View {
         VStack(alignment:.trailing, spacing:8) {
-            ImagePreviewActions(saved: saved, saving: saving, sharing: sharing.preparing,
-                savedLabel: saveNotice ?? "已保存到相册",
-                save: saveOriginal, share: {
+            ImagePreviewActions(saved: saver.saved, saving: saver.saving, sharing: sharing.preparing,
+                savedLabel: saver.notice ?? "已保存到相册",
+                save: {
+                    guard let image else { return }
+                    let cached = originalData
+                    saver.save(displayed: image) {
+                        if let cached { return cached }
+                        return try? await loader.imageData(
+                            sessionID: sessionID, attachment: attachment)
+                    }
+                }, share: {
                     let cached = originalData
                     sharing.prepare(name: attachment.name) {
                         if let cached { return cached }
                         return try await loader.imageData(sessionID:sessionID, attachment:attachment)
                     }
                 })
-            if let saveNotice {
-                Text(saveNotice)
+            if let notice = saver.notice {
+                Text(notice)
                     .font(.caption2)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.ultraThinMaterial, in: Capsule())
@@ -838,63 +783,6 @@ struct SecureAttachmentPreview: View {
         }
     }
 
-    private func saveOriginal() {
-        guard !saving, !saved, let displayed = image else { return }
-        saving = true; saveError = nil; saveNotice = nil
-        let cached = originalData
-        let generation = saveGeneration
-        saveTask = Task {
-            do {
-                var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-                if permission == .notDetermined { permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
-                try Task.checkCancellation()
-                guard permission == .authorized || permission == .limited else {
-                    throw NSError(domain: "HermesPhotoSave", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                        "没有添加到相册的权限，请在系统设置中允许 Hermes 添加照片后重试。"])
-                }
-                // 超过保留阈值（或首次读取已丢弃）时在这里重取一次；仍取不到就回退预览图。
-                // 这里的失败**可忽略**：保存仍会成功，只是降级为预览图，
-                // 且完成后的提示文案会明确写「已保存预览图」，用户能感知到差别。
-                var original = cached
-                if original == nil {
-                    original = try? await loader.imageData(sessionID:sessionID, attachment:attachment)
-                }
-                try Task.checkCancellation()
-                var savedOriginal = false
-                if let original, !original.isEmpty {
-                    try await PHPhotoLibrary.shared().performChanges {
-                        let request = PHAssetCreationRequest.forAsset()
-                        let options = PHAssetResourceCreationOptions()
-                        options.uniformTypeIdentifier = Self.uniformTypeIdentifier(for: original) ?? "public.image"
-                        request.addResource(with: .photo, data: original, options: options)
-                    }
-                    savedOriginal = true
-                } else {
-                    try await PHPhotoLibrary.shared().performChanges {
-                        PHAssetChangeRequest.creationRequestForAsset(from: displayed)
-                    }
-                }
-                try Task.checkCancellation()
-                guard generation == saveGeneration else { return }
-                saved = true
-                saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
-                UIAccessibility.post(notification: .announcement, argument: saveNotice)
-            } catch is CancellationError {
-            } catch {
-                if generation == saveGeneration, !Task.isCancelled { saveError = error.localizedDescription }
-            }
-            if generation == saveGeneration { saving = false; saveTask = nil }
-        }
-    }
-
-    /// 原图 UTI 取自字节流的图像类型（HEIC/GIF 也能取对），取不到才用 public.image。
-    nonisolated private static func uniformTypeIdentifier(for data: Data) -> String? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let type = CGImageSourceGetType(source) else { return nil }
-        return type as String
-    }
-
-    /// Downsample before UIImage creation; never allocate the full untrusted image dimensions.
     nonisolated private static func thumbnail(_ data: Data) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
               let properties = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
@@ -911,11 +799,8 @@ struct SecureAttachmentPreview: View {
     }
 }
 
-/// 相机（UIImagePickerController）包装：只拍照，不编辑、不写相册。
-/// 模拟器与无相机设备的 isAvailable 为 false，菜单项自动隐藏。
 private struct CameraPicker: UIViewControllerRepresentable {
     static var isAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
-    /// 成功时回传已降采样的 JPEG 字节；取消时回传 nil。
     let onCapture: (Data?) -> Void
 
     func makeUIViewController(context: Context) -> UIImagePickerController {
@@ -930,7 +815,6 @@ private struct CameraPicker: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
         private let onCapture: (Data?) -> Void
-        /// 系统回调可能重复投递，保证只回传一次。
         private var finished = false
         init(onCapture: @escaping (Data?) -> Void) { self.onCapture = onCapture }
         func imagePickerController(_ picker: UIImagePickerController,
@@ -947,8 +831,6 @@ private struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// 先按长边 2048 渲染再编码 JPEG：12MP 原图不整幅进入编码/上传。
-/// 结果只随本次拍摄存在，上传完成或移除后由附件批次释放。
 private func cameraJPEGData(from image: UIImage, maxLongEdge: CGFloat = 2048, quality: CGFloat = 0.9) -> Data? {
     let longEdge = max(image.size.width, image.size.height)
     let target: UIImage
@@ -965,7 +847,6 @@ private func cameraJPEGData(from image: UIImage, maxLongEdge: CGFloat = 2048, qu
     return target.jpegData(compressionQuality: quality)
 }
 
-/// 相册导入的前置拒绝原因；沿用 errorMessage 的文案通路，不新增 UI。
 private enum AttachmentPhotoImportError: LocalizedError {
     case notImage, dimensionsTooLarge
     var errorDescription: String? {

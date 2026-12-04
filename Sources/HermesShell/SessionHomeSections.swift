@@ -1,7 +1,5 @@
 import Foundation
 
-/// Keeps running sessions above pinned and date groups without duplicating
-/// them in the regular list. Search and archive views keep their own ordering.
 struct SessionHomeSections {
     let attention: [SessionSummary]
     let running: [SessionSummary]
@@ -9,9 +7,6 @@ struct SessionHomeSections {
     let recent: [SessionSummary]
 
     init(sessions: [SessionSummary], taskSummaries: [SessionTaskSummary]? = nil) {
-        // Preserve source order when timestamps tie. Swift's sort is not
-        // documented as stable, and a moving header would make two refreshes
-        // with identical data visibly reorder rows.
         let tasks = Dictionary((taskSummaries ?? []).map { ($0.sessionID, $0) },
                                uniquingKeysWith: { first, _ in first })
         attention = sessions.enumerated()

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Capture metadata survives stop. A display-link object is only a live event
-/// source; it must not be used as the storage for a finished capture's request.
 struct ChatPerformanceCapture {
     private(set) var generation: UInt64 = 0
     private(set) var isRecording = false
@@ -16,24 +14,16 @@ struct ChatPerformanceCapture {
     func accepts(_ generation: UInt64?) -> Bool { isRecording && generation == self.generation }
 }
 
-/// Fixed-size numeric samples only. No message, session, URL or credential fields.
 struct ChatPerformanceStatistics {
     enum Metric: String, CaseIterable, Sendable {
         case queue = "解析排队", parse = "解析调用（含内部等待）", publish = "主线程发布"
         case hostCreate = "行Host创建", rowMeasure = "行尺寸测量", geometryLayout = "消息几何布局"
         case highlight = "代码分词", window = "视口窗口更新", frame = "显示回调间隔"
-        // Appended after the original cases so existing ordering/索引 stays stable.
         case firstPaint = "首屏提交（页出现→首次非空帧）", reconcile = "差异协调"
         case commitLayout = "提交布局（含逐行 layoutIfNeeded）", pagination = "翻页端到端"
-        // 本轮新增：发布（updateUIView）→ 提交布局收尾，独立于只含布局阶段的
-        // .commitLayout。追加在末尾，既有 ordering / 索引保持稳定。
         case publishToCommit = "发布→提交"
-        // build160: end-to-end cost of the MainActor timeline projection;
-        // separate from UIKit reconcile/geometry and device callback cadence.
         case timelineProjection = "时间线投影"
-        /// Disk-to-model warmup only, not time until UIKit first paint.
         case historyWarmup = "本地历史预热"
-        // Source compatibility for the older sizeThatFits instrumentation.
         static var measure: Metric { .rowMeasure }
     }
     struct Samples {
@@ -76,12 +66,9 @@ struct ChatPerformanceStatistics {
         defer { lastFrame = timestamp; lastExpected = expectedInterval }
         guard let previous = lastFrame else { return }
         let elapsed = timestamp - previous
-        // Suspension/resume and clock resets are not rendering measurements.
         guard elapsed > 0, elapsed < 0.5 else { return }
         record(.frame, milliseconds: elapsed * 1_000)
         frameIntervals += 1
-        // Conservative across changes between 60/80/120Hz. This is an
-        // interval observation, never a dropped-frame or refresh-rate claim.
         if elapsed > max(lastExpected, expectedInterval) * 1.5 { extendedIntervals += 1 }
     }
     mutating func pauseFrames() { lastFrame = nil; lastExpected = 0 }

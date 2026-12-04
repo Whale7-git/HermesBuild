@@ -1,7 +1,5 @@
 import Foundation
 
-/// Content ownership is independent of admission, transport and task state.
-/// Nothing here grants permission to issue a POST or declares a Run ended.
 struct ConversationStore {
     var accumulator = ChatTranscript()
     var archives: [RunReplyArchive] = []
@@ -9,11 +7,6 @@ struct ConversationStore {
     var confirmedEnd: Int?
     var hasAttemptedCacheRead = false
     var historyFresh = false
-    /// A content read is not execution authority. This becomes true only
-    /// after this model instance has read authenticated Run evidence for its
-    /// exact session, including an explicit `.unknown` result. The latter
-    /// still blocks mutation through `observedRun`; it merely means the
-    /// authority question was actually asked.
     var executionAuthorityVerified = false
     var readActivity: ConversationReadActivity = .idle
 
@@ -71,9 +64,6 @@ struct ConversationStore {
             return exact ? .ok : .failed(.corruptFile)
         }
         var projections: [ChatTranscript] = []
-        // Checkpoints are display/resume hints, never terminal authority. Use
-        // one only when it is readable and belongs to this exact submission;
-        // otherwise archive the protected terminal output without it.
         let saved = store.loadCheckpoint()
         if saved.result.succeeded, let bytes = saved.value,
            let checkpoint = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: bytes),
@@ -176,24 +166,18 @@ struct ConversationStore {
     }
 }
 
-/// Protected handoff from an accepted, terminal Run to message synchronization.
-/// This is content evidence, not a second task state machine.
 struct RunReplyArchive: Codable, Sendable {
     let version: Int
     let scope: String
     let sessionID: String
     let receipt: ActiveTurnRecovery?
-    /// Present only for a separately observed remote Run, never an accepted POST receipt.
     var observedRunID: String? = nil
     var runID: String { receipt?.runID ?? observedRunID ?? "" }
     let outcome: RunTerminalStatus?
-    /// Optional for archives written before explicit missing-Run recovery.
     var userConfirmedEnded: Bool? = nil
     let createdAt: Double
     let messages: [ChatMessage]
     let tools: [ChatTool]
-    /// Exact contiguous history proof for an accepted Run whose execution
-    /// status is unavailable. It is content evidence, never a terminal status.
     var historySettlement: HistoryContentSettlement? = nil
 
     func valid(scope: String, sessionID: String, runID: String) -> Bool {
@@ -230,15 +214,11 @@ struct RunReplyArchive: Codable, Sendable {
                         output: String?, userConfirmedEnded: Bool = false) -> Self {
         var messages: [ChatMessage] = []
         var tools: [ChatTool] = []
-        // Only locally projected rows belonging to this submission. Never
-        // archive an unrelated canonical history window or a previous Run.
         for projection in projections {
             for row in projection.messages where row.sourceIndex == nil &&
                 !receipt.knownIDs.contains(row.id) {
                 guard row.role == "assistant" || row.role == "user" else { continue }
                 if let index = messages.firstIndex(where: { $0.id == row.id }) {
-                    // A checkpoint can be newer than the visible history.
-                    // Keep the longer exact prefix; don't truncate its text.
                     if row.content.hasPrefix(messages[index].content) {
                         messages[index] = row
                     }
@@ -287,9 +267,6 @@ struct RunReplyArchive: Codable, Sendable {
             createdAt: createdAt, messages: messages, tools: tools)
     }
 
-    /// Persist the canonical turn exactly as read, after the model has proven
-    /// that the unique post-boundary user and its reply are contiguous. No Run
-    /// status is synthesized and no POST permission is derived from the proof.
     static func captureHistorySettlement(scope: String, sessionID: String,
                                          receipt: ActiveTurnRecovery,
                                          pages: [ChatSnapshot],
@@ -309,8 +286,6 @@ struct RunReplyArchive: Codable, Sendable {
             messages: visible, tools: tools, historySettlement: proof)
     }
 
-    /// Preserve exact locally streamed content without inventing a submission.
-    /// No unrelated canonical row or unowned tool is captured.
     static func captureObserved(scope: String, sessionID: String, runID: String,
                                 outcome: RunTerminalStatus, projection: ChatTranscript,
                                 output: String?) -> Self {
@@ -333,9 +308,6 @@ struct RunReplyArchive: Codable, Sendable {
             messages: messages, tools: tools)
     }
 
-    /// Associate a canonical turn using its original raw boundary, or a
-    /// unique exact tool-call identity when earlier replies delayed the
-    /// boundary. A text match, a timestamp, or an ordinal alone is not proof.
     private func canonicalUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool]) -> ChatMessage? {
         let users = rows.filter { row in
             row.role == "user" && row.sourceIndex != nil &&
@@ -349,9 +321,6 @@ struct RunReplyArchive: Codable, Sendable {
             let matches = users.filter { $0.sourceIndex == boundary }
             return matches.count == 1 ? matches[0] : nil
         }
-        // Tool identity is useful only if a genuine completed call uniquely
-        // identifies the same turn. Synthesized positional IDs and ambiguous
-        // tool anchors cannot prove association.
         let stableTools = tools.filter {
             $0.done && !$0.id.isEmpty && !$0.id.contains(":message:") &&
                 !$0.id.contains(":call:") && !$0.id.contains(":tool-result")
@@ -376,8 +345,6 @@ struct RunReplyArchive: Codable, Sendable {
     private func unambiguousUser(in rows: [ChatMessage], tools canonicalTools: [ChatTool],
                                  competing: [Self]) -> ChatMessage? {
         guard let user = canonicalUser(in: rows, tools: canonicalTools) else { return nil }
-        // No two independent archives may claim the same canonical user.
-        // Include even a boundary-only competitor in the ownership check.
         guard !competing.contains(where: { other in
             other.runID != runID &&
                 other.canonicalUser(in: rows, tools: canonicalTools)?.id == user.id
@@ -385,8 +352,6 @@ struct RunReplyArchive: Codable, Sendable {
         return user
     }
 
-    /// Complete ordered content and stable tool identities within a proven
-    /// turn. A partial tail or another matching user cannot retire an archive.
     func isRepresented(in snapshot: ChatSnapshot, competing: [Self] = []) -> Bool {
         guard snapshot.sessionID == sessionID, !snapshot.readOnly else { return false }
         if receipt == nil && messages.isEmpty && tools.isEmpty { return true }
@@ -396,8 +361,6 @@ struct RunReplyArchive: Codable, Sendable {
               snapshot.olderOffset <= boundary, snapshot.rawMessageEndIndex > boundary,
               let index = snapshot.messages.firstIndex(where: { $0.id == canonicalUser.id }) else { return false }
         let originalID = receipt.map { $0.pendingSendID ?? "archived-user:" + $0.runID }
-        // A steer or other additional local user cannot be associated by
-        // matching its text alone. Retain that protected evidence.
         guard messages.filter({ $0.role == "user" }).allSatisfy({ $0.id == originalID }) else { return false }
         let replies = snapshot.messages.dropFirst(index + 1).prefix { $0.role != "user" }
         let assistantRows = messages.filter { $0.role == "assistant" }
@@ -425,10 +388,6 @@ struct RunReplyArchive: Codable, Sendable {
         }
     }
 
-    /// Display overlay only: canonical history and the live accumulator
-    /// remain unchanged. Exact local IDs are preferred. A canonical user
-    /// match requires the pre-POST boundary, text and attachment identity;
-    /// an ambiguous association must keep the protected local copy.
     static func project(_ source: ChatTranscript, archives: [Self]) -> ChatTranscript {
         guard !archives.isEmpty else { return source }
         let canonical = source.messages
@@ -449,8 +408,6 @@ struct RunReplyArchive: Codable, Sendable {
             let receipt = archive.receipt
             let originalID = receipt.map { $0.pendingSendID ?? "archived-user:" + $0.runID }
             let user = archive.unambiguousUser(in: canonical, tools: source.tools, competing: archives)
-            // An unproven duplicate is a local copy, not a second confirmed
-            // history turn. Keep it readable and visibly distinguish it.
             let ambiguous = user == nil && (receipt == nil || canonical.contains { row in
                 guard let receipt else { return false }
                 return row.role == "user" && row.sourceIndex != nil &&
@@ -472,8 +429,6 @@ struct RunReplyArchive: Codable, Sendable {
                     insertion = visible + 1
                 }
             }
-            // Do not discard any local segment based on similar text alone.
-            // Match an ordered assistant sequence within the exact user turn.
             let assistants = archive.messages.filter { $0.role == "assistant" }
             var remaining = replyRows[...]
             var replyAliases: [String: String] = [:]
@@ -520,16 +475,12 @@ struct RunReplyArchive: Codable, Sendable {
     }
 }
 
-
-/// Content-only merge rules, independent of Run execution and delivery.
 extension ConversationStore {
     static func historyPrefix(for snap: ChatSnapshot, source: ChatTranscript, preserve: Bool,
                               confirmedHistoryEnd: Int?, isCached: Bool)
         -> (messages: [ChatMessage], tools: [ChatTool]) {
         var earlierMessages: [ChatMessage] = []
         var earlierTools: [ChatTool] = []
-        // Preserve only a contiguous, still-identical canonical prefix. A
-        // changed/truncated conversation must not resurrect removed history.
         let canonical = source.messages.compactMap { message -> (Int, ChatMessage)? in
             guard let index = message.sourceIndex else { return nil }
             return (index, message)
@@ -560,7 +511,6 @@ extension ConversationStore {
 
 }
 
-// History operation state belongs exclusively to ConversationStore.
 enum ConversationReadActivity: Equatable {
     case idle
     case initial

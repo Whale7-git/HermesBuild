@@ -1,19 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// 消息行视图。折叠/展开状态由外层按稳定 id 持有。
 struct ChatRowCell: View {
     let item: ChatRowItem
     var actionsEnabled: Bool = false
-    /// 后端能力表：决定「分支」这类入口是可用、禁用还是根本不支持。
     var capabilities: BackendCapabilities = .gateway
     var baseURL: URL? = nil
     var sessionID: String = ""
-    /// 附件预览该走哪种认证：网关实例没有 cookie，必须带 Bearer。
     var attachmentAuthorization: AttachmentAuthorization = .anonymous
-    /// 纯图占位标记的账号作用域；空串时不做隐藏（保守）。
     var placeholderScope: String = ""
-    /// 图片比例快照（会话内冻结）与其作用域。
     var imageRatios: ImageRatioSnapshot = .empty
     var imageRatioScope: String = ""
     var onAction: (ChatMessage, Bool) -> Void = { _, _ in }
@@ -24,12 +19,9 @@ struct ChatRowCell: View {
     var onOpenReader: (ChatMessage) -> Void = { _ in }
     let onCopy: (String, String) -> Void
     @Binding var state: ChatCellState
-    /// 消息内查找：渲染后文本的检索词，以及本行内第 N 个命中为当前项。
     var findQuery: String = ""
     var activeFindOrdinal: Int? = nil
-    /// 投递未确认时的动作行接线；同步入口由页面顶部提示条唯一承担。
     var canResendPending: Bool = false
-    /// Only the message owning the current pending transaction may expose its actions.
     var pendingMessageID: String? = nil
     var pendingBusy: Bool = false
     var onResendPending: (String) -> Void = { _ in }
@@ -44,7 +36,6 @@ struct ChatRowCell: View {
             case .time(let date):
                 TimeDividerRow(label: ChatPresentation.timeLabel(date))
             case .message(let message):
-                // 用户气泡的三态小字挂在气泡正下方；confirmed 时不产生任何额外节点。
                 VStack(alignment: message.role == "user" ? .trailing : .leading, spacing: 4) {
                     ChatMessageRow(
                         message: message,
@@ -80,9 +71,6 @@ struct ChatRowCell: View {
                         deliveryActions(for: message)
                     }
                 }
-                // Continuations stay visually attached to their answer. Group
-                // starts use the same measured top spacing as before, while
-                // the row's bottom inset supplies the rest of the rhythm.
                 .padding(.top, item.row.isContinuation
                          ? AppTheme.groupGap / 2
                          : CGFloat(ChatPresentation.topSpacing(for: item.row)))
@@ -109,7 +97,6 @@ struct ChatRowCell: View {
         .id(item.id)
     }
 
-    /// 旧发送记录在用户气泡下只提供结果说明后的重试和隐藏动作。
     private func deliveryActions(for message: ChatMessage) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
@@ -128,7 +115,6 @@ struct ChatRowCell: View {
                     ? "服务端会按原提交标识返回原任务或受理新任务"
                     : "可在页面顶部同步发送状态，确认未送达后重试")
 
-            // The legacy action hides the local bubble and keeps unresolved evidence.
             Button("隐藏") { onDiscardPending(message.id) }
                 .font(.caption.weight(.medium))
                 .frame(minHeight: 44)
@@ -141,7 +127,6 @@ struct ChatRowCell: View {
         }
     }
 
-    // 派生 Binding：@Binding 的 wrappedValue 是值类型拷贝，必须整体写回才能落库。
     private var collapsedBinding: Binding<Bool> {
         Binding(get: { state.collapsed }, set: { newValue in
             var s = state; s.collapsed = newValue; state = s
@@ -164,10 +149,8 @@ struct ChatRowCell: View {
     }
 }
 
-/// 用户气泡下方的投递三态小字。动作行由 `ChatRowCell` 在 unconfirmed 时补在下方。
 private struct ChatDeliveryStatusLine: View {
     let delivery: ChatDeliveryState
-    /// 已有缺席证明或持久幂等能力时，才提示可重试。
     var canResend: Bool = false
 
     var body: some View {
@@ -194,22 +177,15 @@ private struct ChatDeliveryStatusLine: View {
     }
 }
 
-/// Immutable footer input: model publications must not resize a hosted footer
-/// behind UIKit's back while a user gesture owns the viewport.
-/// 错误与只读提示改由聊天页顶部的钉住条承担，这里只留思考过程与活动行。
 struct ChatStatusSnapshot: Equatable {
     var reasoning: String
     var running: Bool
     var notice: String?
     var activityTitle: String
     var activityInChrome = false
-    /// A concrete tool already appears in its own process row; do not repeat its
-    /// name in the footer. Generic reply progress stays visible while streaming.
     var duplicatesToolRow: Bool {
         running && activityTitle.hasPrefix("正在执行 ")
     }
-    /// When a live tool row already shows progress, reasoning can remain in its
-    /// own disclosure but the spinner line is redundant.
     var showsActivityLine: Bool { running && !duplicatesToolRow && !activityInChrome }
     var showsReasoning: Bool {
         !reasoning.isEmpty && !(running && duplicatesToolRow)
@@ -217,7 +193,6 @@ struct ChatStatusSnapshot: Equatable {
     var isVisible: Bool { showsActivityLine || notice != nil || showsReasoning }
 }
 
-/// 底部状态区：思考过程、正在执行、提示。随消息一起滚动，不压住正文。
 struct ChatStatusFooter: View {
     let state: ChatStatusSnapshot
 

@@ -1,7 +1,5 @@
 import Foundation
 
-/// A lightweight budget for expensive rendered hosts, independent of the
-/// measured-height dictionary. Costs are conservative weights, not a RAM meter.
 enum ChatRenderBudget {
     struct Entry: Equatable {
         let id: String
@@ -14,8 +12,6 @@ enum ChatRenderBudget {
         let cost: Int
     }
 
-    /// Required visible/interactive rows always win, even when one very large
-    /// row exceeds the budget. Candidates are already ordered by viewport distance.
     static func window(required: [Entry], candidates: [Entry], limits: Limits) -> Set<String> {
         var ids = Set(required.map(\.id))
         var cost = required.reduce(0) { $0 + max(0, $1.cost) }
@@ -28,13 +24,9 @@ enum ChatRenderBudget {
         return ids
     }
 
-    /// Least-recently-used hosts are released; geometry is deliberately absent
-    /// from this policy so eviction can never alter contentSize or contentOffset.
     static func victims(in entries: [Entry], keeping: Set<String>, limits: Limits) -> [String] {
         var count = entries.count
         var cost = entries.reduce(0) { $0 + max(0, $1.cost) }
-        // A normal viewport commit already fits the host limits. Do not
-        // allocate a filtered/sorted candidate list on every such frame.
         guard count > max(0, limits.count) || cost > max(0, limits.cost) else {
             return []
         }

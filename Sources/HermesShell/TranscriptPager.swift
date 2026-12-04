@@ -11,8 +11,6 @@ enum TranscriptPagerError: LocalizedError {
     }
 }
 
-/// Independent read-only pagination. Never changes NativeChatModel's buffer,
-/// its 800-message window, cursor, stream connection or reading anchor.
 enum TranscriptPager {
     struct Limits: Sendable {
         var pages = 40
@@ -28,7 +26,6 @@ enum TranscriptPager {
         let usage: ChatUsage?
         let pages: Int
         let retainedBytes: Int
-        /// nil only after reaching the beginning through contiguous pages.
         let partialReason: String?
         var complete: Bool { partialReason == nil }
     }
@@ -66,8 +63,6 @@ enum TranscriptPager {
                 }
             }
 
-            // Stage a complete page before committing it. A budget/mismatch
-            // cannot leave a half-page falsely described as complete history.
             var pageMessages: [ChatMessage] = []
             var stagedMessages: [String: ChatMessage] = [:]
             var pageTools: [ChatTool] = []

@@ -18,9 +18,6 @@ struct ChatReaderScrollSnapshot: Equatable {
     }
 }
 
-/// A focused reading surface for a completed answer. The transcript remains
-/// mounted underneath, so closing this sheet restores the exact conversation
-/// position and streaming state without creating a second message model.
 struct ChatMessageReader: View {
     let message: ChatMessage
     let replyText: String
@@ -448,9 +445,6 @@ private enum ReaderScrollCommandValue {
     case bottom
 }
 
-/// One reader sheet owns one scroll view. This bridge avoids threading a
-/// coordinator object through the navigation bar while retaining UIKit as the
-/// sole owner of exact content offsets.
 private final class ReaderScrollCommand {
     static let shared = ReaderScrollCommand()
     private var handler: ((ReaderScrollCommandValue) -> Void)?

@@ -48,7 +48,6 @@ struct ContextUsageView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            // 横屏与未来 iPad：内容最多 640 并居中。
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
             .background(AppTheme.canvas)
@@ -58,7 +57,6 @@ struct ContextUsageView: View {
         }
     }
 
-    /// 极端/非有限用量不能让 Int(_:) trap；先钳到 Int.max 以下再取整。
     static func percentLabel(_ fraction: Double) -> String {
         let scaled = fraction * 100
         guard scaled.isFinite else { return "—" }

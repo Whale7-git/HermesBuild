@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Measures one immutable outer box; loading/error/image children all receive
-/// the same proposal. No geometry-to-State feedback or image-driven row resize.
 struct AttachmentImageFrame: Layout {
     let ratio: CGFloat?
     var tile = false

@@ -1,8 +1,5 @@
 import Foundation
 
-/// A task fact that belongs to one session. The server list can prove that a
-/// run is active; approval, stopping, verification and recovery facts are only
-/// added after this device has observed them inside that session.
 enum SessionTaskSignal: String, Codable, CaseIterable, Sendable {
     case running
     case waitingForApproval
@@ -10,7 +7,6 @@ enum SessionTaskSignal: String, Codable, CaseIterable, Sendable {
     case stopping
     case needsVerification
     case recoveryIssue
-    /// Internal durable recovery index, never an attention badge by itself.
     case recoveryTracked
     case synchronizing
     case terminalFailed
@@ -18,13 +14,9 @@ enum SessionTaskSignal: String, Codable, CaseIterable, Sendable {
     case terminalInterrupted
 }
 
-/// Persisted per-session facts. A timestamp is kept only to make updates
-/// deterministic; the UI never claims that elapsed time proves a run ended.
 struct SessionTaskObservation: Codable, Equatable, Sendable {
     var signals: Set<SessionTaskSignal>
     var observedAt: Double
-    /// Added in build183; nil means a legacy build182 record, whose single
-    /// observedAt timestamp is used for every signal until its next update.
     var signalVersions: [String: Double]? = nil
 
     init(signals: Set<SessionTaskSignal>, observedAt: Date = Date(),
@@ -39,8 +31,6 @@ struct SessionTaskObservation: Codable, Equatable, Sendable {
         signalVersions?[signal.rawValue] ?? observedAt
     }
 
-    /// Unrelated signal changes MUST NOT invalidate a prior recovery
-    /// acknowledgement. A removed/reintroduced signal receives a new version.
     static func updating(_ previous: SessionTaskObservation?,
                          signals: Set<SessionTaskSignal>,
                          at date: Date = Date()) -> SessionTaskObservation {
@@ -57,10 +47,6 @@ struct SessionTaskObservation: Codable, Equatable, Sendable {
     }
 }
 
-/// In-memory identities for individually observed approval/clarification
-/// requests in the ACTIVE instance/account scope. A missing ID is a distinct
-/// ambiguous observation, never a reason to replace the whole session set.
-/// AppState resets this ledger when its account/instance scope changes.
 enum SessionRequestSignalLedger {
     struct Key: Hashable {
         let signal: SessionTaskSignal
@@ -89,20 +75,13 @@ enum SessionRequestSignalLedger {
             $0.sessionID == sessionID && $0.signal == signal
         }
         if id == nil {
-            // A legacy resolution cannot prove that all indistinguishable
-            // requests finished. Remove only the matching anonymous marker,
-            // preserve named siblings, and retain a verification fact.
             if removed || updated.contains(signal) {
                 updated.insert(.needsVerification)
             }
             if !stillObserved { updated.remove(signal) }
         } else if removed {
-            // Only the exact request has been completed. Another ID or an
-            // anonymous sibling must keep the blocking signal visible.
             if !stillObserved { updated.remove(signal) }
         } else if updated.contains(signal) {
-            // A late resolution after process restart has no reliable local
-            // request index. Never convert it into proof of all-complete.
             updated.insert(.needsVerification)
         }
         return updated
@@ -114,7 +93,6 @@ enum SessionRequestSignalLedger {
     }
 }
 
-/// The merged view of server truth and local observations for one session.
 struct SessionTaskSummary: Identifiable, Equatable, Sendable {
     let sessionID: String
     let signals: Set<SessionTaskSignal>
@@ -166,8 +144,6 @@ struct SessionTaskSummary: Identifiable, Equatable, Sendable {
     }
 }
 
-/// A pure merge policy. Local observations can add facts that the list cannot
-/// expose, while server `is_streaming` can remove a stale local `running` fact.
 enum SessionTaskCenter {
     static func summary(
         sessionID: String,
@@ -188,8 +164,6 @@ enum SessionTaskCenter {
         sessions: [SessionSummary],
         observations: [String: SessionTaskObservation]
     ) -> [SessionTaskSummary] {
-        // Session listing may contain duplicate IDs before deduplication.
-        // Do not use Dictionary(uniqueKeysWithValues:) here: it traps at runtime.
         var updatedAt: [String: Double] = [:]
         for session in sessions {
             updatedAt[session.sessionId] = max(updatedAt[session.sessionId] ?? 0,
@@ -202,7 +176,6 @@ enum SessionTaskCenter {
         .sorted { lhs, rhs in
             if lhs.needsAttention != rhs.needsAttention { return lhs.needsAttention }
             if lhs.isRunning != rhs.isRunning { return lhs.isRunning }
-            // Recent task activity before stable session-ID tie breaking.
             let left = max(observations[lhs.sessionID]?.observedAt ?? 0,
                            updatedAt[lhs.sessionID] ?? 0)
             let right = max(observations[rhs.sessionID]?.observedAt ?? 0,
@@ -212,8 +185,6 @@ enum SessionTaskCenter {
         }
     }
 
-    /// Sanitize a record after a list refresh. Only sessions that still exist
-    /// in the current list may retain local facts.
     static func prune(
         observations: [String: SessionTaskObservation],
         liveSessionIDs: Set<String>
@@ -224,24 +195,10 @@ enum SessionTaskCenter {
         }
     }
 
-    /// Signals are all local observations; `running` is intentionally not
-    /// persisted because it is server truth from `/api/sessions`.
     static func persistable(_ signals: Set<SessionTaskSignal>) -> Set<SessionTaskSignal> {
         signals.subtracting([.running])
     }
 
-    /// 按确认记录过滤展示用的摘要。
-    ///
-    /// P1：粒度是**信号**，不是整个会话。原实现在 `AppState` 里把命中的
-    /// `sessionID` 收集成集合再整条过滤，于是同一会话里「已确认的恢复问题」
-    /// 和「仍需你确认的审批」一起消失——用户确认了一个问题，另一个真问题
-    /// 也跟着不见了。
-    ///
-    /// 规则：从信号集合里剔除已确认的那一个，其余照常展示；
-    /// 只有当一个会话的信号**全部**被确认时才整条隐藏。
-    ///
-    /// 抽成纯函数是为了能在离线套件里断言：`AppState` 的这条路径挂着大量
-    /// 私有状态，直接构造代价过高。
     static func filteringAcknowledged(
         _ summaries: [SessionTaskSummary],
         observations: [String: SessionTaskObservation],

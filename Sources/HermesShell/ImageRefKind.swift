@@ -1,9 +1,6 @@
 import Foundation
 
-/// 正文图片引用的纯分类逻辑（仅 Foundation，可离线测试）。
-/// UI 层（InlineImages.swift / AttachmentStrip.swift）只调用这里，不再各写一份。
 enum InlineImageKind {
-    /// 从 URL/路径取扩展名，忽略 query 与 fragment。
     static func pathExtension(_ raw: String) -> String {
         var value = raw
         if let hash = value.firstIndex(of: "#") { value = String(value[..<hash]) }
@@ -11,7 +8,6 @@ enum InlineImageKind {
         return (value as NSString).pathExtension.lowercased()
     }
 
-    /// 是否是可直接内联显示的栅格图片。
     static func isRaster(_ raw: String) -> Bool {
         !AttachmentKind.mime(forPathExtension: pathExtension(raw)).isEmpty
     }
@@ -21,7 +17,6 @@ enum InlineImageKind {
         return scheme == "http" || scheme == "https"
     }
 
-    /// 非 http(s) 的显式 scheme（file:/javascript: 等）必须拒绝，不能当本地路径请求。
     static func hasUnsafeScheme(_ raw: String) -> Bool {
         guard let scheme = URL(string: raw)?.scheme, !scheme.isEmpty else { return false }
         let lowered = scheme.lowercased()
@@ -29,10 +24,6 @@ enum InlineImageKind {
     }
 }
 
-
-/// External Markdown images may be attacker-controlled. Reject direct
-/// loopback/LAN literals and local-only hostnames even after the user taps.
-/// This is a URL-level guard, not a guarantee against DNS rebinding.
 enum ExternalInlineImageURLPolicy {
     static func mayRequest(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(),
@@ -45,12 +36,8 @@ enum ExternalInlineImageURLPolicy {
             || host.hasSuffix(".lan") || host.hasSuffix(".internal") {
             return false
         }
-        // Direct IPv6 literals are blocked until a fully parsed public-address
-        // policy is available. Do not accidentally permit ::1 or ULA forms.
         if host.contains(":") { return false }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        // URL clients may interpret hex, octal or short dotted numbers as
-        // loopback addresses; reject ambiguous forms, not valid public IPv4.
         if labels.contains(where: { $0.lowercased().hasPrefix("0x") }) { return false }
         if host.allSatisfy({ $0.isNumber || $0 == "." }) {
             guard labels.count == 4 else { return false }

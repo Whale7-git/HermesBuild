@@ -3,8 +3,6 @@ import Foundation
 import Combine
 #endif
 
-/// 本地过滤出的命中项（网关模式用）：服务端搜不了，就在客户端筛完再包成同一种类型，
-/// 上层的搜索结果界面不需要区分数据是远端搜的还是本地筛的。
 extension SessionSearchHit {
     init(session: SessionSummary, matchType: String?, preview: String?) {
         self.init(session: session, matchTypeValue: matchType, previewValue: preview)
@@ -34,7 +32,6 @@ struct SessionSearchHit: Identifiable, Decodable {
 enum SessionDiscoveryError: LocalizedError {
     case invalidResponse
     case invalidRequest
-    /// 当前 Gateway 没有搜索/归档能力。
     case unsupported
     var errorDescription: String? {
         switch self {
@@ -48,7 +45,6 @@ enum SessionDiscoveryError: LocalizedError {
 struct SessionSearchResponse {
     let hits: [SessionSearchHit]
 
-    /// 本地筛出的结果（网关模式）。走同一个类型，界面不用分叉。
     init(hits: [SessionSearchHit]) {
         self.hits = hits
     }
@@ -90,8 +86,6 @@ struct SessionSearchResponse {
     func update(query: String, scope: String, service: SessionDiscoveryService,
                 debounced: Bool = true, preserveResults: Bool = true) -> Task<Void, Never>? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 输入过程中（同一 scope 内关键词被延伸或回退）保留上一批结果，
-        // 避免每敲一个字符整表闪白；换 scope 或换成另一个词才真正清空。
         let retained = preserveResults && !q.isEmpty && self.scope == scope
             && Self.refines(q, activeQuery) ? hits : []
         cancel()
@@ -120,15 +114,11 @@ struct SessionSearchResponse {
         return task
     }
 
-    /// 同一次输入的两个状态互为前缀（继续敲字或退格）才算「同一个查询」。
-    /// 换成另一个词视为语义变化，立即清空旧结果，避免把无关命中当成结果。
     private static func refines(_ candidate: String, _ previous: String) -> Bool {
         guard !previous.isEmpty else { return false }
         return candidate.hasPrefix(previous) || previous.hasPrefix(candidate)
     }
 
-    /// Pull/footer refresh awaits the actual current search, including an
-    /// already-running request for this scope. A new request skips typing debounce.
     func refresh(query: String, scope: String, service: SessionDiscoveryService) async {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if self.scope == scope, activeQuery == q, let task { await task.value; return }
@@ -164,9 +154,6 @@ struct SessionSearchResponse {
         if self.scope == scope, let reloadTask { await reloadTask.value; return }
         if self.scope != scope { reset() }
         else {
-            // Retain the visible archive while re-reading page zero. The new
-            // generation rejects any older load-more response; page zero only
-            // replaces these rows once its own GET succeeds.
             generation = UUID()
             reloadTask?.cancel()
             reloadTask = nil
@@ -208,8 +195,6 @@ struct SessionSearchResponse {
     }
 }
 
-/// 本地分页出的归档页（网关模式用）。`nextOffset` 的算法与服务端一致：
-/// 只有确实还有下一段才给值，否则调用方会一直 loadMore。
 extension ArchivedSessionPage {
     init(sessions: [SessionSummary], total: Int, offset: Int, limit: Int) {
         self.init(sessions: sessions, totalValue: total, offsetValue: offset, limitValue: limit)
@@ -248,7 +233,6 @@ struct ArchivedSessionPage {
         offset = value.archived_offset
         limit = value.archived_limit
         let next = offset + rows.count
-        // A non-advancing page must not cause an infinite load-more loop.
         guard !rows.isEmpty || next >= total else { throw SessionDiscoveryError.invalidResponse }
         nextOffset = next < total ? next : nil
     }

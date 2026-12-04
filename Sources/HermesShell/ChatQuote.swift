@@ -1,12 +1,6 @@
 import Foundation
 
-/// Formats the visible text inserted by "Quote". This is a composer-only
-/// projection: it never changes the message stored in history or the wire
-/// protocol, and the user can edit every inserted line before sending.
 enum ChatQuote {
-    /// UI-only preview plus the original editable Markdown wire content.
-    /// Keeping the wire in the Session's draft store preserves crash recovery
-    /// and the backend protocol without showing syntax in the UITextView.
     struct Reference: Equatable {
         let author: String
         let preview: String

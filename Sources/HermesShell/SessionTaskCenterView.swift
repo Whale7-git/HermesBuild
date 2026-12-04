@@ -1,19 +1,14 @@
 import SwiftUI
 
-/// Cross-session task overview. It uses only server streaming truth and facts
-/// this device has observed, then routes the user back to the exact session.
 struct SessionTaskCenterView: View {
     let sessions: [SessionSummary]
-    /// 已按确认过滤的摘要：用户标过「已处理」的恢复问题不在这里。
     let summaries: [SessionTaskSummary]
-    /// 「已处理」分区的条目。
     let acknowledgements: [TaskAcknowledgement]
     let onSelect: (SessionSummary) -> Void
     let onAcknowledge: (String, SessionTaskSignal) -> Void
     let onUndo: (TaskAcknowledgement) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// 「已处理」默认折叠：它是历史，不是待办。
     @State private var showAcknowledged = false
 
     private var sessionsByID: [String: SessionSummary] {
@@ -69,7 +64,6 @@ struct SessionTaskCenterView: View {
         }
     }
 
-    /// 已处理分区：默认折叠，展开后每行可撤销。
     @ViewBuilder
     private var acknowledgedSection: some View {
         Section {
@@ -84,8 +78,6 @@ struct SessionTaskCenterView: View {
             } label: {
                 HStack(spacing: 6) {
                     Text("已处理 · \(acknowledgements.count)")
-                    // 用同一个字符旋转 90°，与 ChatToolGroup 等处保持一致；
-                    // 换 chevron.down 是两个字符，没有连续感。
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold))
                         .rotationEffect(.degrees(showAcknowledged ? 90 : 0))
@@ -97,10 +89,6 @@ struct SessionTaskCenterView: View {
         }
     }
 
-    /// 一行任务。
-    ///
-    /// 整行不再是 `Button`：SwiftUI 里 `Button` 嵌套 `Button` 会让内层点击失效。
-    /// 改为行主体 `onTapGesture`，「标记已处理」保持独立可点。
     @ViewBuilder
     private func row(_ summary: SessionTaskSummary, acknowledgeable: Bool) -> some View {
         if let session = sessionsByID[summary.sessionID] {
@@ -129,8 +117,6 @@ struct SessionTaskCenterView: View {
                 }
                 .frame(minHeight: 64)
                 .contentShape(Rectangle())
-                // The presenting owner performs the single dismissal and
-                // the post-dismissal navigation. Do not dismiss twice here.
                 .onTapGesture { onSelect(session) }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(session.displayTitle)，\(summary.title)，\(summary.detail)")
@@ -155,7 +141,6 @@ struct SessionTaskCenterView: View {
         }
     }
 
-    /// 「标记已处理」。只在恢复问题上出现——审批和待核对必须等服务端事实。
     private func acknowledgeButton(sessionID: String, signal: SessionTaskSignal,
                                    title: String) -> some View {
         Button {
@@ -204,7 +189,6 @@ struct SessionTaskCenterView: View {
 }
 
 private extension TaskAcknowledgement {
-    /// `ForEach` 的稳定身份：同一会话同一信号同一观察时间就是同一条确认。
     var stableKey: String {
         "\(sessionID)|\(signal.rawValue)|\(observedAt)"
     }

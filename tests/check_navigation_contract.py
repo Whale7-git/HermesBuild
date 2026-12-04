@@ -366,7 +366,6 @@ def violations(contents: dict[str, str], *, message_first: bool) -> list[str]:
     catalog = contents.get("AttachmentCatalog.swift", "")
     progress = contents.get("AttachmentProgressPresentation.swift", "")
     imageActions = contents.get("ImagePreviewActions.swift", "")
-    attachmentViews = contents.get("AttachmentViews.swift", "")
     for token in ("accountScope: accountScope, authorization: authorization",
                   "guard isActive, !awaitingConsent else",
                   "approvedExternalSource != sourceIdentity",
@@ -387,7 +386,7 @@ def violations(contents: dict[str, str], *, message_first: bool) -> list[str]:
             failures.append(f"Attachment progress bounds regression: {token}")
     if "saved ? savedLabel : \"保存原图\"" not in imageActions:
         failures.append("Image save result cannot hide preview-only fallback")
-    if "saveNotice = savedOriginal ? \"原图已保存到相册\" : \"已保存预览图到相册\"" not in attachmentViews:
+    if "self.notice = savedOriginal ? \"原图已保存到相册\" : \"已保存预览图到相册\"" not in imageActions:
         failures.append("Composer photo preview must disclose downsampled save")
     # build212: every foreground collection must refresh under a scoped,
     # throttled owner, not solely through drawer manual-refresh buttons.

@@ -1,8 +1,5 @@
 import Foundation
 
-/// Coalesces work while keeping each consumer's cancellation independent.
-/// The last departing consumer cancels the transfer/decode task. Completed
-/// entries are removed; a separate bounded image cache owns reusable results.
 actor SharedAsyncResourcePool<Key: Hashable & Sendable, Value: Sendable> {
     private struct Entry {
         let id: UUID
@@ -47,8 +44,6 @@ actor SharedAsyncResourcePool<Key: Hashable & Sendable, Value: Sendable> {
             entries.removeValue(forKey: key)
             for continuation in entry.waiters.values { continuation.resume(with: result) }
         }
-        // A cancelled transfer keeps its slot until its operation really exits.
-        // In particular an in-flight decode must not be replaced without bound.
         startQueued()
     }
 
@@ -56,8 +51,6 @@ actor SharedAsyncResourcePool<Key: Hashable & Sendable, Value: Sendable> {
         guard var entry = entries[key], let continuation = entry.waiters.removeValue(forKey: waiter) else { return }
         if entry.waiters.isEmpty {
             entries.removeValue(forKey: key)
-            // A blocked decode can own a slot for a while. Retire cancelled
-            // queued work now instead of retaining tombstones until it exits.
             if entry.task == nil { queue.removeAll { $0.id == entry.id } }
             entry.task?.cancel()
         } else { entries[key] = entry }
@@ -80,7 +73,6 @@ actor SharedAsyncResourcePool<Key: Hashable & Sendable, Value: Sendable> {
         }
     }
 
-    // Small read-only counters support deterministic offline cancellation tests.
     func consumerCount(for key: Key) -> Int { entries[key]?.waiters.count ?? 0 }
     var activeCount: Int { entries.count }
     var runningCount: Int { running.count }

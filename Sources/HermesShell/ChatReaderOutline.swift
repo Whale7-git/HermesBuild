@@ -3,9 +3,6 @@ import Foundation
 import Textual
 #endif
 
-/// A reader-only outline of *rendered* Markdown headings. Search ordinals are
-/// derived from the same visible attributed text used by NativeMarkdownView,
-/// never from raw Markdown byte offsets or estimated scroll percentages.
 enum ChatReaderOutline {
     struct Section: Identifiable, Equatable, Sendable {
         let id: Int
@@ -38,9 +35,6 @@ enum ChatReaderOutline {
                 activeText = ""
             }
             guard !title.isEmpty, title.utf16.count <= 256 else { return }
-            // Count the *real* occurrence preceding this heading, including
-            // same-title mentions and repeated headings. A text mismatch makes
-            // the item non-navigable rather than jumping to a guessed location.
             let ranges = ChatFindHighlight.utf16Ranges(of: title, in: plain, limit: 301)
             guard let ordinal = ranges.firstIndex(where: { $0.location == activeOffset }),
                   ordinal < 300 else { return }
@@ -74,8 +68,6 @@ enum ChatReaderOutline {
         finish()
         return sections
         #else
-        // Linux standalone tests cannot parse Apple's Markdown presentation
-        // intents. Never manufacture approximate chapter coordinates.
         return []
         #endif
     }

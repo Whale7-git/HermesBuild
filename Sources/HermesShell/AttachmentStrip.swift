@@ -1,11 +1,7 @@
 import SwiftUI
 import UIKit
-import Photos
 import QuickLook
-import ImageIO
 
-/// Same-origin paths use the authenticated bounded downloader. External files
-/// remain explicit links; external raster images use the credential-free loader.
 struct HistoryAttachment: Identifiable, Equatable {
     let id: String
     let path: String
@@ -57,13 +53,9 @@ private struct AttachmentPresentation: Identifiable {
     let sessionID: String
     let lifetime: AttachmentPresentationLifetime
     var images: [HistoryAttachment] = []
-    /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
     var authorization: AttachmentAuthorization = .anonymous
 }
 
-/// The model, route and actual system controller independently retain the file
-/// lifetime. Retiring a never-presented route cannot leak the cross-row gate;
-/// retiring an existing route cannot delete a file still held by its controller.
 @MainActor
 private final class AttachmentInteractionController: ObservableObject {
     @Published private(set) var state = AttachmentInteractionState()
@@ -82,8 +74,6 @@ private final class AttachmentInteractionController: ObservableObject {
         if let heldTicket {
             Task { @MainActor in AttachmentPresentationGate.shared.release(heldTicket) }
         }
-        // The system controller keeps its independent lifetime reference if it
-        // outlives this source row or SwiftUI omits a dismissal callback.
     }
 
     func activate(scope: String) {
@@ -164,8 +154,6 @@ private final class AttachmentInteractionController: ObservableObject {
     private func endLocalPresentation(_ id: UUID) {
         guard state.dismissed(id) else { return }
         lease = nil
-        // A controller that is still displayed retains its own reference. There
-        // is deliberately no unscoped onDismiss callback touching a newer route.
     }
 
     private func stage(_ ticket: AttachmentInteractionState.Ticket, item: HistoryAttachment,
@@ -189,23 +177,17 @@ private final class AttachmentInteractionController: ObservableObject {
     }
 }
 
-/// Fixed-height images preserve chat geometry. File progress is local to the
-/// file card, and preview/share buttons have separate 44pt hit targets.
 struct AttachmentStrip: View {
     let paths: [String]
     let name: String
     let baseURL: URL
     let sessionID: String
-    /// 预览/下载该走哪种认证。网关实例没有 cookie，必须带 Bearer。
     var authorization: AttachmentAuthorization = .anonymous
-    /// 进入会话时冻结的比例快照；加载完成只写缓存，不改行高。
     var imageRatios: ImageRatioSnapshot = .empty
-    /// 实例 + 账号作用域，比例缓存按它隔离。
     var imageRatioScope: String = ""
     @StateObject private var interaction = AttachmentInteractionController()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// 外部链接的打开入口；显式声明而不是依赖隐式查找。
     @Environment(\.openURL) private var openURL
     private var items: [HistoryAttachment] { HistoryAttachment.parse(paths, baseURL: baseURL) }
     private var images: [HistoryAttachment] { items.filter { $0.kind == .image } }
@@ -218,9 +200,6 @@ struct AttachmentStrip: View {
             } else if images.count > 1 {
                 AttachmentTileLayout(singleColumn: dynamicTypeSize.isAccessibilitySize) {
                     ForEach(Array(images.prefix(AttachmentGridPlan.visibleCount(images.count)).enumerated()), id: \.element.id) { index, item in
-                        // 第 4 格的「+N」是独立按钮；格子本身也有 tap 手势，
-                        // 两者叠在同一区域会互相竞争（点一次可能触发两次，表现为没反应）。
-                        // 该格只让覆盖层接收点击。
                         let covered = index == 3 && AttachmentGridPlan.overflow(images.count) > 0
                         imageTile(item, tile: true)
                             .allowsHitTesting(!covered)
@@ -255,9 +234,6 @@ struct AttachmentStrip: View {
         .onAppear { interaction.activate(scope: scope) }
         .onChange(of: scope) { _, next in interaction.activate(scope: next) }
         .onChange(of: scenePhase) { _, phase in
-            // Sharing extensions may briefly make the app inactive. A presented
-            // lease remains valid through that transition; pending work is
-            // retired when backgrounded so it cannot raise a late panel.
             if phase == .background, interaction.state.pending != nil { interaction.retire() }
             else if phase == .active { interaction.activate(scope: scope) }
         }
@@ -314,8 +290,6 @@ struct AttachmentStrip: View {
                           authorization: authorization)
     }
 
-    /// 外部链接：不自动下载（避免任意 URL 的请求面），但给一个明确的打开入口。
-    /// 之前这里只有一句「未自动加载」，用户看到说明却没有任何可做的动作。
     private func remoteRow(_ item: HistoryAttachment) -> some View {
         let openable = Self.webURL(item.path)
         return HStack(spacing: 6) {
@@ -351,7 +325,6 @@ struct AttachmentStrip: View {
         }
     }
 
-    /// 规则本身在 `ExternalLinkPolicy`（不依赖 UIKit，可离线测）。
     static func webURL(_ raw: String) -> URL? { ExternalLinkPolicy.openableURL(raw) }
 
     private func fileCard(_ item: HistoryAttachment) -> some View {
@@ -435,9 +408,6 @@ struct AttachmentStrip: View {
     }
 }
 
-/// A compact, metadata-backed media surface for the attachment overview.
-/// Visible tiles alone load thumbnails; tapping opens a single, scoped gallery
-/// whose adjacent pages load only when selected.
 struct AttachmentMediaItem: Identifiable {
     let id: String
     let rowID: String
@@ -549,8 +519,6 @@ private final class LeasedQuickLookController: QLPreviewController {
     var lifetime: AttachmentPresentationLifetime?
 }
 
-/// An image sheet has no exported URL, but retains the cross-row reservation
-/// independently of its presenting message for the lifetime of its UI surface.
 private struct AttachmentLifetimeKeeper: UIViewRepresentable {
     let lifetime: AttachmentPresentationLifetime
     func makeUIView(context: Context) -> LifetimeView { LifetimeView(lifetime: lifetime) }
@@ -567,7 +535,6 @@ struct HistoryAttachmentGallery: View {
     let selectedID: String
     let baseURL: URL
     let sessionID: String
-    /// 预览/下载该走哪种认证：网关实例没有 cookie，必须带 Bearer。
     var authorization: AttachmentAuthorization = .anonymous
     var accountScope: String = ""
 
@@ -589,18 +556,11 @@ private struct HistoryAttachmentPreview: View {
     var accountScope: String = ""
     var isActive = true
     @StateObject private var sharing = ImageOriginalShare()
+    @StateObject private var saver = ImageOriginalSaver()
     @State private var image: UIImage?
     @State private var errorMessage: String?
-    @State private var saveError: String?
-    @State private var saved = false
-    @State private var saving = false
     @State private var attempt = 0
-    @State private var saveTask: Task<Void, Never>?
-    @State private var saveGeneration = UUID()
-    /// Consent belongs to an exact source, account and session. Page swipes
-    /// cannot silently grant third-party network access to another image.
     @State private var approvedExternalSource: String?
-    @State private var saveNotice: String?
 
     private var sourceIdentity: String {
         "\(accountScope)|\(baseURL.absoluteString)|\(sessionID)|\(path)"
@@ -630,18 +590,14 @@ private struct HistoryAttachmentPreview: View {
                 ZoomableImagePage(image: image, accessibilityLabel: "附件图片") {
                     VStack(alignment: .trailing, spacing: 8) {
                         saveButton(image)
-                        if let saveNotice {
-                            Text(saveNotice)
+                        if let notice = saver.notice {
+                            Text(notice)
                                 .font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
-                                .accessibilityLabel(saveNotice)
+                                .accessibilityLabel(notice)
                         }
                     }
                 }
-                // 保存不做成 toolbar 项：这个 sheet 的外层已经用 .confirmationAction
-                // 放了「完成」，同一位置会把子视图的 .topBarTrailing 覆盖掉，真机上
-                // 表现为右上角只剩一个「完成」。改成浮层后不依赖 toolbar 合并，
-                // 也与输入框预览（SecureAttachmentPreview）的保存按钮一致。
             } else if let errorMessage {
                 ContentUnavailableView {
                     Label("无法预览", systemImage: "photo.badge.exclamationmark")
@@ -660,19 +616,18 @@ private struct HistoryAttachmentPreview: View {
             retireWork()
             image = nil
             errorMessage = nil
-            saved = false
-            saveNotice = nil
+            saver.cancel()
             approvedExternalSource = nil
         }
         .sheet(item: $sharing.file) { file in
             ShareSheet(items: [file.url], lifetime: file.lifetime) { sharing.file = nil }
         }
-        .alert(saveError != nil ? "未能保存图片" : "未能分享原图",
-            isPresented: Binding(get: { saveError != nil || sharing.error != nil }, set: {
-                if !$0 { saveError = nil; sharing.error = nil }
+        .alert(saver.error != nil ? "未能保存图片" : "未能分享原图",
+            isPresented: Binding(get: { saver.error != nil || sharing.error != nil }, set: {
+                if !$0 { saver.error = nil; sharing.error = nil }
             })) {
-            Button("知道了", role: .cancel) { saveError = nil; sharing.error = nil }
-        } message: { Text(saveError ?? sharing.error ?? "") }
+            Button("知道了", role: .cancel) { saver.error = nil; sharing.error = nil }
+        } message: { Text(saver.error ?? sharing.error ?? "") }
     }
 
     private func load() async {
@@ -687,64 +642,18 @@ private struct HistoryAttachmentPreview: View {
         } catch { if !Task.isCancelled { errorMessage = error.localizedDescription } }
     }
 
-    /// 44pt 圆形保存按钮，浮在图片右上角。触控目标与视觉尺寸分开：
-    /// 视觉是 44pt 圆，点按区域由 padding 保证不贴边。
     private func saveButton(_ image: UIImage) -> some View {
-        ImagePreviewActions(saved: saved, saving: saving, sharing: sharing.preparing,
-            savedLabel: saveNotice ?? "已保存到相册",
-            save: { save(image) },
+        ImagePreviewActions(saved: saver.saved, saving: saver.saving, sharing: sharing.preparing,
+            savedLabel: saver.notice ?? "已保存到相册",
+            save: { saver.save(displayed: image) { try? await originalBytes() } },
             share: { sharing.prepare(name: (path as NSString).lastPathComponent) { try await originalBytes() } })
     }
 
     private func retireWork() {
-        saveGeneration = UUID(); saveTask?.cancel(); saveTask = nil; saving = false
+        saver.cancel()
         sharing.cancelPreparation()
     }
 
-    private func save(_ image: UIImage) {
-        guard !saving, !saved else { return }
-        saving = true; saveError = nil; saveNotice = nil
-        let generation = saveGeneration
-        saveTask = Task {
-            do {
-                var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
-                if permission == .notDetermined { permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly) }
-                try Task.checkCancellation()
-                guard permission == .authorized || permission == .limited else {
-                    throw NSError(domain: "HermesPhotoSave", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                        "没有添加到相册的权限，请在系统设置中允许 Hermes 添加照片后重试。"])
-                }
-                // 面板里显示的是 1600px 降采样；保存优先写回原始字节，取不到才回退预览图。
-                let original = try? await originalBytes()
-                try Task.checkCancellation()
-                var savedOriginal = false
-                if let original, !original.isEmpty {
-                    try await PHPhotoLibrary.shared().performChanges {
-                        let request = PHAssetCreationRequest.forAsset()
-                        let options = PHAssetResourceCreationOptions()
-                        options.uniformTypeIdentifier = Self.uniformTypeIdentifier(for: original) ?? "public.image"
-                        request.addResource(with: .photo, data: original, options: options)
-                    }
-                    savedOriginal = true
-                } else {
-                    try await PHPhotoLibrary.shared().performChanges {
-                        PHAssetChangeRequest.creationRequestForAsset(from: image)
-                    }
-                }
-                try Task.checkCancellation()
-                guard generation == saveGeneration else { return }
-                saved = true
-                saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
-                UIAccessibility.post(notification: .announcement, argument: saveNotice)
-            } catch is CancellationError {
-            } catch {
-                if generation == saveGeneration, !Task.isCancelled { saveError = error.localizedDescription }
-            }
-            if generation == saveGeneration { saving = false; saveTask = nil }
-        }
-    }
-
-    /// 预览只保留降采样，原图字节按与预览完全相同的路由重新取一次（不常驻内存）。
     private func originalBytes() async throws -> Data {
         let policy = try AttachmentPreviewPolicy(baseURL: baseURL, authorization: authorization)
         if let internalPath = policy.internalFilePath(from: path) {
@@ -753,7 +662,6 @@ private struct HistoryAttachmentPreview: View {
         }
         guard !InlineImageKind.hasUnsafeScheme(path) else { throw AttachmentError.unsafeURL }
         if InlineImageKind.isHTTP(path), let url = URL(string: path) {
-            // 外部图片与预览一致：无凭据、无 Cookie、按 MIME 与字节上限校验。
             return try await RemoteImageDataLoader().data(for: url)
         }
         return try await AttachmentPreviewLoader(policy: policy)
@@ -766,12 +674,6 @@ private struct HistoryAttachmentPreview: View {
             size: 0, mime: mime.isEmpty ? "image/png" : mime, isImage: true)
     }
 
-    /// UTI 从原始字节的图像类型取（HEIC 等不被误标成 JPEG），取不到才用 public.image。
-    nonisolated private static func uniformTypeIdentifier(for data: Data) -> String? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let type = CGImageSourceGetType(source) else { return nil }
-        return type as String
-    }
 }
 
 struct ShareSheet: UIViewControllerRepresentable {

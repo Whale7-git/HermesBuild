@@ -5,9 +5,6 @@ enum SSEFrameBudgetError: LocalizedError {
     var errorDescription: String? { "这次回复的数据量超出连接上限。请刷新以同步最新消息。" }
 }
 
-/// A line limit alone permits an unbounded event made of many short data lines.
-/// 单帧上限之外还需要**整轮累计**上限：N 个 1MiB 的 delta 帧各自合法，
-/// 但会把流式正文无限追加进内存并每 40ms 全量重发，最终耗尽 CPU/内存。
 struct SSEFrameBudget {
     private let limit: Int
     private let streamLimit: Int

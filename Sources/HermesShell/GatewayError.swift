@@ -4,7 +4,6 @@ enum APIError: LocalizedError, HTTPStatusProviding {
     case badResponse
     case http(Int, String)
 
-    /// 让 `HistoryLoadFailure` 不必认识本类型就能判断「这是不是暂时性故障」。
     var httpStatusHint: Int? {
         if case let .http(code, _) = self { return code }
         return nil
@@ -15,8 +14,6 @@ enum APIError: LocalizedError, HTTPStatusProviding {
         case .badResponse:
             return "服务器响应异常"
         case let .http(code, _):
-            // Keep protocol details in the typed error, never render an
-            // arbitrary server body (which may contain sensitive data).
             switch code {
             case 401: return "登录已失效，请重新登录"
             case 403: return "当前账号没有此操作的权限"

@@ -17,7 +17,6 @@ struct SessionSummary: Identifiable, Decodable, Hashable, Sendable {
 
     var id: String { sessionId }
 
-    /// 服务端确认后的本地同步，避免整表刷新才看到改名/置顶/换模型。
     func withTitle(_ value: String) -> SessionSummary {
         var copy = self; copy.title = value; return copy
     }
@@ -55,7 +54,6 @@ struct SessionSummary: Identifiable, Decodable, Hashable, Sendable {
     }
 }
 
-/// /api/sessions 可能直接返回数组，也可能包一层（sessions / data / items）。
 struct SessionListEnvelope: Decodable {
     let sessions: [SessionSummary]
 
@@ -90,8 +88,6 @@ struct AuthStatus: Decodable {
     }
 }
 
-/// 持久化实例的历史连接形态。生产网络只使用 `gateway`；`webui` 仅用于
-/// 识别旧配置并保留本地数据，不能用于创建旧协议连接。
 enum BackendKind: String, Codable, CaseIterable, Identifiable {
     case webui
     case gateway
@@ -117,22 +113,11 @@ struct HermesInstance: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var baseURL: String
-    /// 后端形态。老实例缺少这个键时解码为 webui，以阻止旧地址被当成 Gateway。
     var backend: BackendKind = .gateway
-    /// 网关模式的 Bearer 密钥。旧实例的该字段仅作元数据保留，不用于网络认证。
     var apiKey: String = ""
-    /// 旧配置的配套地址，仅用于无损读取元数据。生产附件和模型目录均走 Gateway。
     var webuiBaseURL: String = ""
-    /// 网关容器里对应 WebUI `~/.hermes` 的路径。
-    ///
-    /// 两个容器挂的是同一个宿主机目录，但挂载点不同：WebUI 是
-    /// `/home/hermeswebui/.hermes`，官方镜像的网关是 `/opt/data`。附件上传
-    /// 返回的是 WebUI 侧绝对路径，原样交给 agent 会指向一个不存在的文件，
-    /// 所以发送前要换前缀。Hermes 官方 docker 布局下这个默认值即可。
     var gatewayDataPath: String = ""
 
-    /// 实例地址非法时的占位地址：`.invalid` 是保留域名，永远解析失败。
-    /// 用它替代任何真实主机，确保配置损坏时不会把密钥静默发往第三方。
     static let invalidPlaceholderBaseURL = "https://invalid.invalid"
 
     init(id: UUID = UUID(), name: String, baseURL: String,
@@ -156,7 +141,6 @@ struct HermesInstance: Identifiable, Codable, Hashable {
         id = try c.decode(UUID.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         baseURL = try c.decode(String.self, forKey: .baseURL)
-        // 老版本没有这些键：缺 backend 一律当 webui，禁止旧 URL 成为新连接。
         backend = try c.decodeIfPresent(BackendKind.self, forKey: .backend) ?? .webui
         apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
         webuiBaseURL = try c.decodeIfPresent(String.self, forKey: .webuiBaseURL) ?? ""
@@ -165,7 +149,6 @@ struct HermesInstance: Identifiable, Codable, Hashable {
 }
 
 extension SessionSummary {
-    /// 刚新建、列表尚未刷新的会话占位，避免打开聊天时闪回列表。
     static func placeholder(id: String) -> SessionSummary {
         SessionSummary(sessionId: id, title: "新会话", updatedAt: Date().timeIntervalSince1970,
                        createdAt: nil, messageCount: nil, profile: nil, source: nil,
@@ -174,8 +157,6 @@ extension SessionSummary {
     }
 }
 
-/// /api/models 的分组形态：groups[].{provider, provider_id, models[].{id,label}}。
-/// 只取客户端真正需要的三件事：展示名、模型 id、切模型时要回的 provider_id。
 struct ModelOption: Identifiable, Equatable {
     let model: String
     let providerID: String?
@@ -184,10 +165,6 @@ struct ModelOption: Identifiable, Equatable {
     var id: String { (providerID ?? "") + "/" + model }
 }
 
-/// /api/session/branch 的响应解析。
-/// 已部署版本回扁平 `{session_id,title,parent_session_id}`；也接受包一层
-/// `{session:{session_id}}` 的形态。两者都不是就返回 nil，由调用方报错，
-/// 不猜也不伪造新会话 ID。
 enum BranchResponse {
     static func sessionID(from data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -201,7 +178,6 @@ enum BranchResponse {
     }
 }
 
-/// 模型目录的可读错误；不依赖聊天协议层的错误类型。
 enum ModelCatalogError: Error, LocalizedError {
     case malformed
     case server(String)
@@ -229,8 +205,6 @@ struct ModelCatalog: Equatable {
         defaultModel = root["default_model"] as? String
         var list: [ModelOption] = []
         var seen = Set<String>()
-        // 缺少 groups 字段是格式损坏，绝不能当成空目录成功；
-        // {"groups":[]} 才是合法的空目录。
         guard let groups = root["groups"] as? [[String: Any]] else { throw ModelCatalogError.malformed }
         for group in groups {
             let providerID = group["provider_id"] as? String
@@ -242,8 +216,6 @@ struct ModelCatalog: Equatable {
                 let label = (entry["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? model
                 let option = ModelOption(model: model, providerID: providerID,
                                          label: label, providerLabel: providerLabel)
-                // 同一模型可能出现在多个 provider 下；按 provider+model 去重，
-                // 但不能只按 model 去重，否则会丢掉落回 provider。
                 guard seen.insert(option.id).inserted else { continue }
                 list.append(option)
             }
@@ -251,12 +223,9 @@ struct ModelCatalog: Equatable {
         options = list
     }
 
-    /// 当前会话模型在目录里对应的那一项，用于给输入栏显示真实标签。
     func option(matching model: String?, provider: String?) -> ModelOption? {
         guard let model, !model.isEmpty else { return nil }
         if let provider, !provider.isEmpty {
-            // An explicit provider must NEVER silently resolve to a model
-            // offered by a different provider.
             return options.first { $0.model == model && ($0.providerID ?? "") == provider }
         }
         let candidates = options.filter { $0.model == model }

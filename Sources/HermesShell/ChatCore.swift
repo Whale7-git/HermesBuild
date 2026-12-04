@@ -3,8 +3,6 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Shared STOP transport classification. Only an exact HTTP response can
-/// report a rejected request; timeouts and network failures remain unknown.
 enum ChatStopHTTPError: Error {
     case rejected(Int)
 }
@@ -13,48 +11,25 @@ struct SSEFrame: Sendable {
     var event: String
     var data: String
     var id: String?
-    /// Decoded by the Gateway event mapper when it already parsed this frame.
-    /// Keeping the text beside the wire payload avoids a second JSON decode on
-    /// every streamed token. Raw transport frames leave this nil.
     var mappedText: String? = nil
 }
 
-/// A server-authoritative snapshot of controls currently blocking a Run.
-/// nil on ChatSnapshot means the Gateway did not provide this capability;
-/// an empty frame list means it explicitly reported no pending controls.
 struct GatewayPendingControlSnapshot: Sendable {
     let frames: [SSEFrame]
     let hasIncompleteControl: Bool
 }
 
-/// 一条等待用户补充信息的请求（clarify）。
-///
-/// 与 `ChatPendingApproval` 的区别不是文案而是合同：审批答复 `choice`（服务端白名单），
-/// clarify 答复 `answer`（任意文本，选项也由服务端解析）；审批带 `request_id`，
-/// clarify 还多一个 `execution_generation` 必须原样带回，否则服务端 400 `invalid_params`。
-///
-/// agent 在等这个答复时是**真的阻塞**，不回答就一直等到超时——所以这张卡片必须可操作，
-/// 需要在当前聊天页显示可操作的答复卡片。
-///
-/// 定义在 `ChatCore.swift` 而不是 `NativeChatModel.swift`：它由 SSE 帧解析出来，
-/// 而 `gatewaybackend` 套件只编译本文件、不编译模型；放在模型里会让那个套件
-/// 「cannot find type 'ChatPendingClarify' in scope」。
 struct ChatPendingClarify: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let runID: String
-    /// 服务端的 `prompt_id`，答复时当 `request_id` 发回去。
     let requestID: String
-    /// 服务端用它校验「答复的是不是当前这一代执行」，缺了必 400。
     let executionGeneration: Int
     let question: String
-    /// 空数组表示开放式提问，只需一个输入框。
     let choices: [String]
     let multiSelect: Bool
 
     var isOpenEnded: Bool { choices.isEmpty }
 
-    /// 解析一帧 `clarify`。解析失败返回 nil，调用方退回普通提示，
-    /// 绝不能让一张看不懂的卡片占着屏幕。
     static func make(from frame: SSEFrame, runID: String?) -> ChatPendingClarify? {
         guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8)))
                 as? [String: Any] else { return nil }
@@ -63,8 +38,6 @@ struct ChatPendingClarify: Identifiable, Codable, Equatable, Sendable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
         guard let question else { return nil }
-        // request_id 与 execution_generation 是答复的硬前置：没有它们发不出去，
-        // 与其留一张点了会 400 的卡片，不如不认这一帧。
         guard let requestID = (object["request_id"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines), !requestID.isEmpty else { return nil }
         guard let generation = object["execution_generation"] as? Int else { return nil }
@@ -83,7 +56,6 @@ struct ChatPendingClarify: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
-/// Feed one decoded line at a time, including empty delimiter lines.
 struct SSEParser {
     private var event = "message"
     private var data: [String] = []
@@ -108,8 +80,6 @@ struct SSEParser {
     }
 }
 
-/// 本地气泡的投递三态。服务端历史（以及任何持久化快照）恒为 `confirmed`，
-/// 只有「先出气泡再请求」的本地行才会经历 submitting / accepted / unconfirmed。
 enum ChatDeliveryState: String, Codable, Equatable, Sendable {
     case confirmed
     case queued
@@ -124,35 +94,21 @@ struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var role: String
     var content: String
     var timestamp: Double? = nil
-    /// Index in the server raw transcript, including invisible tool rows.
     var sourceIndex: Int? = nil
-    /// 历史里带的附件路径（同源 file/raw 才可预览）。
     var attachmentPaths: [String] = []
-    /// Render provenance explicitly instead of showing internal notifications as user prompts.
     var displayKind: String? = nil
-    /// `var` + 默认值：memberwise init 的既有五参构造保持可用。
     var delivery: ChatDeliveryState = .confirmed
 }
 
-/// Presentation-only classification of a protocol-wrapped OOB delivery.
-/// The original message is NEVER rewritten, deleted, or changed for copy/Fork.
-/// Only a server-labelled notification may be collapsed; its exact balanced
-/// envelope is presentation-only. Pasted OOB text stays a normal user message.
 enum ChatBackgroundEnvelope {
     static let closingMarker = "[/OUT-OF-BAND USER MESSAGE]"
 
     static func userBody(_ message: ChatMessage) -> String? {
-        // A raw history index is an ordering fact, not a trust credential.
-        // Neither a user's pasted envelope nor a persisted quoted envelope
-        // can prove that it came from the Hermes background channel.
         guard message.role == "user",
               message.displayKind?.lowercased() == "internal_notification" else {
             return nil
         }
         let raw = message.content
-        // A backend-labelled notification may have a protocol envelope.
-        // Remove only an exact balanced wrapper for presentation; preserve
-        // the original ChatMessage and its content for export and debugging.
         guard raw.hasPrefix("[OUT-OF-BAND USER MESSAGE —"),
               raw.hasSuffix(closingMarker),
               let headerEnd = raw.range(of: "]\n") else { return nil }
@@ -163,9 +119,6 @@ enum ChatBackgroundEnvelope {
     }
 }
 
-/// Visual reading focus belongs to the explicit local submission, not the
-/// newest row that happens to contain identical text. This is presentation
-/// evidence only; it never grants permission to send or settle a receipt.
 struct ChatTurnFocusProof: Equatable, Sendable {
     let localID: String
     let historyEnd: Int?
@@ -190,10 +143,6 @@ struct ChatTurnFocusProof: Equatable, Sendable {
     }
 }
 
-/// A message can arrive with zero-width characters, BOMs or control marks that
-/// survive a whitespace trim but render as an empty assistant block. Keep the
-/// original content byte-for-byte; only presentation and reply copying ask this
-/// predicate whether there is something a person can actually see.
 enum ChatRenderableText {
     static func hasVisibleContent(_ text: String) -> Bool {
         text.unicodeScalars.contains { scalar in
@@ -208,10 +157,6 @@ enum ChatRenderableText {
     }
 }
 
-/// 时间线里的系统提示行（对齐 Conduit 的 `HermesRoomNoticeItem`）：一轮的收尾结果
-/// —— 被取消 / 失败 / 被中断 / 预算耗尽。它作为稳定的行渲染进消息流，而不是藏进
-/// 顶部那条易失的 notice/error 字符串里。`failure`/`notice` 仍驱动状态栏，这里只负责
-/// 「这条回复到底怎么结束的」在对话里留一条可见的、可回看的记录。
 enum ChatNoticeKind: String, Codable, Equatable, Sendable {
     case cancelled
     case failed
@@ -235,9 +180,6 @@ struct ChatTool: Identifiable, Codable, Equatable, Sendable {
     var done: Bool
     var isError: Bool
     var afterMessageID: String? = nil
-    /// Set ONLY for a display-only disk snapshot whose result was too large to
-    /// cache. A real empty Gateway result keeps this nil. No fetch API is
-    /// inferred from the existence of this marker.
     var uncachedResultBytes: Int? = nil
     var uncachedArgsBytes: Int? = nil
 }
@@ -254,9 +196,6 @@ struct ChatStreamingTailSnapshot: Equatable {
 }
 
 enum ChatStreamingTailProof {
-    /// Revision plus the unchanged structure generation proves every row before
-    /// the tail is unchanged. The remaining checks keep the tail replaceable
-    /// without rebuilding the full timeline.
     static func canReplaceTail(from previous: ChatStreamingTailSnapshot,
                                to next: ChatStreamingTailSnapshot) -> Bool {
         guard let structureID = previous.transcriptStructureID,
@@ -318,8 +257,6 @@ extension ChatCoreError: HermesErrorPresentationProviding {
     }
 }
 
-/// Errors keep their protocol detail for diagnostics, while the presentation
-/// boundary gives every user the same actionable recovery path.
 enum HermesErrorPresentation {
     static let unreadableServerData = "服务返回的数据无法读取，请刷新后重试。"
     static let serverFailure = "服务返回错误，请稍后重试。"
@@ -332,10 +269,6 @@ enum HermesErrorPresentation {
         return sanitizedServerMessage(error.localizedDescription)
     }
 
-    /// A single display boundary for text that may originate at the server.
-    /// Diagnostics keep the original string. This value is safe for one short,
-    /// accessible notice: no line breaks, control characters, credentials or
-    /// unbounded payloads.
     static func sanitizedServerMessage(
         _ raw: String,
         fallback: String = serverFailure
@@ -418,15 +351,10 @@ private func doubleValue(_ value: Any?) -> Double? {
     return nil
 }
 
-/// Identity must survive pagination: the same row fetched with a different
-/// `msg_before` window has to produce the same ID, or loading older pages
-/// duplicates rows that are already on screen.
 private func stableMessageID(_ row: [String: Any], sessionID: String, index: Int) -> String {
     if let value = row["message_id"] as? String, !value.isEmpty { return value }
     if let value = row["id"] as? String, !value.isEmpty { return value }
     if let number = row["id"] as? NSNumber { return "\(sessionID):id:\(number.intValue)" }
-    // Timestamps are not unique (one turn can write several rows in one second).
-    // index is _messages_offset + raw index, stable across pagination windows.
     return "\(sessionID):message:\(index)"
 }
 
@@ -454,7 +382,6 @@ private func mergeTool(_ incoming: ChatTool, into tools: inout [ChatTool]) {
     tools[index].isError = tools[index].isError || incoming.isError
 }
 
-/// 服务端计数；nil 表示未报告，0 不冒充“上下文用了 0%”。
 struct ChatUsage: Codable, Equatable, Sendable {
     var inputTokens: Int?
     var outputTokens: Int?
@@ -463,8 +390,6 @@ struct ChatUsage: Codable, Equatable, Sendable {
     var cost: Double?
     var estimated: Bool
     init(fields: [String: Any]) {
-        // 业务上界 1e15：只要 fraction*100（最坏 1e14）远小于 Int.max 即可，
-        // 避免渲染百分比时 Int(_:) trap；更大的值（如 1e18）视为未报告。
         let maxTokens = 1_000_000_000_000_000.0
         func positive(_ names: [String]) -> Int? {
             for name in names {
@@ -484,15 +409,10 @@ struct ChatUsage: Codable, Equatable, Sendable {
         let fraction = Double(promptTokens) / Double(contextLength)
         return fraction.isFinite ? fraction : nil
     }
-    /// 服务端是否报告过任何用量数字。
-    ///
-    /// 用量只在轮次收尾时写入，所以它是「这一轮确实结束了」的旁证。
-    /// 注意 `estimated` 单独不算：它只说明计数是估算的，不代表有数值。
     var hasReportedValues: Bool {
         inputTokens != nil || outputTokens != nil || promptTokens != nil
             || contextLength != nil || cost != nil
     }
-    /// 缺省字段不能抹掉 done.usage 已报告的计数。
     func merging(_ newer: ChatUsage) -> ChatUsage {
         var result = self
         result.inputTokens = newer.inputTokens ?? inputTokens
@@ -504,14 +424,11 @@ struct ChatUsage: Codable, Equatable, Sendable {
     }
 }
 
-/// 编辑/重生成均创建分支，不删除源历史；keepCount 使用原始消息坐标。
 struct MessageForkPlan: Equatable {
     let keepCount: Int
     let text: String
     let sourceMessageID: String
     let sendImmediately: Bool
-    /// 历史附件是服务端引用，编辑/重生成分支需原样带回，不能重新上传。
-    /// `var` 带默认值才能进 memberwise init，旧的四参调用保持兼容。
     var attachmentPaths: [String] = []
     static func edit(messageID: String, messages: [ChatMessage]) throws -> Self {
         guard let message = messages.first(where: { $0.id == messageID }),
@@ -529,22 +446,17 @@ struct MessageForkPlan: Equatable {
     }
 }
 
-/// A failed status lookup never proves that a server Run has ended.
 enum ActiveRunEvidence: Equatable, Sendable {
     case active(String)
     case absent
     case unknown
 }
 
-/// Execution evidence comes from the authenticated Run endpoint, never
-/// from a message page. Absence describes the scoped client index only;
-/// an accepted receipt always requires its own exact terminal proof.
 struct SessionRunEvidence: Sendable {
     let sessionID: String
     let evidence: ActiveRunEvidence
     let pendingControls: GatewayPendingControlSnapshot?
     var unavailableRunID: String? = nil
-    /// Whitelisted endpoint status, not inferred from history or transport errors.
     var serverStatus: String? = nil
 }
 
@@ -557,21 +469,13 @@ struct ChatSnapshot: Sendable {
     let olderOffset: Int
     let readOnly: Bool
     let messagesTruncated: Bool
-    /// Exclusive end of this raw history window, including invisible tool rows.
     let rawMessageEndIndex: Int
-    /// 会话当前模型；历史接口带 model 字段，缺省时为 nil（不是空串）。
     let model: String?
-    /// Provider of the session model when the server reports it; nil means the
-    /// client cannot tell two same-named models apart.
     let modelProvider: String?
     let usage: ChatUsage
     let gatewayPendingControls: GatewayPendingControlSnapshot?
-    /// A retired local run index is a recovery limitation, never absence.
     let unavailableRunID: String?
 
-    /// Compatibility projection for legacy recovery consumers. The page
-    /// cannot supply or override execution identity, even if its JSON has
-    /// an active_stream_id field.
     init(page: ChatSnapshot, run: SessionRunEvidence) throws {
         guard page.sessionID == run.sessionID else { throw ChatCoreError.malformed("run scope mismatch") }
         sessionID = page.sessionID
@@ -591,8 +495,6 @@ struct ChatSnapshot: Sendable {
         unavailableRunID = run.evidence == .unknown ? run.unavailableRunID : nil
     }
 
-    /// Join only contiguous, same-session canonical content pages. The
-    /// result deliberately has no execution evidence.
     init(contentPagesNewestFirst pages: [ChatSnapshot]) throws {
         guard let head = pages.first, let oldest = pages.last else {
             throw ChatCoreError.malformed("empty history coverage")
@@ -619,8 +521,6 @@ struct ChatSnapshot: Sendable {
         for page in pages.reversed() {
             for tool in page.tools {
                 if let i = combinedTools.firstIndex(where: { $0.id == tool.id }) {
-                    // A tool may straddle pages. Merge only its existing
-                    // stable identity, never associate by name or payload.
                     mergeTool(tool, into: &combinedTools)
                     if combinedTools[i].afterMessageID == nil {
                         combinedTools[i].afterMessageID = tool.afterMessageID
@@ -699,8 +599,6 @@ struct ChatSnapshot: Sendable {
                                displayKind: row["display_kind"] as? String)
         }
         var cards: [ChatTool] = []
-        // A flat session-level tool list has no turn ownership. Only a
-        // matching tool-result row in the loaded history proves its position.
         var provenAnchors: [String: String] = [:]
         var ambiguousToolIDs = Set<String>()
         for (index, row) in (session["tool_calls"] as? [[String: Any]] ?? []).enumerated() {
@@ -711,8 +609,6 @@ struct ChatSnapshot: Sendable {
         for (index, row) in rows.enumerated() {
             let messageID = stableMessageID(row, sessionID: id, index: offset + index)
             let role = row["role"] as? String
-            // Tool rows are never in messages; also check role explicitly so
-            // a duplicate external message ID cannot promote a tool result.
             if (role == "user" || role == "assistant"), visibleIDs.contains(messageID) {
                 lastVisibleMessageID = messageID
             }
@@ -734,8 +630,6 @@ struct ChatSnapshot: Sendable {
                 mergeTool(ChatTool(id: toolID, name: row["name"] as? String ?? "Tool", args: "",
                                    result: result, done: true, isError: row["is_error"] as? Bool ?? false), into: &cards)
                 if !toolID.isEmpty, let anchor = lastVisibleMessageID {
-                    // Reused tool IDs with conflicting local positions do not
-                    // prove a unique owner. Leave those entries unattributed.
                     if let previous = provenAnchors[toolID], previous != anchor {
                         ambiguousToolIDs.insert(toolID)
                     } else {
@@ -744,9 +638,6 @@ struct ChatSnapshot: Sendable {
                 }
             }
         }
-        // A session-level entry may borrow an anchor only from a matching
-        // tool-result row with an unambiguous, visible local predecessor.
-        // Otherwise keep the nil anchor; never guess from the last reply.
         for index in cards.indices where cards[index].afterMessageID == nil {
             let toolID = cards[index].id
             if !ambiguousToolIDs.contains(toolID), let anchor = provenAnchors[toolID] {
@@ -756,23 +647,6 @@ struct ChatSnapshot: Sendable {
         tools = cards
     }
 
-    /// 快照能否自证「上一轮确实结束了」。
-    ///
-    /// 只在**断线恢复**路径使用：那时手里没有 `done` / `stream_end` 帧，
-    /// 而 `activeStreamID == nil` 本身不构成完成证据——服务端可能仍在跑，
-    /// 只是这次 GET 没返回活跃 id。没有别的证据就自动续发队列，会让两个
-    /// 轮次并发执行。
-    ///
-    /// 判定规则（任一成立即可）：
-    /// 1. 末条可见消息是 assistant —— 说明这一轮至少产出了最终回答，
-    ///    且服务端已把 `active_stream_id` 摘掉（否则上面那个分支会先命中）。
-    /// 2. 会话带 `usage` 且已有 assistant 消息 —— 用量只在轮次收尾时写入。
-    ///
-    /// 两个条件都拿不到时返回 false：宁可让用户点一下「继续」，
-    /// 也不要静默重发一条可能已经在跑的消息。
-    /// Stricter evidence for the *current* turn during reconnect. In particular,
-    /// an older assistant response plus a temporarily missing active run ID
-    /// cannot complete this turn or unlock a queued POST.
     func confirmsRunFinished(afterRawIndex boundary: Int?) -> Bool {
         guard activeRunEvidence == .absent, let boundary else { return false }
         let fresh = messages.filter { message in
@@ -787,7 +661,6 @@ struct ChatSnapshot: Sendable {
         guard activeRunEvidence == .absent else { return false }
         guard let last = messages.last else { return false }
         if last.role == "assistant" { return true }
-        // 末条是用户消息但已有用量：这一轮的收尾记录已落地。
         return !messages.isEmpty && usage.hasReportedValues
     }
 }
@@ -805,8 +678,6 @@ enum RunTerminalStatus: String, Codable, Equatable, Sendable {
     }
 }
 
-/// Protocol evidence is distinct from transport termination. In particular,
-/// an untyped error or explicit unknown status cannot authorize retirement.
 enum RunTerminalEvidence {
     static func explicitlyEmptyReply(_ frame: SSEFrame) -> Bool {
         guard outcome(of: frame) == .completed,
@@ -826,8 +697,6 @@ enum RunTerminalEvidence {
         case "stream_end":
             if status == "work_limit" { return .interrupted }
             if let status { return RunTerminalStatus(rawValue: status) }
-            // A historical stream_end without status can end the transport but
-            // cannot prove a successful Run or authorize queued dispatch.
             return nil
         case "apperror", "error":
             return status == "failed" ? .failed : nil
@@ -836,10 +705,6 @@ enum RunTerminalEvidence {
     }
 }
 
-/// Compact, resumable proof of one contiguous canonical suffix. Retains only
-/// the head page and a few facts, never all tool payloads or all older rows.
-/// A changed head or transaction invalidates the walk; a transient page
-/// failure leaves the last verified cursor available for the next pass.
 struct RecoveryHistoryWalk {
     let ownerID: String
     let boundary: Int
@@ -852,8 +717,6 @@ struct RecoveryHistoryWalk {
     private(set) var matchingAcceptedUsers = 0
     private(set) var matchingPendingUsers = 0
     private var newestFresh: ChatMessage?
-    // Walking backwards: the next relevant row after a candidate user
-    // determines whether its answer appears before another user's turn.
     private(set) var matchingAnsweredUsers = 0
     private var assistantSinceNextUser = false
 
@@ -885,7 +748,6 @@ struct RecoveryHistoryWalk {
         return appendContentPage(page)
     }
 
-    /// The initial and final head checks own execution evidence.
     @discardableResult
     mutating func appendContentPage(_ page: ChatSnapshot) -> Bool {
         guard page.sessionID == head.sessionID, !page.readOnly,
@@ -922,9 +784,6 @@ struct RecoveryHistoryWalk {
         guard complete, ownerID == receipt.runID, boundary == receipt.historyEnd,
               knownIDs == receipt.knownIDs, text == receipt.text,
               attachmentPaths == receipt.attachmentPaths else { return false }
-        // An exact saved terminal result proves execution ended independently
-        // of another device's later user message. Require one unambiguous
-        // matching accepted row and its own following assistant response.
         if allowAdditionalUsers && receipt.terminalStatus == .completed {
             if matchingAcceptedUsers == 1 && matchingAnsweredUsers == 1 { return true }
         }
@@ -938,35 +797,20 @@ struct RecoveryHistoryWalk {
     var provesPendingAbsence: Bool { complete && userCount == 0 }
 }
 
-/// A post-acceptance receipt for the latest turn, distinct from PendingSend.
-/// Stored in a protected, per-account/session file. An active run ID is never
-/// evidence that its associated POST can be replayed.
 struct ActiveTurnRecovery: Codable, Equatable, Sendable {
     let runID: String
     let historyEnd: Int?
     let knownIDs: Set<String>
     let text: String
     let attachmentPaths: Set<String>
-    /// Exact Run/Session terminal evidence survives a failed final GET and
-    /// server-side status expiry. Optional for pre-build232 receipts.
     var terminalStatus: RunTerminalStatus? = nil
     var terminalAllowsEmptyReply: Bool? = nil
     var commandAllowsEmptyReply: Bool? = nil
-    /// Local transaction identity; older receipts remain decodable but do not
-    /// gain permission to retire another pending send by payload equality.
     var pendingSendID: String? = nil
     var queuedTurnID: String? = nil
     var submissionKey: String? = nil
-    /// Stable order even when a preceding reply has not reached history.
-    /// Missing for pre-246 receipts; their old projection remains readable.
     var submittedAt: Double? = nil
 
-    /// Content-only proof for a turn whose execution status expired.
-    ///
-    /// This never claims a terminal Run status. It records that one contiguous
-    /// canonical window contains the exact accepted user row and its following
-    /// assistant reply. The caller must persist this proof before retiring the
-    /// receipt, and must never use it to replay the original POST.
     func historyContentSettlement(in pages: [ChatSnapshot]) -> HistoryContentSettlement? {
         guard let newest = pages.first, let oldest = pages.last,
               let historyEnd, oldest.olderOffset <= historyEnd else { return nil }
@@ -992,9 +836,6 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
             guard let reply = turn.last(where: { $0.role == "assistant" }) else { return nil }
             return (sent, reply)
         }
-        // A later identical local row without a reply does not disqualify the
-        // one matching user whose own turn contains an answer. Two answered
-        // matches remain ambiguous and fail closed.
         guard answered.count == 1, let match = answered.first,
               let sentIndex = match.0.sourceIndex,
               let replyIndex = match.1.sourceIndex, replyIndex > sentIndex else {
@@ -1010,15 +851,10 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
             replySourceIndex: replyIndex)
     }
 
-    /// A single GET can cover the entire turn, or only the newest 60 raw
-    /// records. Keep identical evidence rules for both cases.
     func confirmsCompletion(in snap: ChatSnapshot) -> Bool {
         confirmsCompletion(in: [snap])
     }
 
-    /// Read-only proof from a contiguous suffix, newest page first. Tool rows
-    /// occupy raw indexes but aren't rendered; never treat a gap as proof that
-    /// there was only one user submission after the accepted POST.
     func confirmsCompletion(in pages: [ChatSnapshot], allowEmptyReply: Bool = false,
                             allowAdditionalUsers: Bool = false) -> Bool {
         guard let newest = pages.first, let oldest = pages.last,
@@ -1040,8 +876,6 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
                 && ChatBackgroundEnvelope.userBody($0) == nil
         }
         let newUsers = fresh.filter { $0.role == "user" }
-        // Only exact terminal evidence permits an unambiguous earlier turn
-        // to settle when another user message arrived later.
         if allowAdditionalUsers && terminalStatus == .completed {
             let matches = newUsers.filter {
                 $0.content == text && Set($0.attachmentPaths) == attachmentPaths
@@ -1062,9 +896,6 @@ struct ActiveTurnRecovery: Codable, Equatable, Sendable {
     }
 }
 
-/// Exact content evidence for a receipt whose Run status is no longer
-/// available. It deliberately has no terminal outcome and never authorizes a
-/// POST replay.
 struct HistoryContentSettlement: Codable, Equatable, Sendable {
     let historyEnd: Int
     let coveredFrom: Int
@@ -1075,10 +906,6 @@ struct HistoryContentSettlement: Codable, Equatable, Sendable {
     let replySourceIndex: Int
 }
 
-/// A terminal SSE frame may precede the authoritative final history row.
-/// Do not replace a visibly streamed reply with stale history. This policy
-/// uses the immutable accepted-POST receipt rather than guessing from the
-/// existence of an unrelated assistant message.
 enum ChatFinalHistoryGate {
     static func canReplace(_ snapshot: ChatSnapshot, sessionID: String,
                            receipt: ActiveTurnRecovery?,
@@ -1087,8 +914,6 @@ enum ChatFinalHistoryGate {
         guard snapshot.sessionID == sessionID, !snapshot.readOnly,
               snapshot.activeRunEvidence == .absent else { return false }
         guard streamedAssistantPresent else { return true }
-        // A different accepted turn in the same Session cannot authorize
-        // replacing this Run's still-visible SSE text with final history.
         if let expectedRunID, receipt?.runID != expectedRunID { return false }
         return receipt?.confirmsCompletion(in: snapshot) == true
     }
@@ -1109,19 +934,9 @@ private func streamErrorDescription(_ data: String) -> String {
         raw, fallback: "回复失败，请稍后重试。")
 }
 
-/// A value represents exactly one stream. Create a fresh value for a new turn;
-/// retain the same value when reconnecting to that stream.
 struct ChatTranscript: Codable, Sendable {
-    /// Monotonic for this transcript value. Every array assignment or mutation
-    /// advances it; a replacement transcript resets to zero, so callers must
-    /// also require `next > previous`.
     private(set) var transcriptRevision: UInt64 = 0
-    /// Changes whenever message/tool/notice structure changes. Tail content
-    /// updates deliberately do not advance it.
     private(set) var transcriptStructureRevision: UInt64 = 0
-    /// Numeric revisions may collide after replacing a transcript. Rotate
-    /// this token on every structural mutation, including diverging copies.
-    /// Optional preserves decoding of older durable checkpoints.
     private(set) var transcriptStructureID: UUID? = UUID()
     var messages: [ChatMessage] {
         get { storage.messages }
@@ -1163,7 +978,6 @@ struct ChatTranscript: Codable, Sendable {
             transcriptStructureID = UUID()
         }
     }
-    /// 本轮收尾产生的通知行；`var` + 默认值不破坏既有 memberwise 调用。
     var notices: [ChatNotice] {
         get { storage.notices }
         set {
@@ -1225,20 +1039,12 @@ struct ChatTranscript: Codable, Sendable {
     }
     private var storage = Storage()
     private var streamingMessageID: String?
-    /// 流式消息在 `messages` 里的下标。每条 token 都做 `firstIndex(where:)` 是
-    /// O(n) 线性查找，2000 行时每秒数万次字符串比较且跑在主线程。缓存下标后
-    /// 只在数组结构变化（append/重建）时失效。
     private var streamingMessageIndex: Int?
-    // Do not publish a blank assistant segment just because an SSE delta
-    // contains a newline. Preserve the prefix until real text arrives.
     private var pendingWhitespace = ""
     private var seenEventIDs: Set<String> = []
     private var approvalRequestID: String?
     private var updatingStreamingTail = false
 
-    /// A lower bound on the encoded payload: JSON cannot encode these string
-    /// bodies in fewer UTF-8 bytes. Bail out before allocating an already
-    /// oversized full checkpoint; the exact encoded size remains authoritative.
     func exceedsCheckpointPayloadBudget(_ limit: Int) -> Bool {
         guard limit >= 0 else { return true }
         var remaining = limit
@@ -1258,16 +1064,11 @@ struct ChatTranscript: Codable, Sendable {
         return false
     }
 
-    /// A cursor is resumable only when the projection includes that event
-    /// and the exact deduplication and streaming-tail state.
     func canResume(at cursor: String) -> Bool {
         !terminal && !cursor.isEmpty && lastEventID == cursor && seenEventIDs.contains(cursor) &&
             (streamingMessageID == nil || messages.contains { $0.id == streamingMessageID })
     }
 
-    /// Validate cursor identity and the exact payload budget in one pass.
-    /// Checkpoint writes happen on the streaming path, so avoid rescanning the
-    /// same large projection with `canResume` and a second byte-budget walk.
     func canPersistCheckpoint(at cursor: String, maxBytes: Int) -> Bool {
         guard !terminal, !cursor.isEmpty, lastEventID == cursor,
               seenEventIDs.contains(cursor), maxBytes >= 0 else { return false }
@@ -1324,7 +1125,6 @@ struct ChatTranscript: Codable, Sendable {
                 reasoning += text
             } else if !text.isEmpty {
                 if let id = streamingMessageID {
-                    // 优先用缓存下标；下标失效（数组被重建）时才回退线性查找。
                     if let cached = streamingMessageIndex, cached >= 0, cached < messages.count,
                        messages[cached].id == id {
                         appendStreamingText(text, at: cached)
@@ -1362,9 +1162,6 @@ struct ChatTranscript: Codable, Sendable {
             if let id = explicitID {
                 index = tools.firstIndex(where: { $0.id == id })
             } else if complete {
-                // Without an explicit id, a name is only safe when it identifies
-                // one unresolved call. Never guess the most recent same-name
-                // tool; completed and historical calls remain untouched.
                 let candidates = tools.indices.filter {
                     tools[$0].name == name && !tools[$0].done
                 }
@@ -1382,16 +1179,6 @@ struct ChatTranscript: Codable, Sendable {
                 tools[index].done = tools[index].done || complete
                 tools[index].isError = tools[index].isError || (payload["is_error"] as? Bool ?? false)
             } else {
-                // 锚点决定这组工具在时间线里的位置。
-                //
-                // 原来一律用 `messages.last?.id`。这在「工具跑在回答之前」时没问题，
-                // 但流式里 `tool` 帧到达时通常已经有一段文本落地，`messages.last`
-                // 就是**那段正文**——工具于是被挂在回答后面，一轮写完时时间线底部
-                // 残留一行「已完成 N 项操作」。
-                //
-                // 工具的语义是「这一轮里发生的事」，应当排在本轮用户消息之后、
-                // 回答正文之前。所以优先锚到最后一条 **user** 消息；只有本轮没有
-                // user 消息（续跑、恢复等）时才退回最后一条消息。
                 let anchor = messages.last(where: { $0.role == "user" })?.id ?? messages.last?.id
                 tools.append(ChatTool(id: explicitID ?? "stream-tool:\(UUID().uuidString)", name: name,
                                       args: args, result: displayValue(payload["preview"]), done: complete,
@@ -1399,9 +1186,6 @@ struct ChatTranscript: Codable, Sendable {
                                       afterMessageID: anchor))
             }
         case "replay_truncated":
-            // A lost SSE replay window is a recovery hint, not a Run failure.
-            // Preserve any already-rendered assistant text and pending approval
-            // notice until scoped GET proves the actual terminal state.
             if notice == nil {
                 notice = "暂时无法接续这次回复，请同步消息。"
             }
@@ -1439,8 +1223,6 @@ struct ChatTranscript: Codable, Sendable {
             }
             if frame.event == "stream_end",
                let payload = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any] {
-                // done 才带 messages，但不代表只有 done 能带计数：只发收尾帧的
-                // 后端（网关 runs）没有快照可用，计数只能从这里拿。
                 if let counters = payload["usage"] as? [String: Any] {
                     usage = ChatUsage(fields: counters)
                 }
@@ -1453,13 +1235,9 @@ struct ChatTranscript: Codable, Sendable {
                     appendNotice(.workLimit, "本轮已到服务端预算上限，回复到此为止。", id: frame.id)
                 } else if let status = payload["status"] as? String,
                           status.lowercased() == "unknown" {
-                    // 服务端没给明确的 completed 布尔：不能宣称正常完成，
-                    // 给一条中性提示，让用户知道这轮可能不完整。
                     appendNotice(.failed, "服务端未返回明确的完成状态，本轮可能不完整。", id: frame.id)
                 }
             }
-            // 任何终态都要清掉流式游标：网关用 stream_end 收尾，只清 done 会让
-            // 下一轮的增量继续追加到上一轮那条消息上。
             streamingMessageID = nil
             streamingMessageIndex = nil
             terminal = true
@@ -1478,10 +1256,6 @@ struct ChatTranscript: Codable, Sendable {
         }
     }
 
-    /// Adopt a content-only update after another owner has proven the entire
-    /// structure unchanged. Archive insertion can make this transcript's row
-    /// count differ from the live source, so the caller guarantees structural
-    /// identity and this method verifies the visible tail.
     mutating func adoptTailOnly(from source: ChatTranscript) -> Bool {
         guard let current = messages.last,
               let incoming = source.messages.last,
@@ -1503,8 +1277,6 @@ struct ChatTranscript: Codable, Sendable {
         return true
     }
 
-    /// 终态帧只会进来一次（`terminal` 置位后 apply 直接短路），所以这里 append 天然去重；
-    /// id 用帧 id 兜底，重连续传不会重复加行。
     private mutating func appendNotice(_ kind: ChatNoticeKind, _ message: String, id: String?) {
         notices.append(ChatNotice(id: id ?? "notice-\(kind.rawValue)-\(UUID().uuidString)",
                                   kind: kind, message: message,
@@ -1517,24 +1289,16 @@ struct ChatTranscript: Codable, Sendable {
         messages[index].content += text
     }
 
-    /// 用户主动停止：不经 SSE 帧，由 `stop()` 直接调用。
-    /// 同一轮只记一条，重复调用不会叠加。
     mutating func appendStopNotice() {
         guard !notices.contains(where: { $0.kind == .stopped }) else { return }
         appendNotice(.stopped, "你已停止本轮回复。", id: nil)
     }
 }
 
-/// 传输进度。放在这里而不是 `AttachmentModels.swift`：`HermesBackend` 与
-/// `GatewayTransport` 的签名都要用它，而 `gatewaybackend` / `appstate`
-/// 两个套件编译那两个协议却**不**编译 `AttachmentModels.swift`——放在附件文件里
-/// 会让这两个套件报 `cannot find type 'AttachmentTransferProgress' in scope`。
 struct AttachmentTransferProgress: Sendable, Equatable {
     let receivedBytes: Int
     let expectedBytes: Int?
 
-    /// `nil` 表示不知道总量（chunked / 服务端未给 Content-Length）。
-    /// 这时不要编百分比——编出来的进度条会在中途乱跳，比不显示更糟。
     var fraction: Double? {
         guard let expectedBytes else { return nil }
         guard expectedBytes > 0 else { return 1 }
@@ -1542,12 +1306,6 @@ struct AttachmentTransferProgress: Sendable, Equatable {
     }
 }
 
-/// 上传请求体的字节级进度。
-///
-/// 上传此前完全没有进度：`URLSession.data(for:)` 只给最终 `Data`，
-/// 于是界面只能写「正在上传…」。改用 `uploadTask` + 会话级 delegate 后
-/// 能拿到 `didSendBodyData`，但 delegate 是整个 session 共享的，
-/// 并发上传必须按 `taskIdentifier` 分发，否则两个附件的进度会互相覆盖。
 final class AttachmentUploadProgressRelay: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var handlers: [Int: @Sendable (AttachmentTransferProgress) -> Void] = [:]
@@ -1577,15 +1335,12 @@ final class AttachmentUploadProgressRelay: NSObject, URLSessionTaskDelegate, @un
         let fallback = expected[task.taskIdentifier]
         lock.unlock()
         guard let handler else { return }
-        // 系统给的 expected 有时是 -1（chunked）；退回请求体长度。
         let total = totalBytesExpectedToSend > 0 ? Int(totalBytesExpectedToSend) : fallback
         handler(AttachmentTransferProgress(receivedBytes: Int(totalBytesSent), expectedBytes: total))
     }
 }
 
-/// 带进度的一次 Gateway 上传：发请求体、报字节进度、等待响应。
 enum AttachmentUploadTransport {
-    /// Cancellation can arrive before the manually created URLSession task exists.
     private final class UploadCancellation: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
@@ -1605,7 +1360,6 @@ enum AttachmentUploadTransport {
         }
     }
 
-    /// - Returns: 响应体与 HTTP 状态。
     static func send(_ request: URLRequest,
                      session: URLSession,
                      relay: AttachmentUploadProgressRelay,
@@ -1633,8 +1387,6 @@ enum AttachmentUploadTransport {
         }
     }
 
-    /// 每个任务一个 box：`URLSessionTask.delegate` 是任务级的，
-    /// 既拿到了字节回调，也不会与共享 session 的其他请求串扰。
     private final class UploadCompletion: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private let relay: AttachmentUploadProgressRelay
         private let task: URLSessionDataTask
@@ -1656,7 +1408,6 @@ enum AttachmentUploadTransport {
             take()?.resume(throwing: CancellationError())
         }
 
-        // An upload's per-task delegate must refuse 30x before any Bearer/body redirect.
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest,
@@ -1703,9 +1454,6 @@ enum AttachmentUploadTransport {
             } else if let http {
                 continuation.resume(returning: (payload, http))
             } else {
-                // 用 URLError 而不是附件层的错误类型：ChatCore 是零依赖基座，
-                // 被 core/sessionops 等不编译附件模型的套件共享，引用
-                // `AttachmentError` 会让那些套件直接编译失败。
                 continuation.resume(throwing: URLError(.badServerResponse))
             }
         }

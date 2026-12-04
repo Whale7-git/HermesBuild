@@ -1,9 +1,6 @@
 import Foundation
 import UIKit
 
-/// Recycled message hosts may ask Textual to parse the same finished reply again.
-/// Cache the document, rather than its view/layout, so font size and appearance
-/// continue to resolve from the current environment.
 @MainActor
 enum ChatMarkdownParser {
     static var cacheGeneration: UInt64 { ChatMarkdownCache.shared.generation }
@@ -58,8 +55,6 @@ private final class ChatMarkdownCache: NSObject {
         if let old = entries.removeValue(forKey: input) { totalCost -= old.cost }
         let sourceBytes = input.utf8.count
         guard sourceBytes <= entryCostLimit / 2 else { return }
-        // This is an estimate, not a claim about Foundation's allocation sizes.
-        // Include keys, output text and attribute runs, with a strict entry cap.
         let cost = sourceBytes * 2 + document.characters.count * 2 + document.runs.count * 256
         guard cost <= entryCostLimit else { return }
         while entries.count >= countLimit || totalCost + cost > costLimit {

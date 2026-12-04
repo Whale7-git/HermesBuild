@@ -3,8 +3,6 @@ import Foundation
 import Combine
 #endif
 
-/// iOS 18 scroll events converted into a platform-independent ownership
-/// contract, so gesture, momentum and refresh ordering can be tested offline.
 enum UnifiedBrowserScrollEvent {
     case interacting
     case decelerating
@@ -15,15 +13,12 @@ struct UnifiedBrowserScrollOwnership {
     private(set) var userOwnsScroll = false
     private(set) var deferredReconcile = false
 
-    /// An in-progress user drag and its momentum share ownership. Only the
-    /// final idle transition releases it and requests deferred reconciliation.
     mutating func receive(_ event: UnifiedBrowserScrollEvent) -> Bool {
         switch event {
         case .interacting:
             userOwnsScroll = true
             return false
         case .decelerating:
-            // Momentum remains user-owned only if there was an actual drag.
             return false
         case .idle:
             let flush = userOwnsScroll && deferredReconcile
@@ -33,7 +28,6 @@ struct UnifiedBrowserScrollOwnership {
         }
     }
 
-    /// A list or evidence refresh must not take offset ownership mid-gesture.
     mutating func datasetChanged() -> Bool {
         guard userOwnsScroll else { return true }
         deferredReconcile = true
@@ -46,8 +40,6 @@ struct UnifiedBrowserScrollOwnership {
     }
 }
 
-/// A read-only fallback for a missing browser target. Session and task
-/// bookmarks remain independent and failed hosts are not treated as deletion.
 enum UnifiedBrowserScrollPolicy {
     static func onFailedSource(_ anchor: String,
                                failures: Set<UnifiedSessionIdentity>) -> Bool {
@@ -66,12 +58,6 @@ enum UnifiedBrowserScrollPolicy {
                           retainedSourceIDs: Set<String> = []) -> String? {
         guard let anchor else { return nil }
         if available.contains(anchor) { return anchor }
-        // The snapshot may be partially resolved: never replace a bookmark
-        // from a failed host with an unrelated successful host's row. A later
-        // successful host-specific retry can legitimately retire it.
-        // A task can drop out of the derived task list when its evidence
-        // expires even though its underlying session remains present. Preserve
-        // the bookmark instead of falsely treating this as session deletion.
         guard resolved, !onFailedSource(anchor, failures: failedSources),
               !retainedSourceIDs.contains(anchor) else {
             return anchor
@@ -81,15 +67,11 @@ enum UnifiedBrowserScrollPolicy {
     }
 }
 
-/// All three values must match before a cross-instance result can navigate.
-/// A Session ID alone is not globally unique, even between two Gateway hosts.
 struct UnifiedSessionIdentity: Hashable {
     let instanceID: UUID
     let endpointIdentity: String
     let accountScope: String
 
-    /// Identical length-prefixed identity used in every row ID.
-    /// Prefix matching is unambiguous even with unusual endpoint URLs.
     var recordIDPrefix: String {
         [instanceID.uuidString, endpointIdentity, accountScope]
             .map { "\($0.utf8.count):\($0)" }.joined()
@@ -109,7 +91,6 @@ struct UnifiedSessionRecord: Identifiable {
     let matchedFullBody: Bool
 
     var id: String {
-        // Preserve the existing identity format exactly.
         let sessionID = session.sessionId
         return identity.recordIDPrefix + "\(sessionID.utf8.count):\(sessionID)"
     }
@@ -118,27 +99,18 @@ struct UnifiedSessionRecord: Identifiable {
 struct UnifiedSessionSource {
     let identity: UnifiedSessionIdentity
     let instanceName: String
-    /// Snapshot from the existing per-account list cache, never an unscoped cache.
     let cached: [SessionSummary]?
     let load: @MainActor () async throws -> [SessionSummary]
-    /// Only provided for a backend that genuinely supports server full-body search.
     let searchFullBody: (@MainActor (String) async throws -> [SessionSearchHit])?
-    /// AppState's last successful scoped list read. Nonempty full-body searches
-    /// are never treated as already resolved by this timestamp.
     var cachedAt: Date? = nil
 }
 
-/// Scoped, display-only discovery. A full refresh owns one generation and
-/// coalesces equivalent requests; a host-specific retry only touches that host.
-/// Sliding-window scheduling keeps three GET/search calls in flight at most.
 @MainActor
 final class UnifiedSessionModel: ObservableObject {
     @Published private(set) var records: [UnifiedSessionRecord] = []
     @Published private(set) var failures: [UnifiedSessionIdentity: String] = [:]
     @Published private(set) var loading: Set<UnifiedSessionIdentity> = []
 
-    /// A positive, per-host deadline applies to BOTH WebUI full-body searches
-    /// and Gateway list reads. The transport must honor Swift task cancellation.
     private let hostTimeoutNanoseconds: UInt64
 
     init(hostTimeoutNanoseconds: UInt64 = 20_000_000_000) {
@@ -165,9 +137,6 @@ final class UnifiedSessionModel: ObservableObject {
     private var generation = UUID()
     private var requestKey: RequestKey?
     private var task: Task<Void, Never>?
-    /// Extra sources appended to an already running partial request are
-    /// consumed by that task's same three-host sliding window. A manual
-    /// "refresh all" therefore covers every host without duplicating GETs.
     private var pendingSources: [UnifiedSessionSource] = []
     private var scheduledIdentities: Set<UnifiedSessionIdentity> = []
     private var retries: [UnifiedSessionIdentity: Task<Void, Never>] = [:]
@@ -186,17 +155,12 @@ final class UnifiedSessionModel: ObservableObject {
         loading = []
     }
 
-    /// For automatic entry: serve scoped rows first, and fetch only sources
-    /// missing a fresh successful snapshot. The model is owned by RootView,
-    /// not the transient browser View; returning within TTL does no GET.
     @discardableResult
     func refreshIfNeeded(sources: [UnifiedSessionSource], query: String,
                          now: Date = Date(), maxAge: TimeInterval? = nil) -> Task<Void, Never>? {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = RequestKey(identities: sources.map(\.identity), query: term)
         if cachedKey != key {
-            // Cancel the previous query even when this new one is fully cached.
-            // Otherwise a stale completion can still publish in the new view.
             cancel()
             sections = [:]
             cachedKey = key
@@ -210,8 +174,6 @@ final class UnifiedSessionModel: ObservableObject {
                 } else if let rows = lastLists[source.identity] ?? source.cached {
                     sections[source.identity] = Self.localRows(source,
                                                                messages: rows, query: term)
-                    // The list timestamp only certifies the unfiltered list,
-                    // never the results of an earlier full-body search.
                     if term.isEmpty, let date = source.cachedAt,
                        lastSuccess[cacheKey] == nil {
                         lastSuccess[cacheKey] = date
@@ -233,11 +195,6 @@ final class UnifiedSessionModel: ObservableObject {
         return start(sources: sources, query: term, only: stale)
     }
 
-    /// All automatic, pull and menu refreshes call this same entry point.
-    /// Repeated requests for the same query + scoped sources JOIN the current
-    /// task, instead of cancelling it and opening duplicate network requests.
-    /// After completion an explicit refresh starts again, preserving visible
-    /// rows until their authoritative replacements arrive.
     @discardableResult
     func start(sources: [UnifiedSessionSource], query: String,
                only: Set<UnifiedSessionIdentity>? = nil) -> Task<Void, Never> {
@@ -245,9 +202,6 @@ final class UnifiedSessionModel: ObservableObject {
         let key = RequestKey(identities: sources.map(\.identity), query: term)
         let targets = sources.filter { only?.contains($0.identity) ?? true }
         if requestKey == key, let task {
-            // Existing automatic refresh may cover only the stale hosts.
-            // Upgrade its coverage when the user explicitly requests ALL,
-            // while letting the already requested GETs finish normally.
             let additions = targets.filter { !scheduledIdentities.contains($0.identity) }
             if !additions.isEmpty {
                 pendingSources.append(contentsOf: additions)
@@ -296,8 +250,6 @@ final class UnifiedSessionModel: ObservableObject {
                         break
                     }
                     self.accept(result, query: term)
-                    // The main actor may have appended more sources while
-                    // the current hosts were awaiting their network calls.
                     if !self.pendingSources.isEmpty {
                         let source = self.pendingSources.removeFirst()
                         group.addTask { @MainActor in
@@ -316,16 +268,12 @@ final class UnifiedSessionModel: ObservableObject {
         return running
     }
 
-    /// Timestamp of the last successful FULL list read for this exact scope.
-    /// Search results do not certify task status; failed reads never advance it.
     func lastSuccessfulListRefresh(for identity: UnifiedSessionIdentity) -> Date? {
         lastSuccess[CacheKey(identity: identity, query: "")]
     }
 
     func waitForRefresh() async { await task?.value }
 
-    /// Adopt only a successful active-host list refresh already performed by
-    /// AppState (e.g. a Gateway run-state event). No duplicate GET.
     func adoptActiveList(identity: UnifiedSessionIdentity, instanceName: String,
                          rows: [SessionSummary], refreshedAt: Date?) {
         guard cachedKey?.query == "",
@@ -338,8 +286,6 @@ final class UnifiedSessionModel: ObservableObject {
                 lastSuccess[key] = refreshedAt
             }
         }
-        // A successful unchanged GET still advances freshness; don't
-        // unnecessarily publish/re-sort the list when rows are identical.
         guard previous != rows else { return }
         lastLists[identity] = rows
         let local = rows.filter { $0.archived != true }.map { summary in
@@ -353,14 +299,8 @@ final class UnifiedSessionModel: ObservableObject {
         publish()
     }
 
-    /// Retry exactly one failed source. Other hosts' loading flags, rows and
-    /// search results are never cleared or fetched again by this action.
     func retry(source: UnifiedSessionSource, query: String) async {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Leaving the browser cancels its GET and clears requestKey, but a
-        // fresh cached view can legitimately preserve a failed-host badge.
-        // Retry belongs to the visible snapshot's FULL identity, not merely
-        // the most recent in-flight task.
         guard let key = cachedKey, key.query == term,
               key.identities.contains(source.identity) else { return }
         if loading.contains(source.identity) {
@@ -371,7 +311,6 @@ final class UnifiedSessionModel: ObservableObject {
         let ticket = generation
         loading.insert(source.identity)
         failures.removeValue(forKey: source.identity)
-        // Capture the immutable budget before the weak-self task begins.
         let timeout = hostTimeoutNanoseconds
         let run = Task { [weak self] in
             let result = await Self.loadOutcome(source, query: term, timeout: timeout)
@@ -390,11 +329,6 @@ final class UnifiedSessionModel: ObservableObject {
         let error: String?
     }
 
-    /// A TaskGroup always awaits its children on scope exit, even after a
-    /// timeout child wins. A network client that ignores cancellation can
-    /// therefore pin one of the browser's three host slots indefinitely.
-    /// The one-shot gate below returns by deadline while still cancelling
-    /// the losing underlying GET. A late result has NO route to publishing.
     private final class OutcomeGate {
         let identity: UnifiedSessionIdentity
         private var continuation: CheckedContinuation<Outcome, Never>?
@@ -489,8 +423,6 @@ final class UnifiedSessionModel: ObservableObject {
         publish()
     }
 
-    /// Bound search cache growth even when users explore many keywords.
-    /// Retain the newest query groups, always keyed by full scoped identity.
     private func trimCachedQueries() {
         let newest = Dictionary(grouping: lastSuccess, by: { $0.key.query })
             .mapValues { values in values.map(\.value).max() ?? .distantPast }

@@ -1,14 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// An immutable snapshot so streaming/row recycling cannot move the selection.
 struct MessageSelectionText: Identifiable {
     let id = UUID()
     let text: String
 }
 
-/// Native text selection remains available independently of rich-text overlays.
-/// Markdown source is preserved, including code and URLs, for exact copying.
 struct MessageTextSelectionSheet: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
@@ -44,8 +41,6 @@ private struct SelectableMessageTextView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: MessageSelectionController, context: Context) {
-        // The sheet identity owns an immutable snapshot. Do not reassign text
-        // or select again on streaming updates, rotation or toolbar updates.
     }
 }
 
@@ -77,9 +72,6 @@ private final class MessageSelectionController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        // Run after the sheet is actually on screen, rather than racing its
-        // presentation with an arbitrary delay. UIKit owns word boundaries,
-        // selection handles and the edit menu. Noneditable text cannot type.
         guard !didStartSelection, !source.isEmpty else { return }
         didStartSelection = true
         textView.selectedRange = NSRange(location: 0, length: 0)

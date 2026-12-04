@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import Photos
 import UniformTypeIdentifiers
 
 struct ImageGalleryEntry: Identifiable {
@@ -8,8 +9,6 @@ struct ImageGalleryEntry: Identifiable {
     let title: String
 }
 
-/// One pager and navigation treatment for sent images and composer previews.
-/// Only its selected page is allowed to fetch/decode image content.
 struct ImageGallery<Content: View>: View {
     private let entries: [ImageGalleryEntry]
     private let content: (ImageGalleryEntry, Bool) -> Content
@@ -53,8 +52,6 @@ struct ImageGallery<Content: View>: View {
     }
 }
 
-/// The actual system share controller retains the lease independently of its
-/// source row. File cleanup happens only after the final owner goes away.
 struct SharedTemporaryFile: Identifiable {
     let id = UUID()
     let url: URL
@@ -63,9 +60,6 @@ struct SharedTemporaryFile: Identifiable {
         self.url = url
         lifetime = AttachmentPresentationLifetime {
             AttachmentDownloadFiles.remove(url)
-            // Reply sharing creates a unique containing directory. Remove the
-            // empty parent after the file lease ends; downloaded attachment
-            // directories are shared and remain untouched.
             let parent = url.deletingLastPathComponent()
             if parent.lastPathComponent.hasPrefix("HermesReply-") {
                 try? FileManager.default.removeItem(at: parent)
@@ -78,7 +72,6 @@ struct ImagePreviewActions: View {
     let saved: Bool
     let saving: Bool
     let sharing: Bool
-    /// The saved asset may be a downsampled preview when original bytes failed.
     var savedLabel: String = "已保存到相册"
     let save: () -> Void
     let share: () -> Void
@@ -111,6 +104,82 @@ struct ImagePreviewActions: View {
     }
 }
 
+@MainActor
+final class ImageOriginalSaver: ObservableObject {
+    @Published private(set) var saved = false
+    @Published private(set) var saving = false
+    @Published private(set) var notice: String?
+    @Published var error: String?
+    private var task: Task<Void, Never>?
+    private var generation: UInt64 = 0
+
+    deinit { task?.cancel() }
+
+    func save(displayed: UIImage, loadOriginal: @escaping @MainActor () async -> Data?) {
+        guard !saving, !saved else { return }
+        generation &+= 1
+        let token = generation
+        saving = true
+        error = nil
+        notice = nil
+        task = Task { [weak self] in
+            do {
+                var permission = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+                if permission == .notDetermined {
+                    permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                }
+                try Task.checkCancellation()
+                guard permission == .authorized || permission == .limited else {
+                    throw NSError(domain: "HermesPhotoSave", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey:
+                            "没有添加到相册的权限，请在系统设置中允许 Hermes 添加照片后重试。"])
+                }
+                let original = await loadOriginal()
+                try Task.checkCancellation()
+                let savedOriginal = original.map { !$0.isEmpty } ?? false
+                try await PHPhotoLibrary.shared().performChanges {
+                    guard savedOriginal, let original else {
+                        PHAssetChangeRequest.creationRequestForAsset(from: displayed)
+                        return
+                    }
+                    let request = PHAssetCreationRequest.forAsset()
+                    let options = PHAssetResourceCreationOptions()
+                    options.uniformTypeIdentifier =
+                        Self.uniformTypeIdentifier(for: original) ?? "public.image"
+                    request.addResource(with: .photo, data: original, options: options)
+                }
+                try Task.checkCancellation()
+                guard let self, token == self.generation else { return }
+                self.saved = true
+                self.notice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
+                UIAccessibility.post(notification: .announcement, argument: self.notice)
+            } catch is CancellationError {
+            } catch {
+                guard let self, token == self.generation, !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+            }
+            if let self, token == self.generation {
+                self.saving = false
+                self.task = nil
+            }
+        }
+    }
+
+    func cancel() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
+        saving = false
+    }
+
+    nonisolated private static func uniformTypeIdentifier(for data: Data) -> String? {
+        guard let source = CGImageSourceCreateWithData(
+                  data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let type = CGImageSourceGetType(source) else { return nil }
+        return type as String
+    }
+}
+
 @MainActor final class ImageOriginalShare: ObservableObject {
     @Published var file: SharedTemporaryFile?
     @Published private(set) var preparing = false
@@ -120,9 +189,6 @@ struct ImagePreviewActions: View {
 
     deinit { task?.cancel() }
 
-    /// 闭包必须弱捕获 self：`task` 是实例属性，强捕获会形成
-    /// `self -> task -> self` 的环，对象永不释放、`deinit` 永不执行，
-    /// 取消也就不会发生。
     func prepare(name: String, load: @escaping @MainActor () async throws -> Data) {
         guard !preparing, file == nil else { return }
         generation &+= 1
@@ -157,7 +223,6 @@ struct ImagePreviewActions: View {
         generation &+= 1
         task?.cancel(); task = nil
         preparing = false
-        // Do not remove a file still presented by a share extension.
     }
 
     nonisolated private static func stage(_ data: Data, name: String) throws -> URL {
