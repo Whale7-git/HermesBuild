@@ -12,23 +12,8 @@ final class RuntimeLogRecorder {
     enum Level: String, Codable, CaseIterable {
         case debug, info, warning, error
 
-        var rank: Int {
-            switch self {
-            case .debug: return 0
-            case .info: return 1
-            case .warning: return 2
-            case .error: return 3
-            }
-        }
-
-        var marker: String {
-            switch self {
-            case .debug: return "D"
-            case .info: return "I"
-            case .warning: return "W"
-            case .error: return "E"
-            }
-        }
+        var rank: Int { Self.allCases.firstIndex(of: self)! }
+        var marker: String { String(rawValue.prefix(1)).uppercased() }
     }
 
     struct Entry: Codable {
@@ -52,12 +37,13 @@ final class RuntimeLogRecorder {
     private static let maxMessageBytes = 2048
     private static let summaryLimit = 20
 
-    private var buffers: [String: RuntimeLogBuffer<Entry>] = [:]
-    private var generations: [String: UInt64] = [:]
-    private var scopes: [String: RuntimeLogScope] = [:]
+    private struct ScopeState {
+        var scope: RuntimeLogScope; var buffer: RuntimeLogBuffer<Entry>
+        var generation: UInt64; var lastUsed: UInt64; var label: String
+    }
+
+    private var states: [String: ScopeState] = [:]
     private var nextGeneration: UInt64 = 0
-    private var lastUsed: [String: UInt64] = [:]
-    private var labels: [String: String] = [:]
     private var clock: UInt64 = 0
     private var activeToken: RuntimeLogToken?
     private var appScopeKey: String?
@@ -83,12 +69,11 @@ final class RuntimeLogRecorder {
         let key = scope.key
         nextGeneration &+= 1
         let next = nextGeneration
-        generations[key] = next
-        scopes[key] = scope
-        if buffers[key] == nil {
-            buffers[key] = RuntimeLogBuffer<Entry>(capacity: Self.capacity)
-        }
-        labels[key] = label.isEmpty ? Self.fallbackLabel(scope) : label
+        let state = ScopeState(scope: scope,
+            buffer: states[key]?.buffer ?? RuntimeLogBuffer<Entry>(capacity: Self.capacity),
+            generation: next, lastUsed: states[key]?.lastUsed ?? 0,
+            label: label.isEmpty ? Self.fallbackLabel(scope) : label)
+        states[key] = state
         touch(key)
         let token = RuntimeLogToken(scope: scope, generation: next)
         activeToken = token
@@ -100,18 +85,21 @@ final class RuntimeLogRecorder {
     func configureAppScope(instanceID: String, accountScope: String) -> RuntimeLogToken {
         let scope = RuntimeLogScope(instanceID: instanceID, accountScope: accountScope, sessionID: "")
         let key = scope.key
-        if buffers[key] == nil {
-            buffers[key] = RuntimeLogBuffer<Entry>(capacity: Self.capacity)
+        if states[key] == nil {
             nextGeneration &+= 1
-            generations[key] = nextGeneration
-            labels[key] = "应用"
+            states[key] = ScopeState(scope: scope,
+                buffer: RuntimeLogBuffer<Entry>(capacity: Self.capacity),
+                generation: nextGeneration, lastUsed: 0,
+                label: "应用")
+        } else if var state = states[key] {
+            state.scope = scope
+            states[key] = state
         }
-        scopes[key] = scope
         appScopeKey = key
         if let activeToken, !sameAccount(activeToken.scope, scope) { self.activeToken = nil }
         touch(key)
         pruneScopes()
-        return RuntimeLogToken(scope: scope, generation: generations[key] ?? 1)
+        return RuntimeLogToken(scope: scope, generation: states[key]!.generation)
     }
 
     func recordApp(_ level: Level, _ tag: String, _ message: String) {
@@ -139,9 +127,9 @@ final class RuntimeLogRecorder {
             level: level.rawValue,
             tag: Self.sanitize(tag, limit: 64),
             message: Self.sanitize(message, limit: Self.maxMessageBytes))
-        var buffer = buffers[key] ?? RuntimeLogBuffer<Entry>(capacity: Self.capacity)
-        buffer.append(entry)
-        buffers[key] = buffer
+        guard var state = states[key] else { return }
+        state.buffer.append(entry)
+        states[key] = state
         touch(key)
     }
 
@@ -151,19 +139,16 @@ final class RuntimeLogRecorder {
     }
 
     func snapshot(scopeKey: String) -> String {
-        guard buffers[scopeKey] != nil, canRead(scopeKey) else { return "" }
+        guard states[scopeKey] != nil, canRead(scopeKey) else { return "" }
         return lines(forKey: scopeKey)
     }
 
     func recentScopes() -> [ScopeSummary] {
-        buffers.compactMap { key, buffer -> ScopeSummary? in
-            guard !buffer.elements.isEmpty, canRead(key) else { return nil }
+        states.compactMap { key, state -> ScopeSummary? in
+            guard !state.buffer.elements.isEmpty, canRead(key) else { return nil }
             let isApp = key == appScopeKey
-            return ScopeSummary(key: key,
-                                label: labels[key] ?? "未命名",
-                                isApp: isApp,
-                                entryCount: buffer.elements.count,
-                                lastUsed: lastUsed[key] ?? 0)
+            return ScopeSummary(key: key, label: state.label, isApp: isApp,
+                                entryCount: state.buffer.elements.count, lastUsed: state.lastUsed)
         }
         .sorted { lhs, rhs in
             if lhs.isApp != rhs.isApp { return lhs.isApp }
@@ -178,7 +163,7 @@ final class RuntimeLogRecorder {
     }
 
     func export(scopeKey: String) -> (filename: String, text: String)? {
-        guard buffers[scopeKey] != nil, canRead(scopeKey) else { return nil }
+        guard states[scopeKey] != nil, canRead(scopeKey) else { return nil }
         let body = lines(forKey: scopeKey)
         guard !body.isEmpty else { return nil }
         let summary = problemSummary(forKey: scopeKey)
@@ -189,14 +174,13 @@ final class RuntimeLogRecorder {
     }
 
     private func problemSummary(forKey key: String) -> String {
-        let problems = (buffers[key]?.elements ?? [])
+        let problems = (states[key]?.buffer.elements ?? [])
             .filter { ($0.level == Level.warning.rawValue || $0.level == Level.error.rawValue) }
         guard !problems.isEmpty else { return "" }
         let recent = problems.suffix(Self.summaryLimit).reversed()
         var out = "== 问题摘要（\(problems.count) 条，最近 \(recent.count) 条）=="
         for entry in recent {
-            let level = Level(rawValue: entry.level) ?? .info
-            out += "\n[\(entry.time)] \(level.marker) \(entry.tag) \(entry.message)"
+            out += "\n" + Self.line(entry)
         }
         return out
     }
@@ -207,8 +191,8 @@ final class RuntimeLogRecorder {
             var latest = ""
         }
         var buckets: [String: Bucket] = [:]
-        for (key, buffer) in buffers where canRead(key) {
-            for entry in buffer.elements {
+        for (key, state) in states where canRead(key) {
+            for entry in state.buffer.elements {
                 guard entry.level == Level.warning.rawValue || entry.level == Level.error.rawValue else {
                     continue
                 }
@@ -244,12 +228,12 @@ final class RuntimeLogRecorder {
     }
 
     private func lines(forKey key: String) -> String {
-        (buffers[key]?.elements ?? [])
-            .map { entry in
-                let level = Level(rawValue: entry.level) ?? .info
-                return "[\(entry.time)] \(level.marker) \(entry.tag) \(entry.message)"
-            }
-            .joined(separator: "\n")
+        (states[key]?.buffer.elements ?? []).map(Self.line).joined(separator: "\n")
+    }
+
+    private static func line(_ entry: Entry) -> String {
+        let level = Level(rawValue: entry.level) ?? .info
+        return "[\(entry.time)] \(level.marker) \(entry.tag) \(entry.message)"
     }
 
     // MARK: - 本地留底（无自动上报）
@@ -272,7 +256,7 @@ final class RuntimeLogRecorder {
     func localDirectory() -> URL { localFile }
 
     func localSnapshots() -> [URL] {
-        guard let appScopeKey, let account = scopes[appScopeKey] else { return [] }
+        guard let appScopeKey, let account = states[appScopeKey]?.scope else { return [] }
         let manager = FileManager.default
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .contentModificationDateKey, .fileSizeKey]
         let items = (try? manager.contentsOfDirectory(at: localFile, includingPropertiesForKeys: Array(keys))) ?? []
@@ -292,10 +276,10 @@ final class RuntimeLogRecorder {
 
     // MARK: - 辅助
 
-    var scopeCount: Int { buffers.count }
+    var scopeCount: Int { states.count }
 
     private func isValid(_ token: RuntimeLogToken) -> Bool {
-        buffers[token.scope.key] != nil && generations[token.scope.key] == token.generation
+        states[token.scope.key]?.generation == token.generation
     }
 
     private func sameAccount(_ lhs: RuntimeLogScope, _ rhs: RuntimeLogScope) -> Bool {
@@ -303,28 +287,27 @@ final class RuntimeLogRecorder {
     }
 
     private func canRead(_ key: String) -> Bool {
-        guard let appScopeKey, let account = scopes[appScopeKey] else { return false }
-        guard let scope = scopes[key] else { return false }
+        guard let appScopeKey, let account = states[appScopeKey]?.scope else { return false }
+        guard let scope = states[key]?.scope else { return false }
         return sameAccount(account, scope)
     }
 
     private func touch(_ key: String) {
         clock &+= 1
-        lastUsed[key] = clock
+        guard var state = states[key] else { return }
+        state.lastUsed = clock
+        states[key] = state
     }
 
     private func pruneScopes() {
-        while buffers.count > Self.maxScopes {
+        while states.count > Self.maxScopes {
             var protected: Set<String> = []
             if let active = activeToken?.scope.key { protected.insert(active) }
             if let app = appScopeKey { protected.insert(app) }
-            let candidates = lastUsed.filter { !protected.contains($0.key) && buffers[$0.key] != nil }
-            guard let oldest = candidates.min(by: { $0.value < $1.value })?.key else { break }
-            buffers.removeValue(forKey: oldest)
-            lastUsed.removeValue(forKey: oldest)
-            generations.removeValue(forKey: oldest)
-            scopes.removeValue(forKey: oldest)
-            labels.removeValue(forKey: oldest)
+            let oldest = states.filter { !protected.contains($0.key) }
+                .min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key
+            guard let oldest else { break }
+            states.removeValue(forKey: oldest)
         }
     }
 

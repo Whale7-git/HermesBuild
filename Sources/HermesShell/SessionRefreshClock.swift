@@ -3,35 +3,26 @@ import Foundation
 final class SessionRefreshClock {
     private let defaults: UserDefaults
     private let lock = NSLock()
-    private var cache: [String: Date] = [:]
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
     func lastSuccess(scope: String) -> Date? {
         guard !scope.isEmpty else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        if let cached = cache[scope] { return cached }
+        lock.lock(); defer { lock.unlock() }
         let interval = defaults.double(forKey: key(scope))
         guard interval > 0 else { return nil }
-        let date = Date(timeIntervalSince1970: interval)
-        cache[scope] = date
-        return date
+        return Date(timeIntervalSince1970: interval)
     }
 
     func recordSuccess(scope: String, at date: Date = Date()) {
         guard !scope.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        cache[scope] = date
+        lock.lock(); defer { lock.unlock() }
         defaults.set(date.timeIntervalSince1970, forKey: key(scope))
     }
 
     func remove(scope: String) {
         guard !scope.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        cache.removeValue(forKey: scope)
+        lock.lock(); defer { lock.unlock() }
         defaults.removeObject(forKey: key(scope))
     }
 

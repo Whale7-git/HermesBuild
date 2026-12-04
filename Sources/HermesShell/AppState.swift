@@ -4,27 +4,23 @@ import SwiftUI
 #endif
 
 struct ArchiveUndoTarget: Identifiable, Equatable {
-    let sessionID: String
-    let title: String
+    let sessionID, title: String
     var id: String { sessionID }
 }
 
 struct BatchActionResult: Equatable {
-    let succeeded: Int
-    let failed: Int
+    let succeeded, failed: Int
     var isFullSuccess: Bool { failed == 0 }
 }
 
 struct SessionRefreshPolicy: Equatable {
     let totalTimeout: TimeInterval
-
     static let standard = SessionRefreshPolicy(totalTimeout: 45)
 }
 
 struct ForegroundListRefreshPolicy {
     static let freshnessWindow: TimeInterval = 12
     static let attemptCooldown: TimeInterval = 12
-
     private(set) var attemptScope: String?
     private(set) var attemptedAt: Date?
 
@@ -52,9 +48,7 @@ enum SessionRefreshLoader {
     static func load(api: GatewayBackend, policy: SessionRefreshPolicy) async throws -> [SessionSummary] {
         let timeoutNanoseconds = UInt64(max(0.001, policy.totalTimeout) * 1_000_000_000)
         return try await withThrowingTaskGroup(of: [SessionSummary].self) { group in
-            group.addTask { @MainActor in
-                return try await api.sessions()
-            }
+            group.addTask { @MainActor in return try await api.sessions() }
             group.addTask {
                 try await Task.sleep(nanoseconds: timeoutNanoseconds)
                 throw SessionRefreshTimeout()
@@ -71,30 +65,23 @@ final class AppState: ObservableObject {
     @Published var instances: [HermesInstance]
     @Published var activeIndex: Int
     @Published var sessions: [SessionSummary] = [] {
-        didSet { taskDerivedDirty = true; visibleTasksDirty = true }
+        didSet { invalidateTaskCache() }
     }
     @Published var loadingSessions = false
     @Published private(set) var hasLoadedSessions = false
-    private var sessionListCache: [String: [SessionSummary]] = [:]
-    private var sessionListCacheOrder: [String] = []
-    private let sessionListCacheLimit = 8
-
-    private var sessionListScopeKey: String { historyInstanceID + "|" + historyAccountScope }
+    private var sessionListCache: [String: (rows: [SessionSummary], used: UInt64)] = [:]
+    private var sessionListClock: UInt64 = 0
 
     private func rememberSessionList(_ rows: [SessionSummary], scope: String) {
-        sessionListCache[scope] = rows
-        sessionListCacheOrder.removeAll { $0 == scope }
-        sessionListCacheOrder.append(scope)
-        while sessionListCacheOrder.count > sessionListCacheLimit {
-            let removed = sessionListCacheOrder.removeFirst()
-            sessionListCache.removeValue(forKey: removed)
+        sessionListClock &+= 1
+        sessionListCache[scope] = (rows, sessionListClock)
+        if sessionListCache.count > 8,
+           let oldest = sessionListCache.min(by: { $0.value.used < $1.value.used })?.key {
+            sessionListCache.removeValue(forKey: oldest)
         }
     }
 
-    private func forgetSessionList(scope: String) {
-        sessionListCache.removeValue(forKey: scope)
-        sessionListCacheOrder.removeAll { $0 == scope }
-    }
+    private func forgetSessionList(scope: String) { sessionListCache.removeValue(forKey: scope) }
     @Published var errorText: String?
     @Published private(set) var localCleanupWarning: String?
     @Published private(set) var sessionTaskPersistenceWarning: String?
@@ -111,24 +98,22 @@ final class AppState: ObservableObject {
         RuntimeLogRecorder.shared.recordApp(.error, "history-cleanup", "history cache cleanup incomplete failures=\(report.failed)")
     }
 
+    private func recordCleanupReport(_ report: StorageCleanupReport) {
+        recordCleanupResult(LocalStoreWriteResult(failure: report.localFailure))
+        recordHistoryCleanupResult(report.history)
+        if !report.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
+    }
+
     @discardableResult
     private func persistSessionTaskObservations(
-        _ values: [String: SessionTaskObservation],
-        instanceID: String,
-        accountScope: String
-   ) -> Bool {
+        _ values: [String: SessionTaskObservation], instanceID: String, accountScope: String) -> Bool {
         guard !damagedTaskStore else {
-            sessionTaskPersistenceWarning =
-                "任务状态存储损坏，已保留原始记录；请在侧栏明确清除损坏数据后重新同步。"
+            sessionTaskPersistenceWarning = "任务状态存储损坏，已保留原始记录；请在侧栏明确清除损坏数据后重新同步。"
             return false
         }
         let saved = SessionTaskStore.save(values, instanceID: instanceID, accountScope: accountScope)
-        if saved {
-            sessionTaskPersistenceWarning = nil
-            return true
-        }
-        sessionTaskPersistenceWarning =
-            "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新同步。"
+        if saved { sessionTaskPersistenceWarning = nil; return true }
+        sessionTaskPersistenceWarning = "任务状态暂时无法保存到设备；本次使用不受影响，重启后可能需要重新同步。"
         RuntimeLogRecorder.shared.recordApp(.error, "task-store", "task observation persistence failed")
         return false
     }
@@ -148,12 +133,11 @@ final class AppState: ObservableObject {
     @Published private(set) var lastArchiveUndo: [ArchiveUndoTarget] = []
     @Published private(set) var completedSessionIDs: Set<String> = []
     @Published private(set) var sessionTaskObservations: [String: SessionTaskObservation] = [:] {
-        didSet { taskDerivedDirty = true; visibleTasksDirty = true }
+        didSet { invalidateTaskCache() }
     }
-    private var taskDerivedDirty = true
-    private var visibleTasksDirty = true
+    private enum TaskCacheState { case invalid, summariesDirty, current }
+    private var taskCacheState = TaskCacheState.invalid
     private var visibleTasks: [SessionTaskSummary] = []
-    private var visibleByID: [String: SessionTaskSummary] = [:]
     private var visibleHomeAll = SessionHomeSections(sessions: [])
     private var visibleHomePinned = SessionHomeSections(sessions: [])
     private var visibleRevision: UInt64 = 0
@@ -286,10 +270,9 @@ final class AppState: ObservableObject {
     private var pendingRequestNotificationIDs: [String: Set<String>] = [:]
     private var requestTaskSignals: Set<SessionRequestSignalLedger.Key> = []
     @Published private(set) var taskAcknowledgements: [TaskAcknowledgement] = [] {
-        didSet { visibleTasksDirty = true }
+        didSet { invalidateTaskCache() }
     }
     @Published private(set) var taskAcknowledgementWarning: String?
-    private var taskAckDirty = true
     private var taskAckLoaded = false
     var pendingFork: (sessionID: String, plan: MessageForkPlan)?
     private var homeTurnClaim = HomeTurnClaim()
@@ -297,13 +280,9 @@ final class AppState: ObservableObject {
     @Published private(set) var homeSendError: String?
 
     func forkMessage(_ plan: MessageForkPlan, from sessionID: String) async {
-        guard !sessionActionBusy else { return }
-        lastArchiveUndo = []
-        let scope = actionScope
+        guard let scope = beginSessionAction() else { return }
         let requestAPI = api
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
+        defer { endSessionAction(scope) }
         do {
             let boundary = try await requestAPI.history(sessionID: sessionID, before: plan.keepCount + 1)
             guard isCurrent(scope) else { return }
@@ -336,6 +315,18 @@ final class AppState: ObservableObject {
 
     private func isCurrent(_ scope: ActionScope) -> Bool { scope == actionScope }
 
+    private func beginSessionAction(clearUndo: Bool = true) -> ActionScope? {
+        guard !sessionActionBusy else { return nil }
+        if clearUndo { lastArchiveUndo = [] }
+        sessionActionBusy = true
+        sessionActionError = nil
+        return actionScope
+    }
+
+    private func endSessionAction(_ scope: ActionScope) {
+        if isCurrent(scope) { sessionActionBusy = false }
+    }
+
     @Published var activeChangeToken = 0
     private var refreshGeneration = UUID()
     private var refreshTask: Task<Void, Never>?
@@ -363,64 +354,49 @@ final class AppState: ObservableObject {
 
     var currentSession: SessionSummary? {
         guard let currentSessionID else { return nil }
-        return sessions.first { $0.sessionId == currentSessionID }
-            ?? (openedSession?.sessionId == currentSessionID ? openedSession : nil)
+        return sessions.first { $0.sessionId == currentSessionID } ?? (openedSession?.sessionId == currentSessionID ? openedSession : nil)
             ?? SessionSummary.placeholder(id: currentSessionID)
     }
 
     private func prepareTaskDerivedState() {
-        guard taskDerivedDirty else { return }
+        guard taskCacheState == .invalid else { return }
         taskDerivedState.update(sessions: sessions, observations: sessionTaskObservations)
-        taskDerivedDirty = false
+        taskCacheState = .summariesDirty
     }
 
-    var sessionTaskSummaries: [SessionTaskSummary] {
-        prepareTaskDerivedState()
-        return taskDerivedState.summaries
-    }
+    private func invalidateTaskCache() { taskCacheState = .invalid }
+
+    var sessionTaskSummaries: [SessionTaskSummary] { prepareTaskDerivedState(); return taskDerivedState.summaries }
 
     private func prepareVisibleTasks() {
-        prepareTaskDerivedState()
         prepareTaskAcknowledgements()
-        guard visibleTasksDirty else { return }
+        prepareTaskDerivedState()
+        guard taskCacheState == .summariesDirty else { return }
         let nextVisible = SessionTaskCenter.filteringAcknowledged(
             taskDerivedState.summaries,
             observations: sessionTaskObservations,
             acknowledgements: taskAcknowledgements)
         let tasksChanged = nextVisible != visibleTasks
         visibleTasks = nextVisible
-        visibleByID = Dictionary(visibleTasks.map { ($0.sessionID, $0) },
-                                 uniquingKeysWith: { first, _ in first })
         visibleHomeAll = SessionHomeSections(sessions: sessions, taskSummaries: visibleTasks)
         visibleHomePinned = SessionHomeSections(
             sessions: sessions.filter { $0.pinned == true },
             taskSummaries: visibleTasks)
-        visibleTasksDirty = false
+        taskCacheState = .current
         if tasksChanged { visibleRevision &+= 1 }
     }
 
     func taskSummary(for sessionID: String) -> SessionTaskSummary? {
-        prepareVisibleTasks()
-        return visibleByID[sessionID]
+        prepareVisibleTasks(); return visibleTasks.first { $0.sessionID == sessionID }
     }
 
     func homeSections(pinnedOnly: Bool) -> SessionHomeSections {
-        prepareVisibleTasks()
-        return pinnedOnly ? visibleHomePinned : visibleHomeAll
+        prepareVisibleTasks(); return pinnedOnly ? visibleHomePinned : visibleHomeAll
     }
 
-    var taskSummaryRevision: UInt64 {
-        prepareVisibleTasks()
-        return visibleRevision
-    }
-    var taskDerivationCount: UInt64 {
-        prepareTaskDerivedState()
-        return taskDerivedState.derivationCount
-    }
-    var homePartitionBuildCount: UInt64 {
-        prepareTaskDerivedState()
-        return taskDerivedState.homeBuildCount
-    }
+    var taskSummaryRevision: UInt64 { prepareVisibleTasks(); return visibleRevision }
+    var taskDerivationCount: UInt64 { prepareTaskDerivedState(); return taskDerivedState.derivationCount }
+    var homePartitionBuildCount: UInt64 { prepareTaskDerivedState(); return taskDerivedState.homeBuildCount }
 
     func setSessionTaskSignals(_ signals: Set<SessionTaskSignal>, for sessionID: String) {
         let persisted = SessionTaskCenter.persistable(signals)
@@ -471,28 +447,23 @@ final class AppState: ObservableObject {
     func unifiedCachedSessions(for instance: HermesInstance) -> [SessionSummary]? {
         guard instances.contains(where: { $0.id == instance.id && $0.baseURL == instance.baseURL })
         else { return nil }
-        let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-        let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
         if active.id == instance.id && active.baseURL == instance.baseURL { return hasLoadedSessions ? sessions : nil }
-        return sessionListCache[endpoint + "|" + account]
+        return sessionListCache[Self.storageScope(for: instance).displayScope]?.rows
     }
 
     func unifiedCachedSessionDate(for instance: HermesInstance) -> Date? {
         guard instances.contains(where: { $0.id == instance.id && $0.baseURL == instance.baseURL })
         else { return nil }
-        let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-        let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
-        return sessionRefreshClock.lastSuccess(scope: endpoint + "|" + account)
+        return sessionRefreshClock.lastSuccess(scope: Self.storageScope(for: instance).displayScope)
     }
 
     func unifiedTaskObservations(for instance: HermesInstance) -> SessionTaskStore.LoadResult {
         guard instances.contains(where: {
             $0.id == instance.id && $0.baseURL == instance.baseURL
         }) else { return .missing }
-        let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-        let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
+        let scope = Self.storageScope(for: instance)
         if active.id == instance.id && active.baseURL == instance.baseURL { return damagedTaskStore ? .corrupt : .loaded(sessionTaskObservations) }
-        return SessionTaskStore.inspect(instanceID: endpoint, accountScope: account)
+        return SessionTaskStore.inspect(instanceID: scope.instanceID, accountScope: scope.accountScope)
     }
 
     @discardableResult
@@ -618,11 +589,7 @@ final class AppState: ObservableObject {
         dormantAdmission = admission
     }
 
-    func resetRequestTaskSignalIndex() { requestTaskSignals.removeAll() }
-
-    private var canSuppressNotificationForVisibleConversation: Bool { appIsActive && conversationIsVisible }
-
-    private var visibleNotificationSessionID: String? { canSuppressNotificationForVisibleConversation ? currentSessionID : nil }
+    private var visibleNotificationSessionID: String? { appIsActive && conversationIsVisible ? currentSessionID : nil }
 
     // MARK: - 模型目录
 
@@ -644,13 +611,9 @@ final class AppState: ObservableObject {
     }
 
     func setModel(_ option: ModelOption, for sessionID: String) async -> Bool {
-        guard !sessionActionBusy else { return false }
-        lastArchiveUndo = []
-        let scope = actionScope
+        guard let scope = beginSessionAction() else { return false }
         let requestAPI = api
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
+        defer { endSessionAction(scope) }
         do {
             try await requestAPI.setSessionModel(sessionID: sessionID, model: option.model, provider: option.providerID)
             guard isCurrent(scope), !Task.isCancelled else { return false }
@@ -675,18 +638,11 @@ final class AppState: ObservableObject {
 
     // MARK: - 会话操作
 
-    private func performSessionAction(
-        clearUndo: Bool = true,
-        operation: (GatewayBackend) async throws -> Void,
-        apply: () -> Void
-   ) async -> Bool {
-        guard !sessionActionBusy else { return false }
-        if clearUndo { lastArchiveUndo = [] }
-        let scope = actionScope
+    private func performSessionAction(clearUndo: Bool = true, operation: (GatewayBackend) async throws -> Void,
+                                      apply: () -> Void) async -> Bool {
+        guard let scope = beginSessionAction(clearUndo: clearUndo) else { return false }
         let requestAPI = api
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
+        defer { endSessionAction(scope) }
         do {
             try await operation(requestAPI)
             guard isCurrent(scope) else { return false }
@@ -704,35 +660,25 @@ final class AppState: ObservableObject {
     func rename(sessionID: String, title: String) async {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        _ = await performSessionAction {
-            try await $0.renameSession(sessionID: sessionID, title: trimmed)
-        } apply: {
+        _ = await performSessionAction { try await $0.renameSession(sessionID: sessionID, title: trimmed) } apply: {
             if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) { sessions[index] = sessions[index].withTitle(trimmed) }
             if openedSession?.sessionId == sessionID { openedSession = openedSession?.withTitle(trimmed) }
         }
     }
 
     func togglePin(sessionID: String) async {
-        let current = sessions.first { $0.sessionId == sessionID }
-        let next = !(current?.pinned ?? false)
-        _ = await performSessionAction {
-            try await $0.setSessionPinned(sessionID: sessionID, pinned: next)
-        } apply: {
+        let next = !(sessions.first { $0.sessionId == sessionID }?.pinned ?? false)
+        _ = await performSessionAction { try await $0.setSessionPinned(sessionID: sessionID, pinned: next) } apply: {
             if let index = sessions.firstIndex(where: { $0.sessionId == sessionID }) { sessions[index] = sessions[index].withPinned(next) }
         }
     }
 
     func archive(sessionID: String) async {
-        guard supportsArchive else {
-            sessionActionError = Self.archiveUnsupportedMessage
-            return
-        }
+        guard supportsArchive else { sessionActionError = Self.archiveUnsupportedMessage; return }
         let title = sessions.first { $0.sessionId == sessionID }?.displayTitle
             ?? (openedSession?.sessionId == sessionID ? openedSession?.displayTitle : nil)
             ?? "该会话"
-        _ = await performSessionAction {
-            try await $0.setSessionArchived(sessionID: sessionID, archived: true)
-        } apply: {
+        _ = await performSessionAction { try await $0.setSessionArchived(sessionID: sessionID, archived: true) } apply: {
             if currentSessionID == sessionID { currentSessionID = nil }
             sessions.removeAll { $0.sessionId == sessionID }
             dropTaskAcknowledgements(sessionID: sessionID)
@@ -741,9 +687,7 @@ final class AppState: ObservableObject {
     }
 
     func restore(sessionID: String) async {
-        let restored = await performSessionAction(clearUndo: false) {
-            try await $0.setSessionArchived(sessionID: sessionID, archived: false)
-        } apply: {
+        let restored = await performSessionAction(clearUndo: false) { try await $0.setSessionArchived(sessionID: sessionID, archived: false) } apply: {
             lastArchiveUndo.removeAll { $0.sessionID == sessionID }
         }
         if restored { await refresh() }
@@ -751,12 +695,9 @@ final class AppState: ObservableObject {
 
     func undoArchive() async {
         let targets = lastArchiveUndo
-        guard !targets.isEmpty, !sessionActionBusy else { return }
-        let scope = actionScope
+        guard !targets.isEmpty, let scope = beginSessionAction(clearUndo: false) else { return }
         let requestAPI = api
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
+        defer { endSessionAction(scope) }
         var firstError: String?
         var failed = 0
         for target in targets {
@@ -779,27 +720,14 @@ final class AppState: ObservableObject {
     }
 
     func delete(sessionID: String) async {
-        guard !sessionActionBusy else { return }
-        lastArchiveUndo = []
-        let scope = actionScope
-        let requestAPI = api
-        let instanceID = historyInstanceID
-        let accountScope = historyAccountScope
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
-        do {
-            try await requestAPI.deleteSession(sessionID: sessionID)
+        let instanceID = historyInstanceID, accountScope = historyAccountScope
+        _ = await performSessionAction {
+            try await $0.deleteSession(sessionID: sessionID)
             await discardLocalState(for: sessionID, instanceID: instanceID, accountScope: accountScope)
-            guard isCurrent(scope) else { return }
-            invalidateListRefresh()
-            loadingSessions = false
+        } apply: {
             if currentSessionID == sessionID { currentSessionID = nil }
             sessions.removeAll { $0.sessionId == sessionID }
             dropTaskAcknowledgements(sessionID: sessionID)
-        } catch {
-            guard isCurrent(scope) else { return }
-            sessionActionError = HermesErrorPresentation.userMessage(for: error)
         }
     }
 
@@ -810,20 +738,14 @@ final class AppState: ObservableObject {
         return failed >= total ? firstError : "\(failed) 个失败：\(firstError)"
     }
 
-    private func performSessionBatch(
-        ids: [String],
-        clearUndo: Bool = true,
-        operation: (GatewayBackend, String) async throws -> Void,
-        apply: (Set<String>) -> Void
-   ) async -> BatchActionResult {
+    private func performSessionBatch(ids: [String], clearUndo: Bool = true,
+                                     operation: (GatewayBackend, String) async throws -> Void,
+                                     apply: (Set<String>) -> Void) async -> BatchActionResult {
         guard !ids.isEmpty else { return BatchActionResult(succeeded: 0, failed: 0) }
-        guard !sessionActionBusy else { return BatchActionResult(succeeded: 0, failed: ids.count) }
-        if clearUndo { lastArchiveUndo = [] }
-        let scope = actionScope
+        guard let scope = beginSessionAction(clearUndo: clearUndo)
+        else { return BatchActionResult(succeeded: 0, failed: ids.count) }
         let requestAPI = api
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
+        defer { endSessionAction(scope) }
         var succeeded: Set<String> = []
         var failed = 0
         var firstError: String?
@@ -839,10 +761,7 @@ final class AppState: ObservableObject {
             }
         }
         guard isCurrent(scope) else { return BatchActionResult(succeeded: succeeded.count, failed: failed) }
-        if !succeeded.isEmpty {
-            invalidateListRefresh()
-            apply(succeeded)
-        }
+        if !succeeded.isEmpty { invalidateListRefresh(); apply(succeeded) }
         sessionActionError = batchError(firstError, failed: failed, total: ids.count)
         await refresh()
         return BatchActionResult(succeeded: succeeded.count, failed: failed)
@@ -850,18 +769,12 @@ final class AppState: ObservableObject {
 
     func archiveSessions(ids: [String]) async -> BatchActionResult {
         guard !ids.isEmpty else { return BatchActionResult(succeeded: 0, failed: 0) }
-        guard supportsArchive else {
-            sessionActionError = Self.archiveUnsupportedMessage
-            return BatchActionResult(succeeded: 0, failed: ids.count)
-        }
-        let targets = ids.map { id in
-            let title = sessions.first { $0.sessionId == id }?.displayTitle
+        guard supportsArchive else { sessionActionError = Self.archiveUnsupportedMessage; return BatchActionResult(succeeded: 0, failed: ids.count) }
+        let titles = Dictionary(ids.map { id in
+            (id, sessions.first { $0.sessionId == id }?.displayTitle
                 ?? (openedSession?.sessionId == id ? openedSession?.displayTitle : nil)
-                ?? "该会话"
-            return ArchiveUndoTarget(sessionID: id, title: title)
-        }
-        let titles = Dictionary(
-            targets.map { ($0.sessionID, $0.title) },
+                ?? "该会话")
+        },
             uniquingKeysWith: { first, _ in first })
         lastArchiveUndo = []
         return await performSessionBatch(
@@ -874,13 +787,13 @@ final class AppState: ObservableObject {
                 if let currentSessionID, removed.contains(currentSessionID) { self.currentSessionID = nil }
                 sessions.removeAll { removed.contains($0.sessionId) }
                 dropTaskAcknowledgements(sessionIDs: removed)
-                lastArchiveUndo = ids.filter { removed.contains($0) }.map { ArchiveUndoTarget(sessionID: $0, title: titles[$0]!) }
+                lastArchiveUndo = ids.filter { removed.contains($0) }
+                    .map { ArchiveUndoTarget(sessionID: $0, title: titles[$0]!) }
             })
     }
 
     func deleteSessions(ids: [String]) async -> BatchActionResult {
-        let instanceID = historyInstanceID
-        let accountScope = historyAccountScope
+        let instanceID = historyInstanceID, accountScope = historyAccountScope
         return await performSessionBatch(
             ids: ids,
             operation: { api, id in
@@ -906,13 +819,9 @@ final class AppState: ObservableObject {
     }
 
     func branch(sessionID: String, keepCount: Int?) async {
-        guard !sessionActionBusy else { return }
-        lastArchiveUndo = []
-        let scope = actionScope
+        guard let scope = beginSessionAction() else { return }
         let requestAPI = api
-        sessionActionBusy = true
-        sessionActionError = nil
-        defer { if isCurrent(scope) { sessionActionBusy = false } }
+        defer { endSessionAction(scope) }
         do {
             let newID = try await requestAPI.forkSession(sessionID: sessionID, keepCount: keepCount)
             guard isCurrent(scope), currentSessionID == sessionID else { return }
@@ -929,51 +838,50 @@ final class AppState: ObservableObject {
     private let credentialStorage: any InstanceCredentialStorage
     @Published private(set) var clearingHistory = false
 
+    private func saveInstances(_ list: [HermesInstance]) throws -> String? {
+        let warning = try InstanceStore.save(list, credentials: credentialStorage)
+        credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
+        return warning
+    }
+
     var supportsArchive: Bool { api.capabilities.canArchive }
 
-    static let archiveUnsupportedMessage =
-        "当前服务端不支持在 App 内查看和恢复归档会话，因此暂不提供归档操作。"
+    static let archiveUnsupportedMessage = "当前服务端不支持在 App 内查看和恢复归档会话，因此暂不提供归档操作。"
 
-    static let unconfiguredInstanceMessage =
-        "尚未配置实例，请在设置中添加网关地址与密钥。"
+    static let unconfiguredInstanceMessage = "尚未配置实例，请在设置中添加网关地址与密钥。"
 
-    static let missingAPIKeyMessage =
-        "尚未填写网关 API 密钥，请在设置中填写后下拉刷新。"
+    static let missingAPIKeyMessage = "尚未填写网关 API 密钥，请在设置中填写后下拉刷新。"
 
     private var scopeRefreshTask: Task<Void, Never>?
     private var historyCleanupTasks: [Task<Void, Never>] = []
 
     private func publishRouteScope() {
         #if canImport(SwiftUI)
-        ChatRouteScope.current =
-            "\(historyInstanceID)|\(historyAccountScope)|\(activeChangeToken)"
+        ChatRouteScope.current = "\(historyInstanceID)|\(historyAccountScope)|\(activeChangeToken)"
         #endif
     }
 
-    private func cancelScopeRefresh() {
-        scopeRefreshTask?.cancel()
-        scopeRefreshTask = nil
-    }
-
-    private func trackCleanup(_ task: Task<Void, Never>) {
-        historyCleanupTasks.append(task)
-        if historyCleanupTasks.count > 8 { historyCleanupTasks.removeFirst(historyCleanupTasks.count - 8) }
-    }
+    private func cancelScopeRefresh() { scopeRefreshTask?.cancel(); scopeRefreshTask = nil }
 
     private func scheduleScopeCleanup(_ scope: StorageScope) {
         let clock = sessionRefreshClock
-        trackCleanup(Task { [weak self] in
+        let task = Task { [weak self] in
             let report = await StorageLifecycle.removeScope(scope, sessionRefreshClock: clock)
             guard let self else { return }
-            self.recordCleanupResult(LocalStoreWriteResult(failure: report.localFailure))
-            self.recordHistoryCleanupResult(report.history)
-            if !report.defaultsSucceeded { self.recordCleanupResult(.failed(.diskWrite)) }
-        })
+            self.recordCleanupReport(report)
+        }
+        historyCleanupTasks = Array((historyCleanupTasks + [task]).suffix(8))
     }
 
-    var historyInstanceID: String { ChatHistoryIdentity.instanceID(id: active.id, baseURL: active.baseURL) }
+    private static func storageScope(for instance: HermesInstance) -> StorageScope {
+        let instanceID = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
+        return StorageScope(instanceID: instanceID, accountScope: ChatHistoryIdentity.accountScope(instanceID: instanceID))
+    }
 
-    var historyAccountScope: String { ChatHistoryIdentity.accountScope(instanceID: historyInstanceID) }
+    private var historyScope: StorageScope { Self.storageScope(for: active) }
+    var historyInstanceID: String { historyScope.instanceID }
+    var historyAccountScope: String { historyScope.accountScope }
+    private var historyDisplayScope: String { historyScope.displayScope }
 
     // MARK: - 会话完成标记（本地）
 
@@ -982,6 +890,8 @@ final class AppState: ObservableObject {
     }
 
     private func loadCompletions() { completedSessionIDs = Set(UserDefaults.standard.stringArray(forKey: completedDefaultsKey) ?? []) }
+
+    private func loadLocalHistoryState() { loadCompletions(); loadSessionTasks(); resetTaskAcknowledgements() }
 
     private func loadSessionTasks() {
         switch SessionTaskStore.inspect(instanceID: historyInstanceID,
@@ -1018,8 +928,7 @@ final class AppState: ObservableObject {
     }
 
     private func prepareTaskAcknowledgements() {
-        guard taskAckDirty || !taskAckLoaded else { return }
-        taskAckDirty = false
+        guard !taskAckLoaded else { return }
         taskAckLoaded = true
         guard let data = UserDefaults.standard.data(forKey: taskAckDefaultsKey),
               let decoded = try? JSONDecoder().decode([TaskAcknowledgement].self, from: data) else {
@@ -1067,7 +976,6 @@ final class AppState: ObservableObject {
             TaskAcknowledgement(sessionID: sessionID, signal: signal,
                                 observedAt: observation.version(for: signal), acknowledgedAt: now))
         taskAcknowledgements = TaskAcknowledgement.pruning(taskAcknowledgements, now: now)
-        taskDerivedDirty = true
         persistTaskAcknowledgements()
     }
 
@@ -1076,7 +984,6 @@ final class AppState: ObservableObject {
         let next = TaskAcknowledgement.removing(acknowledgement, from: taskAcknowledgements)
         guard next.count != taskAcknowledgements.count else { return }
         taskAcknowledgements = next
-        taskDerivedDirty = true
         persistTaskAcknowledgements()
     }
 
@@ -1088,22 +995,12 @@ final class AppState: ObservableObject {
         let next = taskAcknowledgements.filter { !sessionIDs.contains($0.sessionID) }
         guard next.count != taskAcknowledgements.count else { return }
         taskAcknowledgements = next
-        taskDerivedDirty = true
         persistTaskAcknowledgements()
     }
 
-    private func resetTaskAcknowledgements() {
-        taskAcknowledgements = []
-        taskAcknowledgementWarning = nil
-        taskAckDirty = true
-        taskAckLoaded = false
-        taskDerivedDirty = true
-    }
+    private func resetTaskAcknowledgements() { taskAcknowledgements = []; taskAcknowledgementWarning = nil; taskAckLoaded = false }
 
-    var visibleTaskSummaries: [SessionTaskSummary] {
-        prepareVisibleTasks()
-        return visibleTasks
-    }
+    var visibleTaskSummaries: [SessionTaskSummary] { prepareVisibleTasks(); return visibleTasks }
 
     var acknowledgedTaskEntries: [TaskAcknowledgement] {
         prepareTaskAcknowledgements()
@@ -1113,9 +1010,8 @@ final class AppState: ObservableObject {
 
     private func persistCompletions() {
         let key = completedDefaultsKey
-        if completedSessionIDs.isEmpty {
-            UserDefaults.standard.removeObject(forKey: key)
-        } else { UserDefaults.standard.set(Array(completedSessionIDs), forKey: key) }
+        if completedSessionIDs.isEmpty { UserDefaults.standard.removeObject(forKey: key) }
+        else { UserDefaults.standard.set(Array(completedSessionIDs), forKey: key) }
     }
 
     private func markCompletions(previous: [SessionSummary], next: [SessionSummary]) {
@@ -1139,8 +1035,7 @@ final class AppState: ObservableObject {
 
     private func deliver(_ notification: TaskNotification?) {
         guard let notification else { return }
-        let deliverer = notifier
-        let sound = NotificationPreference.sound
+        let deliverer = notifier, sound = NotificationPreference.sound
         Task { await deliverer.deliver(notification, sound: sound) }
     }
 
@@ -1148,7 +1043,7 @@ final class AppState: ObservableObject {
         deliver(TaskNotificationPlanner.finished(
             runID: nil, sessionID: sessionID, title: title,
             settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
-            appActive: canSuppressNotificationForVisibleConversation,
+            appActive: appIsActive && conversationIsVisible,
             instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
@@ -1156,32 +1051,41 @@ final class AppState: ObservableObject {
         deliver(TaskNotificationPlanner.recovery(
             sessionID: sessionID, title: title,
             settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
-            appActive: canSuppressNotificationForVisibleConversation,
+            appActive: appIsActive && conversationIsVisible,
             instanceID: historyInstanceID, accountScope: historyAccountScope))
     }
 
-    func approvalArrived(sessionID: String, requestID: String?) {
-        setRequestTaskSignal(.waitingForApproval, sessionID: sessionID, requestID: requestID)
+    private func requestArrived(
+        kind: TaskNotification.Kind, signal: SessionTaskSignal,
+        sessionID: String, requestID: String?
+    ) {
+        setRequestTaskSignal(signal, sessionID: sessionID, requestID: requestID)
         let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
-        guard let notification = TaskNotificationPlanner.approval(
-            requestID: requestID, sessionID: sessionID, title: title,
-            settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
-            appActive: canSuppressNotificationForVisibleConversation,
-            instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
-        rememberPendingRequestNotification(notification, kind: "approval", sessionID: sessionID, requestID: requestID)
+        let planner: (String?, String, String, TaskNotificationPlanner.Settings,
+                      String?, Bool, String, String) -> TaskNotification?
+        switch kind {
+        case .approvalPending: planner = TaskNotificationPlanner.approval
+        case .clarifyPending: planner = TaskNotificationPlanner.clarify
+        case .runFinished, .recoveryIssue:
+            return
+        }
+        guard let notification = planner(
+            requestID, sessionID, title, notificationSettings,
+            visibleNotificationSessionID, appIsActive && conversationIsVisible,
+            historyInstanceID, historyAccountScope) else { return }
+        rememberPendingRequestNotification(
+            notification, kind: kind.identifier, sessionID: sessionID, requestID: requestID)
         deliver(notification)
     }
 
+    func approvalArrived(sessionID: String, requestID: String?) {
+        requestArrived(kind: .approvalPending, signal: .waitingForApproval,
+                       sessionID: sessionID, requestID: requestID)
+    }
+
     func clarifyArrived(sessionID: String, requestID: String?) {
-        setRequestTaskSignal(.waitingForClarify, sessionID: sessionID, requestID: requestID)
-        let title = sessions.first { $0.sessionId == sessionID }?.displayTitle ?? ""
-        guard let notification = TaskNotificationPlanner.clarify(
-            requestID: requestID, sessionID: sessionID, title: title,
-            settings: notificationSettings, foregroundSessionID: visibleNotificationSessionID,
-            appActive: canSuppressNotificationForVisibleConversation,
-            instanceID: historyInstanceID, accountScope: historyAccountScope) else { return }
-        rememberPendingRequestNotification(notification, kind: "clarify", sessionID: sessionID, requestID: requestID)
-        deliver(notification)
+        requestArrived(kind: .clarifyPending, signal: .waitingForClarify,
+                       sessionID: sessionID, requestID: requestID)
     }
 
     private func requestKey(kind: String, sessionID: String, requestID: String?) -> String {
@@ -1208,14 +1112,23 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func requestResolved(
+        kind: TaskNotification.Kind, signal: SessionTaskSignal,
+        sessionID: String, requestID: String?
+    ) {
+        clearRequestTaskSignal(signal, sessionID: sessionID, requestID: requestID)
+        removeRequestNotification(
+            kind: kind.identifier, sessionID: sessionID, requestID: requestID)
+    }
+
     func approvalResolved(sessionID: String, requestID: String?) {
-        clearRequestTaskSignal(.waitingForApproval, sessionID: sessionID, requestID: requestID)
-        removeRequestNotification(kind: "approval", sessionID: sessionID, requestID: requestID)
+        requestResolved(kind: .approvalPending, signal: .waitingForApproval,
+                        sessionID: sessionID, requestID: requestID)
     }
 
     func clarifyResolved(sessionID: String, requestID: String?) {
-        clearRequestTaskSignal(.waitingForClarify, sessionID: sessionID, requestID: requestID)
-        removeRequestNotification(kind: "clarify", sessionID: sessionID, requestID: requestID)
+        requestResolved(kind: .clarifyPending, signal: .waitingForClarify,
+                        sessionID: sessionID, requestID: requestID)
     }
 
     func clearCompletion(sessionID: String) {
@@ -1223,10 +1136,7 @@ final class AppState: ObservableObject {
         persistCompletions()
     }
 
-    func clearAllCompletions() {
-        completedSessionIDs = []
-        persistCompletions()
-    }
+    func clearAllCompletions() { completedSessionIDs = []; persistCompletions() }
 
     private func resetScopeView(clearMarkdownCache: Bool = true) {
         cancelScopeRefresh()
@@ -1242,8 +1152,8 @@ final class AppState: ObservableObject {
         catalogLoading = false
         sessionActionBusy = false
         sessionActionError = nil
-        resetRequestTaskSignalIndex()
-        lastSessionRefresh = sessionRefreshClock.lastSuccess(scope: historyInstanceID + "|" + historyAccountScope)
+        requestTaskSignals.removeAll()
+        lastSessionRefresh = sessionRefreshClock.lastSuccess(scope: historyDisplayScope)
         activeChangeToken &+= 1
         if clearMarkdownCache {
             #if canImport(UIKit)
@@ -1262,10 +1172,8 @@ final class AppState: ObservableObject {
         let retired = StorageScope(instanceID: instance, accountScope: previous)
         scheduleScopeCleanup(retired)
         api = Self.makeBackend(for: active)
-        loadCompletions()
-        loadSessionTasks()
-        resetTaskAcknowledgements()
-        forgetSessionList(scope: instance + "|" + previous)
+        loadLocalHistoryState()
+        forgetSessionList(scope: retired.displayScope)
         sessions = []
         hasLoadedSessions = false
         resetScopeView()
@@ -1273,9 +1181,8 @@ final class AppState: ObservableObject {
 
     func clearCachedHistory() async {
         guard !clearingHistory else { return }
-        let instance = historyInstanceID
-        let account = historyAccountScope
-        let scope = instance + "|" + account
+        let instance = historyInstanceID, account = historyAccountScope
+        let scope = StorageScope(instanceID: instance, accountScope: account).displayScope
         clearingHistory = true
         #if canImport(UIKit)
         conversationRuntimes.retireScope(instanceID: instance, accountScope: account)
@@ -1283,29 +1190,21 @@ final class AppState: ObservableObject {
         forgetSessionList(scope: scope)
         resetScopeView()
         let cleanup = await StorageLifecycle.removeScope(StorageScope(instanceID: instance, accountScope: account), sessionRefreshClock: sessionRefreshClock)
-        recordCleanupResult(LocalStoreWriteResult(failure: cleanup.localFailure))
-        recordHistoryCleanupResult(cleanup.history)
-        if !cleanup.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
+        recordCleanupReport(cleanup)
         taskAcknowledgements = []
-        taskAckDirty = true
         taskAckLoaded = false
-        taskDerivedDirty = true
         sessionTaskPersistenceWarning = nil
         sessionTaskObservations = [:]
         clearingHistory = false
-        resetRequestTaskSignalIndex()
+        requestTaskSignals.removeAll()
     }
 
-    private func discardLocalState(
-        for sessionID: String, instanceID: String, accountScope: String
-   ) async {
+    private func discardLocalState(for sessionID: String, instanceID: String, accountScope: String) async {
         #if canImport(UIKit)
         conversationRuntimes.retire(.init(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
         #endif
         let report = await StorageLifecycle.removeSession(StorageScope(instanceID: instanceID, accountScope: accountScope, sessionID: sessionID))
-        recordCleanupResult(LocalStoreWriteResult(failure: report.localFailure))
-        recordHistoryCleanupResult(report.history)
-        if !report.defaultsSucceeded { recordCleanupResult(.failed(.diskWrite)) }
+        recordCleanupReport(report)
         if instanceID == historyInstanceID && accountScope == historyAccountScope {
             sessionTaskObservations.removeValue(forKey: sessionID)
             persistSessionTaskObservations(sessionTaskObservations, instanceID: instanceID, accountScope: accountScope)
@@ -1313,25 +1212,22 @@ final class AppState: ObservableObject {
     }
 
     static func makeBackend(for instance: HermesInstance) -> GatewayBackend {
-        let primary = instance.backend == .gateway
-            ? normalizedBaseURL(instance.baseURL) : nil
+        let primary = instance.backend == .gateway ? normalizedBaseURL(instance.baseURL) : nil
         let endpoint = primary ?? HermesInstance.invalidPlaceholderBaseURL
-        let identity = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-        let accountScope = ChatHistoryIdentity.accountScope(instanceID: identity)
+        let scope = Self.storageScope(for: instance)
         return GatewayBackend(gatewayBaseURL: URL(string: endpoint)!,
                               apiKey: primary == nil ? "" : instance.apiKey,
                               gatewayDataPath: instance.gatewayDataPath,
-                              recoveryScope: identity + "|" + accountScope)
+                              recoveryScope: scope.displayScope)
     }
 
-    static func normalizedBaseURL(_ raw: String) -> String? {
+    private static func normalizedURL(_ raw: String, rejectQueryAndFragment: Bool) -> String? {
         var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         while u.hasSuffix("/") { u.removeLast() }
-        guard var c = URLComponents(string: u),
-              let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = c.host, !host.isEmpty,
-              c.user == nil, c.password == nil,
-              !c.path.split(separator: "/", omittingEmptySubsequences: true).contains("..") else {
+        guard var c = URLComponents(string: u), let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = c.host, !host.isEmpty, c.user == nil, c.password == nil,
+              !c.path.split(separator: "/", omittingEmptySubsequences: true).contains(".."),
+              !rejectQueryAndFragment || (c.query == nil && c.fragment == nil) else {
             return nil
         }
         if scheme == "http" && !isLocalHost(host) { return nil }
@@ -1339,6 +1235,8 @@ final class AppState: ObservableObject {
         c.fragment = nil
         return c.string
     }
+
+    static func normalizedBaseURL(_ raw: String) -> String? { normalizedURL(raw, rejectQueryAndFragment: false) }
 
     static func isLocalHost(_ host: String) -> Bool {
         let h = host.lowercased()
@@ -1349,10 +1247,8 @@ final class AppState: ObservableObject {
         return a == 10 || (a == 172 && (16...31).contains(b)) || (a == 192 && b == 168) || a == 127
     }
 
-    init(credentials: any InstanceCredentialStorage = InstanceCredentialStore(),
-         sessionRefreshPolicy: SessionRefreshPolicy = .standard,
-         sessionRefreshClock: SessionRefreshClock = SessionRefreshClock(),
-         notifier: (any TaskNotificationDelivering)? = nil) {
+    init(credentials: any InstanceCredentialStorage = InstanceCredentialStore(), sessionRefreshPolicy: SessionRefreshPolicy = .standard,
+         sessionRefreshClock: SessionRefreshClock = SessionRefreshClock(), notifier: (any TaskNotificationDelivering)? = nil) {
         credentialStorage = credentials
         self.sessionRefreshPolicy = sessionRefreshPolicy
         self.sessionRefreshClock = sessionRefreshClock
@@ -1366,11 +1262,8 @@ final class AppState: ObservableObject {
         api = Self.makeBackend(for: list[idx])
         errorText = loaded.warning
         credentialWarning = loaded.warning
-        let initialInstance = ChatHistoryIdentity.instanceID(id: list[idx].id, baseURL: list[idx].baseURL)
-        lastSessionRefresh = sessionRefreshClock.lastSuccess(scope: initialInstance + "|" + ChatHistoryIdentity.accountScope(instanceID: initialInstance))
-        loadCompletions()
-        loadSessionTasks()
-        resetTaskAcknowledgements()
+        lastSessionRefresh = sessionRefreshClock.lastSuccess(scope: Self.storageScope(for: list[idx]).displayScope)
+        loadLocalHistoryState()
         publishRouteScope()
         RuntimeLogRecorder.shared.configureAppScope(instanceID: historyInstanceID, accountScope: historyAccountScope)
     }
@@ -1382,7 +1275,7 @@ final class AppState: ObservableObject {
         homeTurnClaim.cancel()
         homeAttachmentIntent = nil
         homeSendError = nil
-        if snapshotDeparting && hasLoadedSessions && instances.indices.contains(activeIndex) { rememberSessionList(sessions, scope: sessionListScopeKey) }
+        if snapshotDeparting && hasLoadedSessions && instances.indices.contains(activeIndex) { rememberSessionList(sessions, scope: historyDisplayScope) }
         #if canImport(UIKit)
         if snapshotDeparting && instances.indices.contains(activeIndex) {
             let instance = historyInstanceID
@@ -1393,14 +1286,12 @@ final class AppState: ObservableObject {
         }
         #endif
         activeIndex = index
-        ImageRatioStore.shared.preload(scope: historyInstanceID + "|" + historyAccountScope)
+        ImageRatioStore.shared.preload(scope: historyDisplayScope)
         RuntimeLogRecorder.shared.configureAppScope(instanceID: historyInstanceID, accountScope: historyAccountScope)
         InstanceStore.activeID = instances[index].id
         api = Self.makeBackend(for: instances[index])
-        loadCompletions()
-        loadSessionTasks()
-        resetTaskAcknowledgements()
-        let remembered = sessionListCache[sessionListScopeKey]
+        loadLocalHistoryState()
+        let remembered = sessionListCache[historyDisplayScope]?.rows
         sessions = remembered ?? []
         hasLoadedSessions = remembered != nil
         needsLogin = false
@@ -1412,44 +1303,34 @@ final class AppState: ObservableObject {
         }
     }
 
-    enum AddInstanceResult {
-        case success
-        case failure(String)
+    enum AddInstanceResult { case success, failure(String) }
+
+    private func fail(_ message: String) -> AddInstanceResult {
+        errorText = message
+        return .failure(message)
     }
 
     @discardableResult
     func addInstance(name: String, url: String, backend: BackendKind = .gateway,
                      apiKey: String = "", webuiBaseURL: String = "",
                      gatewayDataPath: String = "") -> AddInstanceResult {
-        func fail(_ message: String) -> AddInstanceResult {
-            errorText = message
-            return .failure(message)
-        }
         guard let primary = Self.validatedInstanceURL(url) else { return fail("请输入有效的实例地址（HTTP/HTTPS，不含账号密码、查询参数、锚点或路径穿越）。") }
         guard backend == .gateway, webuiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fail("仅支持直连 Hermes Gateway。") }
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if backend == .gateway, key.isEmpty { return fail("网关实例必须填写访问密钥。") }
         if apiKey.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) { return fail("API 密钥不能包含换行或控制字符。") }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dataPath: String = {
-            let raw = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            if backend != .gateway { return "" }
-            if raw.isEmpty { return "/opt/data" }
-            return raw.hasPrefix("/") ? raw : "/" + raw
-        }()
-        let newInstance = HermesInstance(name: trimmedName.isEmpty ? primary : trimmedName,
-                                        baseURL: primary, backend: backend,
-                                        apiKey: key, webuiBaseURL: "",
-                                        gatewayDataPath: dataPath)
-        let replacingSetup = instances.count == 1 && instances[0].baseURL.isEmpty
-            && instances[0].apiKey.isEmpty
+        let rawPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dataPath = backend != .gateway ? "" : rawPath.isEmpty ? "/opt/data" : rawPath.hasPrefix("/") ? rawPath : "/" + rawPath
+        let newInstance = HermesInstance(name: trimmedName.isEmpty ? primary : trimmedName, baseURL: primary, backend: backend,
+                                        apiKey: key, webuiBaseURL: "", gatewayDataPath: dataPath)
+        let replacingSetup = instances.count == 1 && instances[0].baseURL.isEmpty && instances[0].apiKey.isEmpty
         let updated = replacingSetup ? [newInstance] : instances + [newInstance]
         do {
-            let warning = try InstanceStore.save(updated, credentials: credentialStorage)
+            let warning = try saveInstances(updated)
             instances = updated
             if replacingSetup { switchTo(0, snapshotDeparting: false) }
             errorText = warning
-            credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
         } catch { return fail("无法安全保存实例：\(HermesErrorPresentation.userMessage(for: error))") }
         return .success
     }
@@ -1458,10 +1339,6 @@ final class AppState: ObservableObject {
     func editInstance(id: UUID, name: String, url: String,
                       replacementAPIKey: String = "",
                       gatewayDataPath: String = "") async -> AddInstanceResult {
-        func fail(_ message: String) -> AddInstanceResult {
-            errorText = message
-            return .failure(message)
-        }
         guard let index = instances.firstIndex(where: { $0.id == id }) else { return fail("实例不存在，原配置未更改。") }
         let initial = instances
         let old = initial[index]
@@ -1480,13 +1357,9 @@ final class AppState: ObservableObject {
             if !newKey.isEmpty { edited.apiKey = newKey }
             guard !edited.apiKey.isEmpty || (!endpointChanged && newKey.isEmpty) else { return fail("网关实例必须配置访问密钥。") }
             let dataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            edited.gatewayDataPath = dataPath.isEmpty ? old.gatewayDataPath
-                : (dataPath.hasPrefix("/") ? dataPath : "/" + dataPath)
+            edited.gatewayDataPath = dataPath.isEmpty ? old.gatewayDataPath : (dataPath.hasPrefix("/") ? dataPath : "/" + dataPath)
         }
-        if edited == old {
-            errorText = nil
-            return .success
-        }
+        if edited == old { errorText = nil; return .success }
         let keyChanged = edited.apiKey != old.apiKey
         if endpointChanged || keyChanged {
             do {
@@ -1504,7 +1377,7 @@ final class AppState: ObservableObject {
         var updated = initial
         updated[index] = edited
         let warning: String?
-        do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
+        do { warning = try saveInstances(updated) }
         catch { return fail("无法安全保存实例，原配置未更改：" + HermesErrorPresentation.userMessage(for: error)) }
         let wasActive = activeIndex == index
         if endpointChanged || keyChanged || edited.gatewayDataPath != old.gatewayDataPath {
@@ -1513,7 +1386,6 @@ final class AppState: ObservableObject {
             #endif
         }
         instances = updated
-        credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
         if wasActive {
             if keyChanged && !endpointChanged {
                 retireHistoryAccount()
@@ -1532,41 +1404,23 @@ final class AppState: ObservableObject {
         return .success
     }
 
-    static func validatedInstanceURL(_ raw: String) -> String? {
-        var u = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        while u.hasSuffix("/") { u.removeLast() }
-        guard let c = URLComponents(string: u),
-              let scheme = c.scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = c.host, !host.isEmpty,
-              c.user == nil, c.password == nil,
-              c.query == nil, c.fragment == nil,
-              !c.path.split(separator: "/", omittingEmptySubsequences: true).contains("..") else {
-            return nil
-        }
-        return normalizedBaseURL(u)
-    }
+    static func validatedInstanceURL(_ raw: String) -> String? { normalizedURL(raw, rejectQueryAndFragment: true) }
 
     var canDeleteInstance: Bool { instances.count > 1 }
 
     func deleteInstance(at offsets: IndexSet) {
-        guard canDeleteInstance else {
-            errorText = "至少保留一个实例"
-            return
-        }
+        guard canDeleteInstance else { errorText = "至少保留一个实例"; return }
         let validOffsets = IndexSet(offsets.filter { instances.indices.contains($0) })
         guard !validOffsets.isEmpty else { return }
         var updated = instances
         updated.remove(atOffsets: validOffsets)
         guard !updated.isEmpty else { errorText = "至少保留一个实例"; return }
         let warning: String?
-        do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
-        catch {
-            errorText = "无法移除实例：\(HermesErrorPresentation.userMessage(for: error))"
-            return
-        }
+        do { warning = try saveInstances(updated) }
+        catch { errorText = "无法移除实例：\(HermesErrorPresentation.userMessage(for: error))"; return }
         let oldID = active.id
         let activeWasDeleted = validOffsets.contains(activeIndex)
-        if !activeWasDeleted && hasLoadedSessions { rememberSessionList(sessions, scope: sessionListScopeKey) }
+        if !activeWasDeleted && hasLoadedSessions { rememberSessionList(sessions, scope: historyDisplayScope) }
         #if canImport(UIKit)
         if !activeWasDeleted { conversationRuntimes.detachScope(instanceID: historyInstanceID, accountScope: historyAccountScope) }
         #endif
@@ -1578,19 +1432,17 @@ final class AppState: ObservableObject {
             #endif
             let previous = ChatHistoryIdentity.rotate(instanceID: instance)
             GatewayRunStore.removeAll(instanceID: instance)
-            forgetSessionList(scope: instance + "|" + previous)
+            forgetSessionList(scope: StorageScope(instanceID: instance, accountScope: previous).displayScope)
             scheduleScopeCleanup(StorageScope(instanceID: instance, accountScope: previous))
         }
         instances = updated
         let next = instances.firstIndex { $0.id == oldID } ?? 0
         switchTo(next, snapshotDeparting: false)
         errorText = warning
-        credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
     }
 
     var needsInstanceSetup: Bool {
-        active.backend != .gateway || Self.normalizedBaseURL(active.baseURL) == nil
-            || active.baseURL == HermesInstance.invalidPlaceholderBaseURL
+        active.backend != .gateway || Self.normalizedBaseURL(active.baseURL) == nil || active.baseURL == HermesInstance.invalidPlaceholderBaseURL
     }
 
     func refresh() async {
@@ -1617,7 +1469,7 @@ final class AppState: ObservableObject {
             if errorText != message { errorText = message }
             return
         }
-        ImageRatioStore.shared.preload(scope: historyInstanceID + "|" + historyAccountScope)
+        ImageRatioStore.shared.preload(scope: historyDisplayScope)
         RuntimeLogRecorder.shared.configureAppScope(instanceID: historyInstanceID, accountScope: historyAccountScope)
         if let refreshTask { await refreshTask.value; return }
         let scope = actionScope
@@ -1635,11 +1487,7 @@ final class AppState: ObservableObject {
         if refreshGeneration == generation { refreshTask = nil }
     }
 
-    private func invalidateListRefresh() {
-        refreshGeneration = UUID()
-        refreshTask?.cancel()
-        refreshTask = nil
-    }
+    private func invalidateListRefresh() { refreshGeneration = UUID(); refreshTask?.cancel(); refreshTask = nil }
 
     private func fetchSessions(api requestAPI: GatewayBackend, scope: ActionScope, generation: UUID) async {
         defer { if refreshGeneration == generation, isCurrent(scope) { loadingSessions = false } }
@@ -1652,30 +1500,24 @@ final class AppState: ObservableObject {
             let next = rows.filter { $0.archived != true }.sorted { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
             markCompletions(previous: sessions, next: next)
             let live = Set(next.map(\.sessionId))
-            if !completedSessionIDs.isSubset(of: live) {
-                completedSessionIDs.formIntersection(live)
-                persistCompletions()
-            }
+            if !completedSessionIDs.isSubset(of: live) { completedSessionIDs.formIntersection(live); persistCompletions() }
             let prunedTasks = SessionTaskCenter.prune(observations: sessionTaskObservations, liveSessionIDs: live)
             if prunedTasks != sessionTaskObservations {
                 sessionTaskObservations = prunedTasks
                 persistSessionTaskObservations(prunedTasks, instanceID: historyInstanceID, accountScope: historyAccountScope)
             }
-            let outstanding = CreatedSessionRecoveryStore.reconcile(
-                authoritative: Set(next.map(\.sessionId)),
+            let outstanding = CreatedSessionRecoveryStore.reconcile(authoritative: Set(next.map(\.sessionId)),
                 instanceID: historyInstanceID, accountScope: historyAccountScope)
             let visible = next + outstanding.map { SessionSummary.placeholder(id: $0) }
             if sessions != visible { sessions = visible }
             hasLoadedSessions = true
-            rememberSessionList(visible, scope: sessionListScopeKey)
-            let refreshedAt = Date()
-            sessionRefreshClock.recordSuccess(scope: historyInstanceID + "|" + historyAccountScope, at: refreshedAt)
-            lastSessionRefresh = refreshedAt
+            rememberSessionList(visible, scope: historyDisplayScope)
+            lastSessionRefresh = Date()
+            sessionRefreshClock.recordSuccess(scope: historyDisplayScope, at: lastSessionRefresh!)
             scheduleUnopenedSessionRecovery()
         } catch is SessionRefreshTimeout {
             guard isCurrent(scope), refreshGeneration == generation, !Task.isCancelled else { return }
-            errorText = sessions.isEmpty
-                ? "请求超过时限，当前没有可保留的会话；下拉重试。"
+            errorText = sessions.isEmpty ? "请求超过时限，当前没有可保留的会话；下拉重试。"
                 : "请求超过时限；列表仍显示上次成功刷新的内容。"
             RuntimeLogRecorder.shared.recordApp(.error, "sessions", "timeout")
         } catch {
@@ -1688,23 +1530,17 @@ final class AppState: ObservableObject {
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
-        if error is CancellationError { return true }
-        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
-        return false
+        error is CancellationError || (error as? URLError)?.code == .cancelled
     }
 
     func updateGatewayAPIKey(_ value: String) async {
         guard active.backend == .gateway, !Task.isCancelled else { return }
         let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { errorText = "请输入 API 密钥。"; return }
-        guard !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
-            errorText = "API 密钥不能包含换行或控制字符。"
-            return
-        }
-        guard Self.normalizedBaseURL(active.baseURL) != nil else {
-            errorText = "实例地址无效，请先修正网关地址。"
-            return
-        }
+        guard !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        else { errorText = "API 密钥不能包含换行或控制字符。"; return }
+        guard Self.normalizedBaseURL(active.baseURL) != nil
+        else { errorText = "实例地址无效，请先修正网关地址。"; return }
         let scope = actionScope
         let originalIndex = activeIndex
         let originalID = active.id
@@ -1725,13 +1561,12 @@ final class AppState: ObservableObject {
         var updated = instances
         updated[originalIndex].apiKey = key
         let warning: String?
-        do { warning = try InstanceStore.save(updated, credentials: credentialStorage) }
+        do { warning = try saveInstances(updated) }
         catch {
             errorText = "无法安全保存 API 密钥：\(HermesErrorPresentation.userMessage(for: error))"
             return
         }
         instances = updated
-        credentialWarning = InstanceStore.loadResult(credentials: credentialStorage).warning ?? warning
         retireHistoryAccount()
         needsLogin = false
         errorText = nil
@@ -1742,21 +1577,17 @@ final class AppState: ObservableObject {
 
     func createSessionForHomeTurn(_ text: String, model option: ModelOption?,
                                   sendImmediately: Bool = true) async -> Bool {
-        let eligible = sendImmediately
-            ? HomeTurnPolicy.canSubmit(text: text, creating: creating, needsSetup: needsInstanceSetup)
+        let eligible = sendImmediately ? HomeTurnPolicy.canSubmit(text: text, creating: creating, needsSetup: needsInstanceSetup)
             : HomeTurnPolicy.canStartAttachment(creating: creating, needsSetup: needsInstanceSetup)
         guard eligible, !clearingHistory, !needsLogin else { return false }
         if let option {
             let count = modelCatalog?.options.filter { $0.model == option.model }.count ?? 0
-            guard HomeTurnPolicy.modelIsUnambiguous(option.model, matchingCount: count) else {
-                homeSendError = "同名模型无法区分 provider；请先新建会话，再选择模型。"
-                return false
-            }
+            guard HomeTurnPolicy.modelIsUnambiguous(option.model, matchingCount: count)
+            else { homeSendError = "同名模型无法区分 provider；请先新建会话，再选择模型。"; return false }
         }
         let scope = actionScope
         let requestAPI = api
-        let instanceID = historyInstanceID
-        let accountScope = historyAccountScope
+        let instanceID = historyInstanceID, accountScope = historyAccountScope
         let generation = UUID()
         createGeneration = generation
         creating = true
@@ -1771,9 +1602,8 @@ final class AppState: ObservableObject {
                 retainKnownCreatedSession(sid, instanceID: instanceID, accountScope: accountScope)
                 return false
             }
-            let storage = SessionStorageBundle(
-                instanceID: instanceID, accountScope: accountScope, sessionID: sid,
-                legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString)
+            let storage = SessionStorageBundle(instanceID: instanceID, accountScope: accountScope, sessionID: sid,
+                                               legacyBaseURL: requestAPI.gatewayBaseURL.absoluteString)
             let saved = storage.draftStore.save(text)
             guard saved.succeeded else {
                 retainKnownCreatedSession(sid, instanceID: instanceID, accountScope: accountScope)
@@ -1794,8 +1624,7 @@ final class AppState: ObservableObject {
             if let createdSID { retainKnownCreatedSession(createdSID, instanceID: instanceID, accountScope: accountScope) }
             guard isCurrent(scope), createGeneration == generation else { return false }
             let message = HermesErrorPresentation.userMessage(for: error)
-            homeSendError = createdSID == nil
-                ? "暂时无法确认会话是否已创建。请先刷新会话列表，不要重复创建：\(message)"
+            homeSendError = createdSID == nil ? "暂时无法确认会话是否已创建。请先刷新会话列表，不要重复创建：\(message)"
                 : "会话已创建，但后续处理未完成，原消息未发送。请查看会话列表：\(message)"
             return false
         }
@@ -1816,8 +1645,7 @@ final class AppState: ObservableObject {
     }
 
     func acknowledgeHomeAttachmentIntent(_ id: UUID) {
-        guard homeAttachmentIntent?.id == id else { return }
-        homeAttachmentIntent = nil
+        if homeAttachmentIntent?.id == id { homeAttachmentIntent = nil }
     }
 
     func createSession() async {
@@ -1825,8 +1653,7 @@ final class AppState: ObservableObject {
         homeTurnClaim.cancel()
         homeAttachmentIntent = nil
         let scope = actionScope
-        let instanceID = historyInstanceID
-        let accountScope = historyAccountScope
+        let instanceID = historyInstanceID, accountScope = historyAccountScope
         let requestAPI = api
         let generation = UUID()
         createGeneration = generation
@@ -1850,24 +1677,14 @@ final class AppState: ObservableObject {
 
 @MainActor
 struct DormantRuntimeAdmission {
-    struct Key: Hashable {
-        let instanceID: String
-        let accountScope: String
-        let sessionID: String
-    }
-    struct Candidate {
-        let key: Key
-        let observation: SessionTaskObservation
-        let api: GatewayBackend
-    }
+    struct Key: Hashable { let instanceID, accountScope, sessionID: String }
+    struct Candidate { let key: Key; let observation: SessionTaskObservation; let api: GatewayBackend }
     private var attempted: [Key: TimeInterval] = [:]
     private var admissionOrder: [Key: TimeInterval] = [:]
 
     static func recoverySignal(for observation: SessionTaskObservation) -> SessionTaskSignal? {
-        if observation.signals.contains(.needsVerification) { return .needsVerification }
-        if observation.signals.contains(.recoveryTracked) { return .recoveryTracked }
-        if observation.signals.contains(.running) { return .running }
-        return nil
+        [SessionTaskSignal.needsVerification, .recoveryTracked, .running]
+            .first { observation.signals.contains($0) }
     }
 
     static func eligibleKeys(_ keys: [Key], attempted: [Key: TimeInterval],
@@ -1889,8 +1706,7 @@ struct DormantRuntimeAdmission {
                   now: TimeInterval = ProcessInfo.processInfo.systemUptime,
                   isEligible: (Key, SessionTaskSignal, Double) -> Bool,
                   onRestore: (Candidate) -> Bool) {
-        let indexed = Dictionary(candidates.map { ($0.key, $0) },
-                                 uniquingKeysWith: { first, _ in first })
+        let indexed = Dictionary(candidates.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         guard limit > 0 else { return }
         attempted = attempted.filter { now - $0.value < 3600 }
         admissionOrder = admissionOrder.filter { now - $0.value < 3600 }
@@ -1911,10 +1727,8 @@ struct DormantRuntimeAdmission {
 extension ModelCatalogError: HermesErrorPresentationProviding {
     var userFacingMessage: String {
         switch self {
-        case .malformed:
-            return "模型目录格式无法识别"
-        case .server(let detail):
-            return HermesErrorPresentation.sanitizedServerMessage(detail)
+        case .malformed: return "模型目录格式无法识别"
+        case .server(let detail): return HermesErrorPresentation.sanitizedServerMessage(detail)
         }
     }
 

@@ -2,15 +2,9 @@ import Foundation
 
 struct TaskNotification: Equatable, Sendable {
     enum Kind: String, Equatable, Sendable {
-        case approvalPending, clarifyPending, runFinished, recoveryIssue
-        var identifier: String {
-            switch self {
-            case .approvalPending: return "approval"
-            case .clarifyPending: return "clarify"
-            case .runFinished: return "finished"
-            case .recoveryIssue: return "recovery"
-            }
-        }
+        case approvalPending = "approval", clarifyPending = "clarify"
+        case runFinished = "finished", recoveryIssue = "recovery"
+        var identifier: String { rawValue }
     }
 
     let kind: Kind
