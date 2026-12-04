@@ -130,6 +130,7 @@ extension NativeChatModel {
             }
             return
         }
+        if !parkUnresolvedReceiptForFreshAdmission(candidate) { return }
         let needsFIFO = queuedDispatchRequiresServerFIFO(candidate)
         if needsFIFO && !serverFIFOAdmissionVerified {
             refreshServerFIFOAuthority()
@@ -167,6 +168,41 @@ extension NativeChatModel {
             else { return }
             await self.flushQueuedIfNeeded(expectedTurnID: id)
         }
+    }
+
+    /// A user's new message must not be held forever by an older Run whose
+    /// transport result is unavailable. The old transaction is persisted as
+    /// local-only evidence and is never replayed; the fresh admission keeps its
+    /// own new idempotency key and may be submitted independently.
+    private func parkUnresolvedReceiptForFreshAdmission(
+        _ candidate: ChatQueuedTurn
+    ) -> Bool {
+        guard candidate.submissionKey != nil,
+              !running, pendingSend == nil,
+              let receipt = activeTurnRecovery,
+              receipt.terminalStatus == nil,
+              api.carriesRunSubmissionIdentity,
+              api.separatesRunAndHistory,
+              !pendingControlsAreIncomplete,
+              observedRun.isUnknown || unavailableRunStatusID != nil,
+              let store = draftStore else { return true }
+        let archived = conversationStore.persistTerminalReply(
+            for: receipt, scope: displayScope, sessionID: sessionID,
+            output: nil, userConfirmedEnded: true, to: store)
+        guard archived.succeeded, clearAcceptedTurnRecovery() else {
+            recordLocalWrite(archived, record: .runArchive)
+            pauseQueueForRecovery()
+            return false
+        }
+        observedRun = .none
+        unavailableRunStatusID = nil
+        reapedTransportRunID = nil
+        submissionDisposition = .none
+        pendingAbsent = false
+        clearRecoveryPauseAfterQueueProof()
+        notice = "上一条任务状态未确认，内容已保留在本机；新消息会使用新的提交标识发送。"
+        flush()
+        return true
     }
     private func scheduleCapacityRetry() {
         capacityRetryTask?.cancel()

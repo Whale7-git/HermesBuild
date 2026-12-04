@@ -208,11 +208,6 @@ struct ChatMessageRow: View {
     }
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
-            if message.displayKind == "local_unlinked_archive" {
-                Label("本机保留 · 尚未与历史关联", systemImage: "doc.on.doc")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
             if isUser {
                 if isInternalNotification {
                     internalNoticeBubble

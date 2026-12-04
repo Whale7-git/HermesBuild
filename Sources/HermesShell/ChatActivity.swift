@@ -20,7 +20,7 @@ enum ChatActivity: Equatable {
         case .reconnecting: return "连接中断，正在恢复…"
         case .verifying: return "正在同步…"
         case .suspended: return "连接已暂停"
-        case .needsVerification: return "回复状态尚未确认"
+        case .needsVerification: return "同步中"
         case .needsLogin: return "登录已失效 · 请重新登录"
         case .readOnly: return "只读会话"
         case .waitingForApproval: return "等待你确认"

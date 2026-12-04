@@ -14,7 +14,7 @@ extension NativeChatView {
         if model.uncertain || model.recoveryRecordsUnreadable {
             if model.syncing || model.loading || model.reconciling { return "正在同步消息，新消息可排队。" }
             if model.canDeferOlderRunToServerFIFO { return "上一条结果仍待同步；新消息会按服务端顺序继续发送。" }
-            return "正在确认上一条消息，新消息会先保存在本机。"
+            return "新消息会继续发送，旧回复稍后同步。"
         }
         if model.cachedHistoryDate != nil { return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，新消息将在联网后发送。" }
         return nil
