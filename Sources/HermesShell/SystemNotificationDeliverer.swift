@@ -17,6 +17,7 @@ extension TaskNotificationDelivering { func remove(identifier: String) async {} 
 
 #if canImport(UserNotifications)
 
+@MainActor
 final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
                                          UNUserNotificationCenterDelegate {
 
@@ -101,6 +102,7 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
 #else
 
+@MainActor
 final class SystemNotificationDeliverer: TaskNotificationDelivering {
     static let shared = SystemNotificationDeliverer()
     private(set) var delivered: [TaskNotification] = []

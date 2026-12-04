@@ -394,6 +394,7 @@ private func chatFindHighlighted(_ content: AttributedString, query: String,
     }
     return result
 }
+@MainActor
 struct NativeMarkdownView: View, Equatable {
     let text: String; let cacheable: Bool
     var findQuery = ""; var activeFindOrdinal: Int? = nil
