@@ -11,10 +11,14 @@ struct UnifiedSessionBrowser: View {
     let onSelect: (UnifiedSessionRecord) -> Bool
 
     @ObservedObject var center: UnifiedSessionModel
-    @Binding var query: String, taskSearch: String
-    @Binding var sessionScrollAnchor: String?, taskScrollAnchor: String?
-    @Binding var sessionScrollIndex: Int, taskScrollIndex: Int
-    @Binding var filter: Int, section: Int
+    @Binding var query: String
+    @Binding var taskSearch: String
+    @Binding var sessionScrollAnchor: String?
+    @Binding var taskScrollAnchor: String?
+    @Binding var sessionScrollIndex: Int
+    @Binding var taskScrollIndex: Int
+    @Binding var filter: Int
+    @Binding var section: Int
     @State private var visibleScrollID: String?
     @State private var scrollOwnership = UnifiedBrowserScrollOwnership()
     @State private var navigationError: String?
@@ -275,8 +279,9 @@ struct UnifiedSessionBrowser: View {
                              hint: String? = nil) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            hintedField(TextField(prompt, text: text).autocorrectionDisabled()
-                .textInputAutocapitalization(.never).submitLabel(.search), hint: hint)
+            TextField(prompt, text: text).autocorrectionDisabled()
+                .textInputAutocapitalization(.never).submitLabel(.search)
+                .accessibilityHint(hint ?? "")
             if !text.wrappedValue.isEmpty {
                 Button { text.wrappedValue = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -286,11 +291,6 @@ struct UnifiedSessionBrowser: View {
         }.padding(.leading, 12).frame(height: 44)
             .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: AppTheme.radiusS))
             .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
-    }
-
-    @ViewBuilder
-    private func hintedField<Content: View>(_ field: Content, hint: String?) -> some View {
-        if let hint { field.accessibilityHint(hint) } else { field }
     }
 
     @ViewBuilder private var notices: some View {

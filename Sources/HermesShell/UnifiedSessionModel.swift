@@ -68,13 +68,11 @@ struct UnifiedSessionIdentity: Hashable {
     let accountScope: String
 
     var recordIDPrefix: String {
-        [instanceID.uuidString, endpointIdentity, accountScope]
-            .map { "\($0.utf8.count):\($0)" }.joined()
+        [instanceID.uuidString, endpointIdentity, accountScope].map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     func matches(instanceID: UUID, endpointIdentity: String, accountScope: String) -> Bool {
-        self.instanceID == instanceID && self.endpointIdentity == endpointIdentity &&
-            self.accountScope == accountScope
+        self.instanceID == instanceID && self.endpointIdentity == endpointIdentity && self.accountScope == accountScope
     }
 }
 
@@ -85,9 +83,7 @@ struct UnifiedSessionRecord: Identifiable {
     let excerpt: String?
     let matchedFullBody: Bool
 
-    var id: String {
-        identity.recordIDPrefix + "\(session.sessionId.utf8.count):\(session.sessionId)"
-    }
+    var id: String { identity.recordIDPrefix + "\(session.sessionId.utf8.count):\(session.sessionId)" }
 }
 
 struct UnifiedSessionSource {
@@ -133,8 +129,7 @@ final class UnifiedSessionModel: ObservableObject {
         init(identity: UnifiedSessionIdentity) { self.identity = identity }
 
         func install(_ continuation: CheckedContinuation<Outcome, Never>) {
-            if let resolved { continuation.resume(returning: resolved) }
-            else { self.continuation = continuation }
+            if let resolved { continuation.resume(returning: resolved) } else { self.continuation = continuation }
         }
 
         func finish(_ outcome: Outcome) {
@@ -172,15 +167,9 @@ final class UnifiedSessionModel: ObservableObject {
     }
 
     func cancel() {
-        generation = UUID()
-        task?.cancel()
-        retries.values.forEach { $0.cancel() }
-        task = nil
-        pendingSources = []
-        scheduledIdentities = []
-        retries.removeAll()
-        requestKey = nil
-        loading = []
+        generation = UUID(); task?.cancel(); retries.values.forEach { $0.cancel() }
+        task = nil; pendingSources = []; scheduledIdentities = []; retries.removeAll()
+        requestKey = nil; loading = []
     }
 
     @discardableResult
@@ -294,7 +283,6 @@ final class UnifiedSessionModel: ObservableObject {
     func lastSuccessfulListRefresh(for identity: UnifiedSessionIdentity) -> Date? {
         lastSuccess[CacheKey(identity: identity, query: "")]
     }
-
     func waitForRefresh() async { await task?.value }
 
     func adoptActiveList(identity: UnifiedSessionIdentity, instanceName: String,
@@ -419,8 +407,7 @@ final class UnifiedSessionModel: ObservableObject {
 
     private static func localRows(_ source: UnifiedSessionSource, messages: [SessionSummary],
                                   query: String) -> [UnifiedSessionRecord] {
-        makeRecords(source.identity, source.instanceName, rows: messages,
-                    query: query, fullBody: false)
+        makeRecords(source.identity, source.instanceName, rows: messages, query: query, fullBody: false)
     }
 
     private static func makeRecords(_ identity: UnifiedSessionIdentity, _ instanceName: String,
@@ -430,10 +417,8 @@ final class UnifiedSessionModel: ObservableObject {
             guard session.archived != true else { return false }
             return query.isEmpty || session.displayTitle.localizedStandardContains(query) ||
                 (session.preview?.localizedStandardContains(query) ?? false)
-        }.map {
-            UnifiedSessionRecord(identity: identity, instanceName: instanceName,
-                session: $0, excerpt: $0.preview, matchedFullBody: fullBody)
-        }
+        }.map { UnifiedSessionRecord(identity: identity, instanceName: instanceName,
+            session: $0, excerpt: $0.preview, matchedFullBody: fullBody) }
     }
 
     private func publish() {

@@ -148,13 +148,14 @@ struct GatewayRequests {
 
     private func sessionRequest(_ id: String, _ suffix: String = "", query: [URLQueryItem] = [],
                                 body: [String: Any]? = nil, method: String? = nil) throws -> URLRequest {
-        try make("api/sessions/\(try Self.validatedID(id))\(suffix)", query: query, body: body, method: method)
+        let id = try Self.validatedID(id)
+        return try make("api/sessions/\(id)\(suffix)", query: query, body: body, method: method)
     }
 
     private func runRequest(_ id: String, _ suffix: String = "", query: [URLQueryItem] = [],
                             body: [String: Any]? = nil, timeout: TimeInterval = 30) throws -> URLRequest {
-        try make("v1/runs/\(try Self.validatedID(id))\(suffix)",
-                 query: query, body: body, timeout: timeout)
+        let id = try Self.validatedID(id)
+        return try make("v1/runs/\(id)\(suffix)", query: query, body: body, timeout: timeout)
     }
 
     private func controlRequest(_ id: String, _ kind: String, _ body: [String: Any]) throws -> URLRequest {

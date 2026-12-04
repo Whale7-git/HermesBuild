@@ -153,7 +153,10 @@ final class GatewayHistoryReader {
         ]
         for raw in candidates {
             guard let raw, !(raw is NSNull) else { continue }
-            let number = (raw as? NSNumber)?.doubleValue ?? (raw as? String).flatMap(Double.init)
+            let number: Double?
+            if let value = raw as? NSNumber { number = value.doubleValue }
+            else if let text = raw as? String { number = Double(text) }
+            else { number = nil }
             guard let number, number.isFinite, number >= 0, number <= 16_777_216 else { continue }
             return Int(number)
         }

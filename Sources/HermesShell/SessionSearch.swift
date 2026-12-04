@@ -22,7 +22,6 @@ extension SessionSearchHit {
 
 enum SessionDiscoveryError: LocalizedError {
     case invalidResponse, invalidRequest, unsupported
-
     var errorDescription: String? {
         switch self {
         case .invalidResponse: "服务器会话响应不完整，请刷新重试。"
@@ -32,9 +31,7 @@ enum SessionDiscoveryError: LocalizedError {
     }
 }
 
-struct SessionSearchResponse {
-    let hits: [SessionSearchHit]
-}
+struct SessionSearchResponse { let hits: [SessionSearchHit] }
 
 extension SessionSearchResponse {
     init(data: Data) throws {
@@ -62,18 +59,11 @@ final class SessionSearchModel: ObservableObject {
 
     init(debounce: @escaping () async throws -> Void = {
         try await Task.sleep(nanoseconds: 350_000_000)
-    }) {
-        self.debounce = debounce
-    }
+    }) { self.debounce = debounce }
 
     func cancel() {
-        generation = UUID()
-        task?.cancel()
-        task = nil
-        activeQuery = ""
-        hits = []
-        loading = false
-        errorText = nil
+        generation = UUID(); task?.cancel(); task = nil; activeQuery = ""
+        hits = []; loading = false; errorText = nil
     }
 
     @discardableResult
@@ -92,17 +82,13 @@ final class SessionSearchModel: ObservableObject {
         task = Task { [weak self] in
             guard let self else { return }
             defer {
-                if self.generation == ticket {
-                    self.loading = false
-                    self.task = nil
-                }
+                if self.generation == ticket { self.loading = false; self.task = nil }
             }
             do {
                 if debounced { try await self.debounce() }
                 try Task.checkCancellation()
                 let result = try await service.searchSessions(query: query)
-                guard self.generation == ticket, self.scope == scope,
-                      !Task.isCancelled else { return }
+                guard self.generation == ticket, self.scope == scope, !Task.isCancelled else { return }
                 self.hits = result.hits
             } catch {
                 guard self.generation == ticket, !Task.isCancelled else { return }
@@ -118,10 +104,7 @@ final class SessionSearchModel: ObservableObject {
 
     func refresh(query: String, scope: String, service: SessionDiscoveryService) async {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if self.scope == scope, activeQuery == query, let task {
-            await task.value
-            return
-        }
+        if self.scope == scope, activeQuery == query, let task { await task.value; return }
         await update(query: query, scope: scope, service: service,
                      debounced: false, preserveResults: true)?.value
     }
@@ -142,30 +125,17 @@ final class SessionArchiveModel: ObservableObject {
     init(pageSize: Int = 40) { self.pageSize = pageSize }
 
     func reset() {
-        generation = UUID()
-        reloadTask?.cancel()
-        reloadTask = nil
-        sessions = []
-        loading = false
-        errorText = nil
-        total = 0
-        nextOffset = 0
+        generation = UUID(); reloadTask?.cancel(); reloadTask = nil
+        sessions = []; loading = false; errorText = nil; total = 0; nextOffset = 0
     }
 
     func reload(scope: String, service: SessionDiscoveryService) async {
-        if self.scope == scope, let reloadTask {
-            await reloadTask.value
-            return
-        }
+        if self.scope == scope, let reloadTask { await reloadTask.value; return }
         if self.scope != scope {
             reset()
         } else {
-            generation = UUID()
-            reloadTask?.cancel()
-            reloadTask = nil
-            loading = false
-            errorText = nil
-            nextOffset = 0
+            generation = UUID(); reloadTask?.cancel(); reloadTask = nil
+            loading = false; errorText = nil; nextOffset = 0
         }
         self.scope = scope
         let ticket = generation
@@ -178,8 +148,7 @@ final class SessionArchiveModel: ObservableObject {
     func loadMore(service: SessionDiscoveryService) async {
         guard !loading, let offset = nextOffset else { return }
         let ticket = generation
-        loading = true
-        errorText = nil
+        loading = true; errorText = nil
         defer { if generation == ticket { loading = false } }
         do {
             let page = try await service.archivedSessions(offset: offset, limit: pageSize)
@@ -190,8 +159,7 @@ final class SessionArchiveModel: ObservableObject {
             var seen = offset == 0 ? Set<String>() : Set(sessions.map(\.sessionId))
             let rows = page.sessions.filter { seen.insert($0.sessionId).inserted }
             if offset == 0 { sessions = rows } else { sessions.append(contentsOf: rows) }
-            total = page.total
-            nextOffset = page.nextOffset
+            total = page.total; nextOffset = page.nextOffset
         } catch {
             guard generation == ticket, !Task.isCancelled else { return }
             errorText = "归档会话加载失败，请检查连接后重试。"
@@ -229,9 +197,7 @@ extension ArchivedSessionPage {
         guard !rows.isEmpty || next >= value.archived_count else {
             throw SessionDiscoveryError.invalidResponse
         }
-        sessions = rows
-        total = value.archived_count
-        offset = value.archived_offset
-        limit = value.archived_limit
+        sessions = rows; total = value.archived_count
+        offset = value.archived_offset; limit = value.archived_limit
     }
 }
