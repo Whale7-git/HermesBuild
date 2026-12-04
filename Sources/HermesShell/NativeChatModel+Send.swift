@@ -1,15 +1,9 @@
 import Foundation
-
 extension NativeChatModel {
-    @discardableResult
-    func acceptMessage(attachments: [ChatAttachmentPayload] = [],
-                       localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
+    @discardableResult func acceptMessage(attachments: [ChatAttachmentPayload] = [], localAttachments: PersistedAttachmentBatch? = nil) async -> Bool {
         return admitMessage(attachments: attachments, localAttachments: localAttachments)
     }
-
-    @discardableResult
-    func admitMessage(attachments: [ChatAttachmentPayload] = [],
-                      localAttachments: PersistedAttachmentBatch? = nil) -> Bool {
+    @discardableResult func admitMessage(attachments: [ChatAttachmentPayload] = [], localAttachments: PersistedAttachmentBatch? = nil) -> Bool {
         guard canAcceptMessage else { return false }
         let original = draft
         let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,8 +17,7 @@ extension NativeChatModel {
         let interrupt = sendMode == .interrupt ? active : nil
         var staged: [OutboxAttachmentReference] = []
         if let localBatch {
-            guard attachments.isEmpty, let store = draftStore,
-                  queuedTurns.count < ChatQueuedTurn.maximumCount else { return false }
+            guard attachments.isEmpty, let store = draftStore, queuedTurns.count < ChatQueuedTurn.maximumCount else { return false }
             switch messageOutbox.stageAttachments(localBatch, turnID: id, sessionID: sessionID, to: store) {
             case .staged(let references): staged = references
             case .invalid:
@@ -35,17 +28,13 @@ extension NativeChatModel {
                 return false
             }
         }
-        let accepted = enqueue(text: text, attachments: attachments,
-            composerText: original, origin: origin,
-            notice: "消息已保存，等待发送。",
-            admissionID: id, steerRunID: steer, stagedAttachments: staged)
+        let accepted = enqueue(
+            text: text, attachments: attachments, composerText: original, origin: origin, notice: "消息已保存，等待发送。", admissionID: id, steerRunID: steer, stagedAttachments: staged)
         guard accepted else {
             if localBatch != nil, let store = draftStore {
                 let rollback = store.saveOutboxAttachment(turnID: id, value: nil)
                 if !rollback.succeeded {
-                    if store.supportsProtectedOutboxAttachments {
-                        _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
-                    }
+                    if store.supportsProtectedOutboxAttachments { _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store) }
                     self.error = "消息未保存；本地附件暂存也未能清理，请检查本地存储。"
                 }
             }
@@ -53,43 +42,33 @@ extension NativeChatModel {
         }
         if let localBatch, let store = draftStore {
             let consumed = store.consumeOutboxAttachmentDraft(localBatch)
-            if consumed.succeeded { settledLocalAttachmentIDs = localBatch.items.map(\.id) }
-            else { self.error = "消息已保存；本地附件草稿尚未清理，将在上传前重试。" }
+            if consumed.succeeded { settledLocalAttachmentIDs = localBatch.items.map(\.id) } else { self.error = "消息已保存；本地附件草稿尚未清理，将在上传前重试。" }
         }
         if let steer {
             sendingWhileRunning = true
             Task { [weak self] in await self?.dispatchAdmittedSteer(id: id, runID: steer) }
         } else if let interrupt {
             Task { [weak self] in
-                guard let self, self.streamID == interrupt, !self.runtimeRetired,
-                      !self.suspended, !Task.isCancelled else { return }
+                guard let self, self.streamID == interrupt, !self.runtimeRetired, !self.suspended, !Task.isCancelled else { return }
                 await self.stop()
-                guard self.canSend, !self.queueUserPaused,
-                      self.queuedTurns.first?.id == id,
-                      case .settled(let run, _) = self.observedRun, run == interrupt else { return }
+                guard self.canSend, !self.queueUserPaused, self.queuedTurns.first?.id == id, case .settled(let run, _) = self.observedRun, run == interrupt else { return }
                 await self.flushQueuedIfNeeded(expectedTurnID: id)
             }
-        } else { requestOutboxDispatch() }
+        } else {
+            requestOutboxDispatch()
+        }
         return true
     }
-
     private var currentSteerRunID: String? {
-        guard canSendWhileRunning, case .active(let run) = observedRun, streamID == run else {
-            return nil
-        }
+        guard canSendWhileRunning, case .active(let run) = observedRun, streamID == run else { return nil }
         return run
     }
-
     func canSteerQueuedTurn(id: String) -> Bool {
-        currentSteerRunID != nil && messageOutbox.indexOfSteerableTurn(id) != nil &&
-            !queueRecoveryPaused && queueEditingTurnID == nil &&
-            attachmentPreparationID == nil && serverQueueDeliveryID == nil
+        currentSteerRunID != nil && messageOutbox.indexOfSteerableTurn(id) != nil && !queueRecoveryPaused && queueEditingTurnID == nil && attachmentPreparationID == nil
+            && serverQueueDeliveryID == nil
     }
-
-    @discardableResult
-    func steerQueuedTurn(id: String) async -> Bool {
-        guard canSteerQueuedTurn(id: id), let runID = currentSteerRunID,
-              let index = messageOutbox.indexOfSteerableTurn(id) else { return false }
+    @discardableResult func steerQueuedTurn(id: String) async -> Bool {
+        guard canSteerQueuedTurn(id: id), let runID = currentSteerRunID, let index = messageOutbox.indexOfSteerableTurn(id) else { return false }
         var next = queuedTurns
         next[index].delivery = .submitting
         next[index].steerRunID = runID
@@ -99,23 +78,17 @@ extension NativeChatModel {
         await dispatchAdmittedSteer(id: id, runID: runID)
         return true
     }
-
     private func dispatchAdmittedSteer(id: String, runID: String) async {
         defer { sendingWhileRunning = false }
-        guard !runtimeRetired,
-              let turn = queuedTurns.first(where: { $0.id == id && $0.steerRunID == runID }),
-              turn.delivery == .submitting else { return }
+        guard !runtimeRetired, let turn = queuedTurns.first(where: { $0.id == id && $0.steerRunID == runID }), turn.delivery == .submitting else { return }
         do {
             let result: AdmittedSteerResult
             if suspended || streamID != runID || stopping || Task.isCancelled {
-                result = .refused // no network write attempted
+                result = .refused  // no network write attempted
             } else {
-                result = try await api.steerAdmittedNativeTurn(
-                    sessionID: sessionID, runID: runID, text: turn.text)
+                result = try await api.steerAdmittedNativeTurn(sessionID: sessionID, runID: runID, text: turn.text)
             }
-            guard !runtimeRetired, let index = queuedTurns.firstIndex(where: {
-                $0.id == id && $0.steerRunID == runID && $0.delivery == .submitting
-            }) else { return }
+            guard !runtimeRetired, let index = queuedTurns.firstIndex(where: { $0.id == id && $0.steerRunID == runID && $0.delivery == .submitting }) else { return }
             var next = queuedTurns
             if result == .accepted {
                 next.remove(at: index)
@@ -127,9 +100,7 @@ extension NativeChatModel {
                 next[index].automaticAfterStreamID = streamID
                 if commitQueueMutation(next) { notice = "本轮未接收补充指令，消息已保存待发送。" }
             }
-            if queuedTurns.contains(where: { $0.id == id && $0.steerRunID == runID }) {
-                retainUnconfirmedSteer(id: id, runID: runID)
-            }
+            if queuedTurns.contains(where: { $0.id == id && $0.steerRunID == runID }) { retainUnconfirmedSteer(id: id, runID: runID) }
         } catch {
             guard !runtimeRetired else { return }
             retainUnconfirmedSteer(id: id, runID: runID)
@@ -138,28 +109,21 @@ extension NativeChatModel {
         sendingWhileRunning = false
         requestOutboxDispatch()
     }
-
     private func retainUnconfirmedSteer(id: String, runID: String) {
-        guard let index = queuedTurns.firstIndex(where: {
-            $0.id == id && $0.steerRunID == runID
-        }) else { return }
+        guard let index = queuedTurns.firstIndex(where: { $0.id == id && $0.steerRunID == runID }) else { return }
         var next = queuedTurns
         next[index].delivery = .uncertain
         next[index].automaticAfterStreamID = nil
-        if !commitQueueMutation(next) {
-            messageOutbox.failClosedAfterPersistenceFailure(id: id)
-        }
+        if !commitQueueMutation(next) { messageOutbox.failClosedAfterPersistenceFailure(id: id) }
         pauseQueueForRecovery()
     }
-
     func requestOutboxDispatch() {
         guard attachmentPreparationID == nil else { return }
         guard let candidate = queuedTurns.first(where: { $0.isUnsubmittedAdmission }) else {
             if let head = queuedTurns.first, head.delivery == .accepted {
                 let id = head.id
                 Task { [weak self] in
-                    guard let self, self.queuedTurns.first?.id == id,
-                          !Task.isCancelled else { return }
+                    guard let self, self.queuedTurns.first?.id == id, !Task.isCancelled else { return }
                     _ = self.adoptServerFIFOHead()
                 }
             }
@@ -175,18 +139,13 @@ extension NativeChatModel {
             requestServerFIFOAdmission()
             return
         }
-        guard serverQueueDeliveryID == nil, canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed,
-              queueEditingTurnID == nil else { return }
+        guard serverQueueDeliveryID == nil, canSend, !queueUserPaused, !runtimeRetired, !queueSaveFailed, queueEditingTurnID == nil else { return }
         let completedRun: String?
-        if case .settled(let id, .completed) = observedRun { completedRun = id }
-        else { completedRun = nil }
+        if case .settled(let id, .completed) = observedRun { completedRun = id } else { completedRun = nil }
         if let dependency = candidate.automaticAfterStreamID {
-            let verified = completedRun == dependency ||
-                api.verifiedTerminalOutcome(sessionID: sessionID, runID: dependency) == .completed ||
-                api.wasHistorySettled(sessionID: sessionID, runID: dependency) ||
-                archivedRunReplies.contains {
-                    $0.runID == dependency && $0.outcome == .completed
-                }
+            let verified =
+                completedRun == dependency || api.verifiedTerminalOutcome(sessionID: sessionID, runID: dependency) == .completed
+                || api.wasHistorySettled(sessionID: sessionID, runID: dependency) || archivedRunReplies.contains { $0.runID == dependency && $0.outcome == .completed }
             guard verified else { return }
             var next = queuedTurns
             guard let index = next.firstIndex(where: { $0.id == candidate.id }) else { return }
@@ -194,66 +153,45 @@ extension NativeChatModel {
             guard commitQueueMutation(next) else { return }
         }
         if queueRecoveryPaused && !canDeferOlderRunToServerFIFO {
-            guard completedRun != nil, pendingSend == nil,
-                  activeTurnRecovery == nil || needsFIFO,
-                  localRecordIssues[.queuedTurns] == nil,
-                  localRecordIssues[.pendingSend] == nil,
-                  localRecordIssues[.activeRun] == nil,
-                  localRecordIssues[.queuePause] == nil else { return }
+            guard completedRun != nil, pendingSend == nil, activeTurnRecovery == nil || needsFIFO, localRecordIssues[.queuedTurns] == nil, localRecordIssues[.pendingSend] == nil,
+                localRecordIssues[.activeRun] == nil, localRecordIssues[.queuePause] == nil
+            else { return }
             resumeQueueAfterRecovery()
         }
         guard !queueAutomaticDispatchPaused else { return }
         let id = candidate.id
         Task { [weak self] in
-            guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
-                  self.canSend,
-                  self.queuedTurns.first(where: { $0.id == id })?.isUnsubmittedAdmission == true,
-                  self.queuedTurns.first(where: { $0.id == id })?.automaticAfterStreamID == nil else { return }
+            guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused, self.canSend, self.queuedTurns.first(where: { $0.id == id })?.isUnsubmittedAdmission == true,
+                self.queuedTurns.first(where: { $0.id == id })?.automaticAfterStreamID == nil
+            else { return }
             await self.flushQueuedIfNeeded(expectedTurnID: id)
         }
     }
-
     private func scheduleCapacityRetry() {
         capacityRetryTask?.cancel()
-        guard !runtimeRetired, !queueUserPaused,
-              queuedTurns.contains(where: { $0.isUnsubmittedAdmission }) else { return }
+        guard !runtimeRetired, !queueUserPaused, queuedTurns.contains(where: { $0.isUnsubmittedAdmission }) else { return }
         capacityRetryAttempt = min(capacityRetryAttempt + 1, 6)
         let seconds = min(30, 1 << max(0, capacityRetryAttempt - 1))
         let ticket = UUID()
         capacityRetryTicket = ticket
         capacityRetryTask = Task { @MainActor [weak self] in
-            do { try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000) }
-            catch { return }
-            guard let self, self.capacityRetryTicket == ticket,
-                  !self.runtimeRetired, !self.suspended, !self.queueUserPaused else { return }
+            do { try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000) } catch { return }
+            guard let self, self.capacityRetryTicket == ticket, !self.runtimeRetired, !self.suspended, !self.queueUserPaused else { return }
             self.capacityRetryTask = nil
             self.capacityRetryTicket = nil
             self.requestOutboxDispatch()
         }
     }
-
     private func queuedDispatchRequiresServerFIFO(_ candidate: ChatQueuedTurn) -> Bool {
-        if pendingSend != nil || messageOutbox.hasUnresolvedDelivery ||
-            observedRun.isUnknown ||
-            (activeTurnRecovery != nil && !running) {
-            return true
-        }
-        guard let index = queuedTurns.firstIndex(where: { $0.id == candidate.id }) else {
-            return true
-        }
-        return queuedTurns[..<index].contains {
-            $0.delivery == .accepted || $0.delivery == .uncertain
-        }
+        if pendingSend != nil || messageOutbox.hasUnresolvedDelivery || observedRun.isUnknown || (activeTurnRecovery != nil && !running) { return true }
+        guard let index = queuedTurns.firstIndex(where: { $0.id == candidate.id }) else { return true }
+        return queuedTurns[..<index].contains { $0.delivery == .accepted || $0.delivery == .uncertain }
     }
-
     private func parkQueuedPendingForServerFIFO() -> Bool {
         guard let pending = pendingSend else { return true }
-        guard let id = pending.queuedTurnID,
-              let index = queuedTurns.firstIndex(where: { $0.id == id }),
-              queuedTurns[index].needsReconcile,
-              queuedTurns[index].submissionKey == pending.submissionKey,
-              queuedTurns[index].text == pending.text,
-              queuedTurns[index].attachments == pending.attachments else { return false }
+        guard let id = pending.queuedTurnID, let index = queuedTurns.firstIndex(where: { $0.id == id }), queuedTurns[index].needsReconcile,
+            queuedTurns[index].submissionKey == pending.submissionKey, queuedTurns[index].text == pending.text, queuedTurns[index].attachments == pending.attachments
+        else { return false }
         if queuedTurns[index].delivery != .uncertain {
             var next = queuedTurns
             next[index].delivery = .uncertain
@@ -264,18 +202,15 @@ extension NativeChatModel {
         submissionDisposition = .awaitingDecision
         return true
     }
-
     private func requestServerFIFOAdmission() {
         guard serverFIFOAdmissionVerified else {
             refreshServerFIFOAuthority()
             return
         }
         if pendingSend != nil && !parkQueuedPendingForServerFIFO() { return }
-        guard serverQueueDeliveryID == nil, attachmentPreparationID == nil, draftStore != nil, canSendWhileRunning,
-              !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
-              let current = streamID,
-              let candidate = queuedTurns.first(where: { $0.isUnsubmittedAdmission }),
-              candidate.isUnsubmittedAdmission else { return }
+        guard serverQueueDeliveryID == nil, attachmentPreparationID == nil, draftStore != nil, canSendWhileRunning, !queueAutomaticDispatchPaused, queueEditingTurnID == nil,
+            let current = streamID, let candidate = queuedTurns.first(where: { $0.isUnsubmittedAdmission }), candidate.isUnsubmittedAdmission
+        else { return }
         let id = candidate.id
         let generation = revision
         serverQueueDeliveryID = id
@@ -288,52 +223,35 @@ extension NativeChatModel {
                     if accepted || !self.running { self.requestOutboxDispatch() }
                 }
             }
-            guard self.revision == generation, !Task.isCancelled,
-                  !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused,
-                  self.queueEditingTurnID == nil,
-                  self.canSendWhileRunning, self.streamID == current,
-                  let initialIndex = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-                  self.queuedTurns[..<initialIndex].allSatisfy({
-                      $0.delivery == .accepted || $0.delivery == .uncertain
-                  }) else { return }
-            if !self.queuedTurns[initialIndex].stagedAttachments.isEmpty {
-                guard await self.prepareOutboxAttachments(id: id) else { return }
-            }
-            guard await self.api.verifiesServerFIFOAdmission(),
-                  self.revision == generation, !Task.isCancelled,
-                  self.serverQueueDeliveryID == id,
-                  !self.stopping, !self.queueAutomaticDispatchPaused, self.queueEditingTurnID == nil,
-                  self.canSendWhileRunning, self.streamID == current,
-                  let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-                  self.queuedTurns[..<index].allSatisfy({
-                      $0.delivery == .accepted || $0.delivery == .uncertain
-                  }),
-                  self.queuedTurns[index].stagedAttachments.isEmpty else { return }
-            guard let submission = self.messageOutbox.preparingSubmission(id: id, historyEnd: nil,
-                      knownIDs: Self.recoveryKnownIDs(in: self.buffer.messages), carriesSubmissionKey: true),
-                  let key = submission.turn.submissionKey,
-                  self.commitQueueMutation(submission.entries) else { return }
+            guard self.revision == generation, !Task.isCancelled, !self.runtimeRetired, !self.suspended, !self.queueAutomaticDispatchPaused, self.queueEditingTurnID == nil,
+                self.canSendWhileRunning, self.streamID == current, let initialIndex = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+                self.queuedTurns[..<initialIndex].allSatisfy({ $0.delivery == .accepted || $0.delivery == .uncertain })
+            else { return }
+            if !self.queuedTurns[initialIndex].stagedAttachments.isEmpty { guard await self.prepareOutboxAttachments(id: id) else { return } }
+            guard await self.api.verifiesServerFIFOAdmission(), self.revision == generation, !Task.isCancelled, self.serverQueueDeliveryID == id, !self.stopping,
+                !self.queueAutomaticDispatchPaused, self.queueEditingTurnID == nil, self.canSendWhileRunning, self.streamID == current,
+                let index = self.queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
+                self.queuedTurns[..<index].allSatisfy({ $0.delivery == .accepted || $0.delivery == .uncertain }), self.queuedTurns[index].stagedAttachments.isEmpty
+            else { return }
+            guard
+                let submission = self.messageOutbox.preparingSubmission(
+                    id: id, historyEnd: nil, knownIDs: Self.recoveryKnownIDs(in: self.buffer.messages), carriesSubmissionKey: true), let key = submission.turn.submissionKey,
+                self.commitQueueMutation(submission.entries)
+            else { return }
             let exact = submission.turn
             do {
                 let received = try await self.api.enqueueAdmittedNativeTurn(
-                    sessionID: self.sessionID, text: exact.text, attachments: exact.attachments,
-                    reasoningEffort: exact.admittedReasoningEffort, submissionKey: key,
+                    sessionID: self.sessionID, text: exact.text, attachments: exact.attachments, reasoningEffort: exact.admittedReasoningEffort, submissionKey: key,
                     isCurrent: { [weak self] in
                         guard let self else { return false }
-                        return !self.runtimeRetired && !self.suspended && !self.stopping &&
-                            self.revision == generation && self.streamID == current &&
-                            !self.queueAutomaticDispatchPaused && self.queueEditingTurnID == nil &&
-                            self.serverQueueDeliveryID == id &&
-                            self.queuedTurns.contains(where: { $0.id == id &&
-                                $0.delivery == .submitting && $0.submissionKey == key })
+                        return !self.runtimeRetired && !self.suspended && !self.stopping && self.revision == generation && self.streamID == current
+                            && !self.queueAutomaticDispatchPaused && self.queueEditingTurnID == nil && self.serverQueueDeliveryID == id
+                            && self.queuedTurns.contains(where: { $0.id == id && $0.delivery == .submitting && $0.submissionKey == key })
                     })
-                guard !self.runtimeRetired,
-                      let i = self.queuedTurns.firstIndex(where: { $0.id == id &&
-                          $0.submissionKey == key && $0.delivery == .submitting }) else { return }
+                guard !self.runtimeRetired, let i = self.queuedTurns.firstIndex(where: { $0.id == id && $0.submissionKey == key && $0.delivery == .submitting }) else { return }
                 var updated = self.queuedTurns
                 if let run = received {
-                    guard !run.isEmpty, run != current,
-                          !updated.contains(where: { $0.acceptedRunID == run }) else {
+                    guard !run.isEmpty, run != current, !updated.contains(where: { $0.acceptedRunID == run }) else {
                         throw ChatCoreError.malformed("duplicate queued Run identity")
                     }
                     updated[i].acceptedRunID = run
@@ -345,9 +263,7 @@ extension NativeChatModel {
                     _ = self.commitQueueMutation(updated)
                 }
             } catch {
-                guard !self.runtimeRetired,
-                      let i = self.queuedTurns.firstIndex(where: { $0.id == id &&
-                          $0.submissionKey == key && $0.delivery == .submitting }) else { return }
+                guard !self.runtimeRetired, let i = self.queuedTurns.firstIndex(where: { $0.id == id && $0.submissionKey == key && $0.delivery == .submitting }) else { return }
                 var updated = self.queuedTurns
                 updated[i].delivery = .uncertain
                 updated[i].automaticAfterStreamID = nil
@@ -357,21 +273,15 @@ extension NativeChatModel {
             }
         }
     }
-
     private func adoptServerFIFOHead() -> Bool {
-        guard !runtimeRetired, !suspended, !running, !readOnly,
-              !recoveryRecordsUnreadable, !reconciling,
-              !observedRun.isActive, !unresolvedExecutionOrDelivery, pendingSend == nil,
-              activeTurnRecovery == nil, serverQueueDeliveryID == nil,
-              let head = queuedTurns.first,
-              head.delivery == .accepted, let run = head.acceptedRunID,
-              let key = head.submissionKey, RunSubmissionIdentity.valid(key) else { return false }
+        guard !runtimeRetired, !suspended, !running, !readOnly, !recoveryRecordsUnreadable, !reconciling, !observedRun.isActive, !unresolvedExecutionOrDelivery, pendingSend == nil,
+            activeTurnRecovery == nil, serverQueueDeliveryID == nil, let head = queuedTurns.first, head.delivery == .accepted, let run = head.acceptedRunID,
+            let key = head.submissionKey, RunSubmissionIdentity.valid(key)
+        else { return false }
         let command = head.attachments.isEmpty ? ChatSlashCommand.parse(head.text) : nil
-        var receipt = ActiveTurnRecovery(runID: run, historyEnd: nil,
-            knownIDs: head.knownIDs, text: head.text,
-            attachmentPaths: Set(head.attachments.map(\.path)),
-            pendingSendID: head.localMessageID, queuedTurnID: head.id,
-            submissionKey: key, submittedAt: head.submittedAt)
+        var receipt = ActiveTurnRecovery(
+            runID: run, historyEnd: nil, knownIDs: head.knownIDs, text: head.text, attachmentPaths: Set(head.attachments.map(\.path)), pendingSendID: head.localMessageID,
+            queuedTurnID: head.id, submissionKey: key, submittedAt: head.submittedAt)
         if let command {
             switch command.kind {
             case .compress, .reset: receipt.commandAllowsEmptyReply = true
@@ -401,97 +311,68 @@ extension NativeChatModel {
         var turn = ChatTranscript()
         turn.messages = buffer.messages
         if !turn.messages.contains(where: { $0.id == head.localMessageID }) {
-            turn.messages.append(ChatMessage(id: head.localMessageID, role: "user",
-                content: head.text, timestamp: head.admittedAt,
-                attachmentPaths: head.attachments.map(\.path), delivery: .accepted))
+            turn.messages.append(
+                ChatMessage(
+                    id: head.localMessageID, role: "user", content: head.text, timestamp: head.admittedAt, attachmentPaths: head.attachments.map(\.path), delivery: .accepted))
         }
         turn.tools = buffer.tools
         buffer = turn
-        resumeAcceptedSubmission(AdmittedRunReceipt(runID: run,
-            sessionVerified: !api.separatesRunAndHistory))
+        resumeAcceptedSubmission(AdmittedRunReceipt(runID: run, sessionVerified: !api.separatesRunAndHistory))
         return true
     }
-
     private func resumeAcceptedSubmission(_ received: AdmittedRunReceipt) {
         streamID = received.runID
         observedRun.observe(.active(runID: received.runID))
-        if received.sessionVerified {
-            attach(streamID: received.runID)
-        } else if let receipt = activeTurnRecovery, receipt.runID == received.runID {
-            probeAcceptedRun(receipt)
-        }
+        if received.sessionVerified { attach(streamID: received.runID) } else if let receipt = activeTurnRecovery, receipt.runID == received.runID { probeAcceptedRun(receipt) }
         flush()
     }
-
     #if !canImport(SwiftUI)
-    @discardableResult
-    func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
-        guard canAcceptMessage else { return false }
-        let originalDraft = draft
-        guard !sendingWhileRunning,
-              !submitting || pendingSend?.composerText != originalDraft else { return false }
-        let typed = originalDraft.trimmingCharacters(in:.whitespacesAndNewlines)
-        let origin: ChatSendOrigin = typed.isEmpty && !attachments.isEmpty ? .systemPlaceholder : .userInput
-        let text = typed.isEmpty ? (attachments.isEmpty ? "" : Self.attachmentOnlyText) : typed
-        guard !text.isEmpty else { return false }
-        let slashCommand = attachments.isEmpty ? ChatSlashCommand.parse(text) : nil
-        if running, canSendWhileRunning {
-            return await sendWhileRunning(text: text, attachments: attachments,
-                                          composerText: originalDraft, origin: origin,
-                                          slashCommand: slashCommand)
-        }
-        if !canSend || !queuedTurns.isEmpty || queueUserPaused {
-            let accepted = enqueue(text: text, attachments: attachments,
-                                   composerText: originalDraft, origin: origin,
-                                   notice: "消息已保存，等待发送。")
-            if accepted && canSend && !queueAutomaticDispatchPaused && queuedTurns.first?.automaticAfterStreamID == nil {
-                Task { [weak self] in
-                    guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused,
-                          self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
-                    await self.flushQueuedIfNeeded()
+        @discardableResult func send(attachments: [ChatAttachmentPayload] = []) async -> Bool {
+            guard canAcceptMessage else { return false }
+            let originalDraft = draft
+            guard !sendingWhileRunning, !submitting || pendingSend?.composerText != originalDraft else { return false }
+            let typed = originalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let origin: ChatSendOrigin = typed.isEmpty && !attachments.isEmpty ? .systemPlaceholder : .userInput
+            let text = typed.isEmpty ? (attachments.isEmpty ? "" : Self.attachmentOnlyText) : typed
+            guard !text.isEmpty else { return false }
+            let slashCommand = attachments.isEmpty ? ChatSlashCommand.parse(text) : nil
+            if running, canSendWhileRunning {
+                return await sendWhileRunning(text: text, attachments: attachments, composerText: originalDraft, origin: origin, slashCommand: slashCommand)
+            }
+            if !canSend || !queuedTurns.isEmpty || queueUserPaused {
+                let accepted = enqueue(text: text, attachments: attachments, composerText: originalDraft, origin: origin, notice: "消息已保存，等待发送。")
+                if accepted && canSend && !queueAutomaticDispatchPaused && queuedTurns.first?.automaticAfterStreamID == nil {
+                    Task { [weak self] in
+                        guard let self, !Task.isCancelled, !self.queueAutomaticDispatchPaused, self.queuedTurns.first?.automaticAfterStreamID == nil else { return }
+                        await self.flushQueuedIfNeeded()
+                    }
                 }
+                return accepted
             }
-            return accepted
+            return await submit(text: text, attachments: attachments, composerText: originalDraft, consumeDraft: true, origin: origin, slashCommand: slashCommand)
         }
-        return await submit(text: text, attachments: attachments, composerText: originalDraft,
-                            consumeDraft: true, origin: origin, slashCommand: slashCommand)
-    }
-
-    private func sendWhileRunning(text: String, attachments: [ChatAttachmentPayload],
-                                 composerText: String, origin: ChatSendOrigin,
-                                 slashCommand: ChatSlashCommand.Match? = nil) async -> Bool {
-        switch sendMode {
-        case .steer:
-            if !attachments.isEmpty {
-                return enqueue(text: text, attachments: attachments, composerText: composerText,
-                               origin: origin, notice: "带附件的消息已排队，本轮结束后完整发送。")
+        private func sendWhileRunning(text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match? = nil)
+            async -> Bool
+        {
+            switch sendMode {
+            case .steer:
+                if !attachments.isEmpty { return enqueue(text: text, attachments: attachments, composerText: composerText, origin: origin, notice: "带附件的消息已排队，本轮结束后完整发送。") }
+                return await steer(text: text, composerText: composerText)
+            case .queue: return enqueue(text: text, attachments: attachments, composerText: composerText, origin: origin, notice: "已排队，这轮回复结束后自动发出。")
+            case .interrupt: return await interruptThenSend(text: text, attachments: attachments, composerText: composerText, origin: origin, slashCommand: slashCommand)
             }
-            return await steer(text: text, composerText: composerText)
-        case .queue:
-            return enqueue(text: text, attachments: attachments, composerText: composerText,
-                           origin: origin, notice: "已排队，这轮回复结束后自动发出。")
-        case .interrupt:
-            return await interruptThenSend(text: text, attachments: attachments,
-                                           composerText: composerText, origin: origin,
-                                           slashCommand: slashCommand)
         }
-    }
-
     #endif
-
-    private func enqueue(text: String, attachments: [ChatAttachmentPayload], composerText: String,
-                         origin: ChatSendOrigin, notice: String,
-                         admissionID: String = "queued-" + UUID().uuidString,
-                         steerRunID: String? = nil,
-                         stagedAttachments: [OutboxAttachmentReference] = []) -> Bool {
-        guard let admission = messageOutbox.preparingAdmission(
-            id: admissionID, text: text, attachments: attachments,
-            composerText: composerText, origin: origin, activeRunID: streamID,
-            historyEnd: confirmedHistoryEnd,
-            knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-            submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil,
-            reasoningEffort: api.supportsReasoningEffort ? requestedReasoningEffort : nil,
-            steerRunID: steerRunID, stagedAttachments: stagedAttachments) else {
+    private func enqueue(
+        text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin, notice: String, admissionID: String = "queued-" + UUID().uuidString,
+        steerRunID: String? = nil, stagedAttachments: [OutboxAttachmentReference] = []
+    ) -> Bool {
+        guard
+            let admission = messageOutbox.preparingAdmission(
+                id: admissionID, text: text, attachments: attachments, composerText: composerText, origin: origin, activeRunID: streamID, historyEnd: confirmedHistoryEnd,
+                knownIDs: Self.recoveryKnownIDs(in: buffer.messages), submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil,
+                reasoningEffort: api.supportsReasoningEffort ? requestedReasoningEffort : nil, steerRunID: steerRunID, stagedAttachments: stagedAttachments)
+        else {
             error = "队列已满（最多 \(ChatQueuedTurn.maximumCount) 条），本次草稿和附件已保留。"
             return false
         }
@@ -506,121 +387,98 @@ extension NativeChatModel {
         if steerRunID == nil {
             noteAdmittedMessage(admission.turn)
             settleAcceptedAttachments(attachments.map(\.path))
+        } else {
+            settledAttachmentPaths = attachments.map(\.path)
         }
-        else { settledAttachmentPaths = attachments.map(\.path) }
-        recordRuntimeLog(.info, "send",
-            "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
+        recordRuntimeLog(.info, "send", "queued count=\(queuedTurns.count) chars=\(text.count) attachments=\(attachments.count)")
         flush()
         return true
     }
-
     #if !canImport(SwiftUI)
-    func steer(text: String, composerText: String) async -> Bool {
-        let generation = revision
-        sendingWhileRunning = true
-        defer { sendingWhileRunning = false }
-        recordRuntimeLog(.info, "send", "steer start chars=\(text.count)")
-        do {
-            let fallback = try await api.steerNativeTurn(sessionID: sessionID, text: text)
-            guard generation == revision, !suspended, !Task.isCancelled else { return false }
-            if let fallback {
-                recordRuntimeLog(.warning, "send",
-                    "steer refused -> queued")
-                return enqueue(text: text, attachments: [], composerText: composerText,
-                               origin: .userInput, notice: Self.steerFallbackNotice(fallback))
+        func steer(text: String, composerText: String) async -> Bool {
+            let generation = revision
+            sendingWhileRunning = true
+            defer { sendingWhileRunning = false }
+            recordRuntimeLog(.info, "send", "steer start chars=\(text.count)")
+            do {
+                let fallback = try await api.steerNativeTurn(sessionID: sessionID, text: text)
+                guard generation == revision, !suspended, !Task.isCancelled else { return false }
+                if let fallback {
+                    recordRuntimeLog(.warning, "send", "steer refused -> queued")
+                    return enqueue(text: text, attachments: [], composerText: composerText, origin: .userInput, notice: Self.steerFallbackNotice(fallback))
+                }
+                error = nil
+                clearOriginalDraft(composerText)
+                notice = "已发送引导，本轮回复继续。"
+                recordRuntimeLog(.info, "send", "steer ok")
+                return true
+            } catch {
+                guard generation == revision, !suspended, !Task.isCancelled else { return false }
+                if handleAuthenticationFailure(error) { return false }
+                let failure = HermesErrorPresentation.userMessage(for: error)
+                self.error = failure
+                notice = "暂时无法确认补充消息是否送达，已保留草稿。"
+                recordRuntimeLog(.error, "send", "steer fail category=\(Self.runtimeErrorCategory(error))")
+                return false
             }
-            error = nil
-            clearOriginalDraft(composerText)
-            notice = "已发送引导，本轮回复继续。"
-            recordRuntimeLog(.info, "send", "steer ok")
-            return true
-        } catch {
-            guard generation == revision, !suspended, !Task.isCancelled else { return false }
-            if handleAuthenticationFailure(error) { return false }
-            let failure = HermesErrorPresentation.userMessage(for: error)
-            self.error = failure
-            notice = "暂时无法确认补充消息是否送达，已保留草稿。"
-            recordRuntimeLog(.error, "send", "steer fail category=\(Self.runtimeErrorCategory(error))")
-            return false
         }
-    }
-
-    private func interruptThenSend(text: String, attachments: [ChatAttachmentPayload],
-                                   composerText: String, origin: ChatSendOrigin,
-                                   slashCommand: ChatSlashCommand.Match? = nil) async -> Bool {
-        recordRuntimeLog(.info, "send", "interrupt start")
-        if streamID != nil { await stop() }
-        guard canSend else {
-            notice = "上一条回复尚未确认结束，这条消息未发送，请同步状态。"
-            return false
+        private func interruptThenSend(
+            text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match? = nil
+        ) async -> Bool {
+            recordRuntimeLog(.info, "send", "interrupt start")
+            if streamID != nil { await stop() }
+            guard canSend else {
+                notice = "上一条回复尚未确认结束，这条消息未发送，请同步状态。"
+                return false
+            }
+            return await submit(text: text, attachments: attachments, composerText: composerText, consumeDraft: true, origin: origin, slashCommand: slashCommand)
         }
-        return await submit(text: text, attachments: attachments, composerText: composerText,
-                            consumeDraft: true, origin: origin, slashCommand: slashCommand)
-    }
-
-    private static func steerFallbackNotice(_ fallback: String) -> String {
-        let reason: String
-        switch fallback {
-        case "not_running": reason = "本轮已经结束"
-        case "stream_dead": reason = "回复流已断开"
-        case "no_cached_agent": reason = "服务端没有活跃的 agent"
-        case "agent_lacks_steer": reason = "服务端版本不支持引导"
-        case "gateway_steer_queued": reason = "网关已改为排队处理"
-        default: reason = "服务端未接收消息"
+        private static func steerFallbackNotice(_ fallback: String) -> String {
+            let reason: String
+            switch fallback {
+            case "not_running": reason = "本轮已经结束"
+            case "stream_dead": reason = "回复流已断开"
+            case "no_cached_agent": reason = "服务端没有活跃的 agent"
+            case "agent_lacks_steer": reason = "服务端版本不支持引导"
+            case "gateway_steer_queued": reason = "网关已改为排队处理"
+            default: reason = "服务端未接收消息"
+            }
+            return "\(reason)，已改为排队，本轮结束后自动发出。"
         }
-        return "\(reason)，已改为排队，本轮结束后自动发出。"
-    }
-
     #endif
-
     private func prepareOutboxAttachments(id: String) async -> Bool {
-        guard attachmentPreparationID == nil, !runtimeRetired, !suspended,
-              queueEditingTurnID == nil, let store = draftStore,
-              let row = queuedTurns.first(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-              !row.stagedAttachments.isEmpty else { return false }
+        guard attachmentPreparationID == nil, !runtimeRetired, !suspended, queueEditingTurnID == nil, let store = draftStore,
+            let row = queuedTurns.first(where: { $0.id == id && $0.isUnsubmittedAdmission }), !row.stagedAttachments.isEmpty
+        else { return false }
         attachmentPreparationID = id
         defer { attachmentPreparationID = nil }
-
-        let result = await outboxAttachmentDelivery.prepare(row, in: sessionID, store: store, service: api,
+        let result = await outboxAttachmentDelivery.prepare(
+            row, in: sessionID, store: store, service: api,
             isCurrent: { [self] in
-                !runtimeRetired && !suspended && attachmentPreparationID == id &&
-                    queuedTurns.contains(where: { $0.id == id && $0.isUnsubmittedAdmission &&
-                        $0.stagedAttachments == row.stagedAttachments })
-            }, onDraftTransferred: { [self] ids in
-                settledLocalAttachmentIDs = ids
-            })
+                !runtimeRetired && !suspended && attachmentPreparationID == id
+                    && queuedTurns.contains(where: { $0.id == id && $0.isUnsubmittedAdmission && $0.stagedAttachments == row.stagedAttachments })
+            }, onDraftTransferred: { [self] ids in settledLocalAttachmentIDs = ids })
         guard !runtimeRetired, !suspended, !Task.isCancelled else { return false }
         switch result {
         case .prepared(let attachments):
-            guard let index = queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }),
-                  queuedTurns[index].stagedAttachments == row.stagedAttachments else { return false }
+            guard let index = queuedTurns.firstIndex(where: { $0.id == id && $0.isUnsubmittedAdmission }), queuedTurns[index].stagedAttachments == row.stagedAttachments else {
+                return false
+            }
             var next = queuedTurns
             next[index].attachments = attachments
             next[index].stagedAttachments = []
             return commitQueueMutation(next)
-        case .unavailable:
-            error = "待发附件无法读取，消息已保留，未提交。"
-        case .draftTransferFailed:
-            error = "附件草稿尚未安全转移，消息已保留，未提交。"
-        case .receiptWriteFailed:
-            error = "附件上传结果未能保存，原始数据已保留，消息未提交。"
-        case .uploadFailed:
-            error = "附件暂未上传，消息与原始数据已保留，可稍后重试。"
-        case .cancelled:
-            break
+        case .unavailable: error = "待发附件无法读取，消息已保留，未提交。"
+        case .draftTransferFailed: error = "附件草稿尚未安全转移，消息已保留，未提交。"
+        case .receiptWriteFailed: error = "附件上传结果未能保存，原始数据已保留，消息未提交。"
+        case .uploadFailed: error = "附件暂未上传，消息与原始数据已保留，可稍后重试。"
+        case .cancelled: break
         }
         return false
     }
-
-    @discardableResult
-    func flushQueuedIfNeeded(completedStreamID: String? = nil, expectedTurnID: String? = nil) async -> Bool {
-        guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged else {
-            return false
-        }
-        if queuedTurns.first?.delivery == .accepted,
-           !queuedTurns.contains(where: { $0.isUnsubmittedAdmission }) {
-            return adoptServerFIFOHead()
-        }
+    @discardableResult func flushQueuedIfNeeded(completedStreamID: String? = nil, expectedTurnID: String? = nil) async -> Bool {
+        guard !runtimeRetired, !recoveryOnly, !running, !stopping, !suspended, !stopAcknowledged else { return false }
+        if queuedTurns.first?.delivery == .accepted, !queuedTurns.contains(where: { $0.isUnsubmittedAdmission }) { return adoptServerFIFOHead() }
         guard serverQueueDeliveryID == nil, attachmentPreparationID == nil else { return false }
         let candidate: ChatQueuedTurn
         if let expectedTurnID {
@@ -637,11 +495,9 @@ extension NativeChatModel {
         }
         if needsFIFO && !parkQueuedPendingForServerFIFO() { return false }
         switch ChatQueueDispatchPlan.make(
-            turns: queuedTurns, completedStreamID: completedStreamID,
-            paused: queueAutomaticDispatchPaused, editing: queueEditingTurnID != nil,
-            deferKeyedPredecessors: needsFIFO) {
-        case .blocked:
-            return false
+            turns: queuedTurns, completedStreamID: completedStreamID, paused: queueAutomaticDispatchPaused, editing: queueEditingTurnID != nil, deferKeyedPredecessors: needsFIFO)
+        {
+        case .blocked: return false
         case .admissionRequired(let index):
             pauseQueueForRecovery()
             error = "第 \(index + 1) 条旧版队列消息需要先确认发送设置；尚未向服务器提交。"
@@ -650,49 +506,39 @@ extension NativeChatModel {
             error = "第 \(index + 1) 条消息的发送结果尚未确认；它仍保留原提交身份，不会被重发。"
             return false
         case .dispatch(let index):
-            guard queuedTurns.indices.contains(index), queuedTurns[index].id == candidate.id,
-                  queuedTurns[index].steerRunID == nil else { return false }
+            guard queuedTurns.indices.contains(index), queuedTurns[index].id == candidate.id, queuedTurns[index].steerRunID == nil else { return false }
             guard canSend else { return false }
         }
-        guard let queued = queuedTurns.first(where: { $0.id == candidate.id }),
-              queued.steerRunID == nil else { return false }
+        guard let queued = queuedTurns.first(where: { $0.id == candidate.id }), queued.steerRunID == nil else { return false }
         if !queued.stagedAttachments.isEmpty {
             let wasPaused = queueAutomaticDispatchPaused
-            guard await prepareOutboxAttachments(id: queued.id),
-                  wasPaused || !queueAutomaticDispatchPaused else { return false }
+            guard await prepareOutboxAttachments(id: queued.id), wasPaused || !queueAutomaticDispatchPaused else { return false }
             return await flushQueuedIfNeeded(completedStreamID: completedStreamID, expectedTurnID: queued.id)
         }
-        guard let submission = messageOutbox.preparingSubmission(id: queued.id,
-                  historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages),
-                  carriesSubmissionKey: api.carriesRunSubmissionIdentity),
-              commitQueueMutation(submission.entries) else {
+        guard
+            let submission = messageOutbox.preparingSubmission(
+                id: queued.id, historyEnd: confirmedHistoryEnd, knownIDs: Self.recoveryKnownIDs(in: buffer.messages), carriesSubmissionKey: api.carriesRunSubmissionIdentity),
+            commitQueueMutation(submission.entries)
+        else {
             error = "无法安全保存待发送状态，未向服务器提交。请修复本地存储后重试。"
             return false
         }
         let slashCommand = queued.attachments.isEmpty ? ChatSlashCommand.parse(queued.text) : nil
-        let result = await submitQueued(text: queued.text, attachments: queued.attachments,
-                                        composerText: queued.composerText, origin: queued.origin,
-                                        slashCommand: slashCommand, queuedTurnID: queued.id)
+        let result = await submitQueued(
+            text: queued.text, attachments: queued.attachments, composerText: queued.composerText, origin: queued.origin, slashCommand: slashCommand, queuedTurnID: queued.id)
         guard !runtimeRetired else { return false }
-        if result.accepted {
-        } else if queuedTurns.contains(where: { $0.id == queued.id }) {
-            _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation)
-        }
+        if result.accepted {} else if queuedTurns.contains(where: { $0.id == queued.id }) { _ = messageOutbox.markingUncertain(id: queued.id).map(commitQueueMutation) }
         return result.accepted
     }
-
     func removeQueuedTurn(id: String) {
         guard attachmentPreparationID != id, queueEditingTurnID == nil, !reconciling else { return }
         guard case .replacement(let next) = messageOutbox.removingQueuedTurn(id: id) else { return }
-        if commitQueueMutation(next) {
-            retireDiscardedPendingTransactions(ids: [id])
-        }
+        if commitQueueMutation(next) { retireDiscardedPendingTransactions(ids: [id]) }
     }
-
     private func retryQueuedTurn(id: String, allowSubmitting: Bool = false) -> Bool {
-        guard queuedTurns.first?.id == id,
-              allowSubmitting || queuedTurns.first?.delivery != .submitting,
-              let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return false }
+        guard queuedTurns.first?.id == id, allowSubmitting || queuedTurns.first?.delivery != .submitting, let index = queuedTurns.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
         var next = queuedTurns
         next[index].delivery = .waiting
         next[index].automaticAfterStreamID = nil
@@ -700,49 +546,36 @@ extension NativeChatModel {
         next[index].knownIDs = []
         next[index].submittedAt = nil
         next[index].admittedAt = Date().timeIntervalSince1970
-        next[index].admittedReasoningEffort = api.supportsReasoningEffort
-            ? requestedReasoningEffort : nil
-        next[index].submissionKey = api.carriesRunSubmissionIdentity
-            ? RunSubmissionIdentity.make() : nil
+        next[index].admittedReasoningEffort = api.supportsReasoningEffort ? requestedReasoningEffort : nil
+        next[index].submissionKey = api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil
         guard commitQueueMutation(next) else { return false }
         clearRecoveryPauseAfterQueueProof()
         return true
     }
-
     /// Reads the newest history page, covers back to `earliest`, then proves
     /// the newest page did not change during the walk. One implementation owns
     /// the contiguous-window proof for send, replay, and settlement paths.
-    func stableCoveredHistory(
-        earliest: Int?,
-        isCurrent: @MainActor () -> Bool
-    ) async throws -> (head: ChatSnapshot, covered: ChatSnapshot)? {
+    func stableCoveredHistory(earliest: Int?, isCurrent: @MainActor () -> Bool) async throws -> (head: ChatSnapshot, covered: ChatSnapshot)? {
         let head = try await api.readHistoryPage(sessionID: sessionID, before: nil)
         guard isCurrent(), head.sessionID == sessionID, !head.readOnly else { return nil }
-        let covered = try await HistorySyncCoordinator.cover(
-            head: head, earliest: earliest, maxPages: 128) { id, before in
-                try await api.readHistoryPage(sessionID: id, before: before)
-            }
+        let covered = try await HistorySyncCoordinator.cover(head: head, earliest: earliest, maxPages: 128) { id, before in
+            try await api.readHistoryPage(sessionID: id, before: before)
+        }
         guard isCurrent() else { return nil }
         let current = try await api.readHistoryPage(sessionID: sessionID, before: nil)
-        guard isCurrent(), current.sessionID == sessionID, !current.readOnly,
-              current.olderOffset == head.olderOffset,
-              current.rawMessageEndIndex == head.rawMessageEndIndex,
-              current.messages == head.messages, current.tools == head.tools else {
-            return nil
-        }
+        guard isCurrent(), current.sessionID == sessionID, !current.readOnly, current.olderOffset == head.olderOffset, current.rawMessageEndIndex == head.rawMessageEndIndex,
+            current.messages == head.messages, current.tools == head.tools
+        else { return nil }
         return (head, covered)
     }
-
     func prepareQueuedTurnForRetry(id: String) async -> Bool {
-        guard queueEditingTurnID == nil,
-              !running, !submitting, !loading, !syncing, !reconciling,
-              queuedTurns.first?.id == id,
-              queuedTurns.first?.delivery == .uncertain else { return false }
+        guard queueEditingTurnID == nil, !running, !submitting, !loading, !syncing, !reconciling, queuedTurns.first?.id == id, queuedTurns.first?.delivery == .uncertain else {
+            return false
+        }
         guard queuedTurns.first?.steerRunID == nil else {
             error = "补充指令结果未确认，不能作为普通消息重发。可保留或移除本地记录。"
             return false
         }
-
         restoreKeyedQueuedPendingIfNeeded()
         if let pending = pendingSend, pending.queuedTurnID == id {
             switch await reconcilePending() {
@@ -756,8 +589,7 @@ extension NativeChatModel {
                 clearRecoveryPauseAfterQueueProof()
                 requestOutboxDispatch()
             case .failed:
-                error = pendingDeliveryIsVerified ? "消息已送达，仍需确认任务是否结束。请在恢复中心处理。"
-                    : "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
+                error = pendingDeliveryIsVerified ? "消息已送达，仍需确认任务是否结束。请在恢复中心处理。" : "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
                 return false
             }
         } else if pendingSend != nil {
@@ -773,44 +605,34 @@ extension NativeChatModel {
             submissionDisposition = .reconciling
             defer {
                 reconciling = false
-                if submissionDisposition == .reconciling {
-                    submissionDisposition = pendingSend == nil ? .none : .awaitingDecision
-                }
+                if submissionDisposition == .reconciling { submissionDisposition = pendingSend == nil ? .none : .awaitingDecision }
             }
             let generation = revision
-            func stillOwnsProof() -> Bool {
-                generation == revision && !runtimeRetired && !suspended && !Task.isCancelled
-                    && queuedTurns.first == original && pendingSend == nil
-            }
+            func stillOwnsProof() -> Bool { generation == revision && !runtimeRetired && !suspended && !Task.isCancelled && queuedTurns.first == original && pendingSend == nil }
             do {
                 let snapshot = try await readDeliveryEvidenceHead()
                 guard stillOwnsProof() else { return false }
-                guard snapshot.sessionID == sessionID,
-                      !snapshot.readOnly, snapshot.activeRunEvidence == .absent else {
+                guard snapshot.sessionID == sessionID, !snapshot.readOnly, snapshot.activeRunEvidence == .absent else {
                     error = "暂时无法确认上一条消息是否已结束。队列已保留，不会重复发送。"
                     return false
                 }
-                let content = try await HistorySyncCoordinator.cover(
-                    head: snapshot, earliest: historyEnd, maxPages: 128) { id, before in
-                        try await api.readHistoryPage(sessionID: id, before: before)
-                    }
+                let content = try await HistorySyncCoordinator.cover(head: snapshot, earliest: historyEnd, maxPages: 128) { id, before in
+                    try await api.readHistoryPage(sessionID: id, before: before)
+                }
                 guard stillOwnsProof() else { return false }
                 var verifiedHead = snapshot
                 var proof = snapshot
                 if content.olderOffset < snapshot.olderOffset {
                     verifiedHead = try await readDeliveryEvidenceHead()
-                    guard stillOwnsProof(), verifiedHead.sessionID == sessionID,
-                          !verifiedHead.readOnly, verifiedHead.activeRunEvidence == .absent,
-                          verifiedHead.olderOffset == snapshot.olderOffset,
-                          verifiedHead.rawMessageEndIndex == snapshot.rawMessageEndIndex,
-                          verifiedHead.messages == snapshot.messages,
-                          verifiedHead.tools == snapshot.tools else {
+                    guard stillOwnsProof(), verifiedHead.sessionID == sessionID, !verifiedHead.readOnly, verifiedHead.activeRunEvidence == .absent,
+                        verifiedHead.olderOffset == snapshot.olderOffset, verifiedHead.rawMessageEndIndex == snapshot.rawMessageEndIndex,
+                        verifiedHead.messages == snapshot.messages, verifiedHead.tools == snapshot.tools
+                    else {
                         error = "同步期间消息发生变化，请稍后重试。"
                         return false
                     }
-                    proof = try ChatSnapshot(page: content, run: SessionRunEvidence(
-                        sessionID: verifiedHead.sessionID, evidence: .absent,
-                        pendingControls: verifiedHead.gatewayPendingControls))
+                    proof = try ChatSnapshot(
+                        page: content, run: SessionRunEvidence(sessionID: verifiedHead.sessionID, evidence: .absent, pendingControls: verifiedHead.gatewayPendingControls))
                 }
                 let decision = original.resolution(in: [proof])
                 guard decision != .failed else {
@@ -836,8 +658,7 @@ extension NativeChatModel {
                     error = nil
                     notice = "已确认这条消息此前送达；队列记录已清除，不会重复发送。"
                     return false
-                case .absent:
-                    submissionDisposition = .none
+                case .absent: submissionDisposition = .none
                 case .failed:
                     submissionDisposition = .awaitingDecision
                     error = "上一条待发送消息可能已经送达，暂不重复提交。新消息可继续保存。"
@@ -848,20 +669,16 @@ extension NativeChatModel {
                 if handleAuthenticationFailure(error) { return false }
                 historyFresh = false
                 submissionDisposition = .awaitingDecision
-                self.error = "同步队列消息失败：" +
-                    HermesErrorPresentation.userMessage(for: error)
+                self.error = "同步队列消息失败：" + HermesErrorPresentation.userMessage(for: error)
                 return false
             }
         }
-
         guard retryQueuedTurn(id: id) else { return false }
         error = nil
         notice = "已确认后台没有这条消息，现在可以重试发送。"
         return true
     }
-
-    @discardableResult
-    private func commitQueueMutation(_ next: [ChatQueuedTurn]) -> Bool {
+    @discardableResult private func commitQueueMutation(_ next: [ChatQueuedTurn]) -> Bool {
         guard !runtimeRetired, !queueRecoveryUnreadable else { return false }
         let result = messageOutbox.commit(next, to: draftStore)
         if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
@@ -873,89 +690,61 @@ extension NativeChatModel {
             return false
         }
         recordSuccessfulLocalWrite(record: .queuedTurns)
-        if stageCleanupFailed {
-            error = "消息已保存；本地附件暂存尚未清理，请重新验证队列写入。"
-        }
+        if stageCleanupFailed { error = "消息已保存；本地附件暂存尚未清理，请重新验证队列写入。" }
         queueSaveFailed = false
         clearRecoveryPauseAfterQueueProof()
         return true
     }
-
     func beginQueuedTurnEdit(id: String) -> ChatQueuedTurn? {
-        guard attachmentPreparationID == nil, queueEditingTurnID == nil,
-              let turn = queuedTurns.first(where: { $0.id == id && $0.isWaiting })
-        else { return nil }
+        guard attachmentPreparationID == nil, queueEditingTurnID == nil, let turn = queuedTurns.first(where: { $0.id == id && $0.isWaiting }) else { return nil }
         queueEditingTurnID = id
         return turn
     }
-
     func cancelQueuedTurnEdit(id: String) {
         guard queueEditingTurnID == id else { return }
         queueEditingTurnID = nil
     }
-
     func commitQueuedTurnEdit(id: String, composerText: String) -> Bool {
         guard queueEditingTurnID == id,
-              case .replacement(let next) = messageOutbox.editingQueuedTurn(
-                  id: id, composerText: composerText,
-                  attachmentOnlyText: Self.attachmentOnlyText) else { return false }
+            case .replacement(let next) = messageOutbox.editingQueuedTurn(id: id, composerText: composerText, attachmentOnlyText: Self.attachmentOnlyText)
+        else { return false }
         guard commitQueueMutation(next) else { return false }
         queueEditingTurnID = nil
         return true
     }
-
     func updateQueuedTurn(id: String, text: String) -> Bool {
         guard attachmentPreparationID != id, queueEditingTurnID == nil else { return false }
         switch messageOutbox.updatingQueuedTurn(id: id, text: text) {
-        case .replacement(let next):
-            return commitQueueMutation(next)
+        case .replacement(let next): return commitQueueMutation(next)
         case .rejected(.conflicting):
             error = "这条消息尚未确认是否送达，暂不能编辑。"
             return false
-        case .rejected:
-            return false
+        case .rejected: return false
         }
     }
-
     func clearRecoveryPauseAfterQueueProof() {
-        guard messageOutbox.recoveryPaused,
-              !recoveryOnly,
-              !recoveryRecordsUnreadable,
-              !uncertain,
-              pendingSend == nil,
-              activeTurnRecovery == nil,
-              outboxStorageHealth == .ok,
-              !messageOutbox.stageCleanupBlocksNetworkMutation,
-              !messageOutbox.attachmentOwnershipUnverified,
-              localRecordIssues[.pendingSend] == nil,
-              localRecordIssues[.activeRun] == nil,
-              localRecordIssues[.queuedTurns] == nil,
-              localRecordIssues[.queuePause] == nil,
-              !queuedTurns.contains(where: {
-                  $0.delivery == .submitting || $0.delivery == .uncertain ||
-                      ($0.delivery == .waiting && !$0.isUnsubmittedAdmission)
-              }) else { return }
+        guard messageOutbox.recoveryPaused, !recoveryOnly, !recoveryRecordsUnreadable, !uncertain, pendingSend == nil, activeTurnRecovery == nil, outboxStorageHealth == .ok,
+            !messageOutbox.stageCleanupBlocksNetworkMutation, !messageOutbox.attachmentOwnershipUnverified, localRecordIssues[.pendingSend] == nil,
+            localRecordIssues[.activeRun] == nil, localRecordIssues[.queuedTurns] == nil, localRecordIssues[.queuePause] == nil,
+            !queuedTurns.contains(where: { $0.delivery == .submitting || $0.delivery == .uncertain || ($0.delivery == .waiting && !$0.isUnsubmittedAdmission) })
+        else { return }
         queueRecoveryPaused = false
     }
-
     private static func recoveryKnownIDs(in messages: [ChatMessage]) -> Set<String> {
         let recent = messages.suffix(ChatQueuedTurn.maximumKnownIDs)
         return Set(recent.map(\.id))
     }
-
     func moveQueuedTurn(id: String, before targetID: String) {
-        guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling,
-              case .replacement(let next) = messageOutbox.movingQueuedTurn(
-                  id: id, before: targetID) else { return }
+        guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling, case .replacement(let next) = messageOutbox.movingQueuedTurn(id: id, before: targetID) else {
+            return
+        }
         commitQueueMutation(next)
     }
-
     func setQueuedTurns(_ turns: [ChatQueuedTurn]) {
         guard attachmentPreparationID == nil, queueEditingTurnID == nil, !reconciling else { return }
         switch messageOutbox.replacingQueuedTurns(turns) {
         case .replacement(let next):
-            let discardedIDs = Set(queuedTurns.map(\.id))
-                .subtracting(next.map(\.id))
+            let discardedIDs = Set(queuedTurns.map(\.id)).subtracting(next.map(\.id))
             if commitQueueMutation(next) {
                 queueClearRefusal = nil
                 retireDiscardedPendingTransactions(ids: discardedIDs)
@@ -963,34 +752,24 @@ extension NativeChatModel {
                 queueClearRefusal = "无法保存队列变更，原记录已保留。"
             }
         case .rejected(.protected):
-            let protected = queuedTurns.filter {
-                $0.delivery == .submitting || $0.delivery == .accepted ||
-                    $0.id == activeTurnRecovery?.queuedTurnID
-            }.count
+            let protected = queuedTurns.filter { $0.delivery == .submitting || $0.delivery == .accepted || $0.id == activeTurnRecovery?.queuedTurnID }.count
             queueClearRefusal = "有 \(protected) 条消息正在发送或等待确认，无法清除；请等结果出来再试。"
-        case .rejected:
-            return
+        case .rejected: return
         }
     }
-
     private func retireDiscardedPendingTransactions(ids: Set<String>) {
-        guard !ids.isEmpty, activeTurnRecovery?.queuedTurnID.map(ids.contains) != true,
-              let pending = pendingSend,
-              let queuedTurnID = pending.queuedTurnID,
-              ids.contains(queuedTurnID) else { return }
+        guard !ids.isEmpty, activeTurnRecovery?.queuedTurnID.map(ids.contains) != true, let pending = pendingSend, let queuedTurnID = pending.queuedTurnID,
+            ids.contains(queuedTurnID)
+        else { return }
         guard clearPendingSend(expectedID: pending.id) else { return }
-        ChatAttachmentPlaceholderStore.shared.forgetLocal(
-            scope: displayScope, sessionID: sessionID, id: pending.id)
+        ChatAttachmentPlaceholderStore.shared.forgetLocal(scope: displayScope, sessionID: sessionID, id: pending.id)
         buffer.messages.removeAll { $0.id == pending.id }
-        submissionDisposition = queuedTurns.contains {
-            $0.delivery == .submitting || $0.delivery == .uncertain
-        } ? .awaitingDecision : .none
+        submissionDisposition = queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .uncertain } ? .awaitingDecision : .none
         pendingHistoryWalk = nil
         pendingAbsent = false
         flush()
         clearRecoveryPauseAfterQueueProof()
     }
-
     func setQueueAutomaticDispatchPaused(_ paused: Bool) {
         guard paused || !recoveryRecordsUnreadable else { return }
         let saved = draftStore?.saveQueueUserPaused(paused) ?? .ok
@@ -1003,9 +782,7 @@ extension NativeChatModel {
         }
         queueUserPaused = paused
         recordSuccessfulLocalWrite(record: .queuePause)
-        if !paused && !uncertain && activeTurnRecovery == nil {
-            queueRecoveryPaused = false
-        }
+        if !paused && !uncertain && activeTurnRecovery == nil { queueRecoveryPaused = false }
         if !queueAutomaticDispatchPaused {
             if running, let active = streamID, !queuedTurns.isEmpty {
                 if queuedTurns[0].automaticAfterStreamID == nil {
@@ -1020,34 +797,23 @@ extension NativeChatModel {
                 }
             }
         }
-        recordRuntimeLog(.info, "send",
-            paused ? "queue auto-dispatch paused" : "queue auto-dispatch resumed")
+        recordRuntimeLog(.info, "send", paused ? "queue auto-dispatch paused" : "queue auto-dispatch resumed")
     }
-
     func canDispatchSelectedQueuedTurn(id: String) -> Bool {
-        guard attachmentPreparationID == nil, !runtimeRetired, !reconciling, queueEditingTurnID == nil,
-              !running, !submitting, !loading, !syncing, !stopping,
-              let selected = queuedTurns.first(where: { $0.id == id }) else { return false }
+        guard attachmentPreparationID == nil, !runtimeRetired, !reconciling, queueEditingTurnID == nil, !running, !submitting, !loading, !syncing, !stopping,
+            let selected = queuedTurns.first(where: { $0.id == id })
+        else { return false }
         return selected.delivery != .submitting && selected.delivery != .accepted
     }
-
-    @discardableResult
-    func dispatchSelectedQueuedTurn(id: String) async -> Bool {
-        guard canDispatchSelectedQueuedTurn(id: id),
-              let selected = queuedTurns.first(where: { $0.id == id }) else { return false }
-        if selected.delivery == .uncertain {
-            guard await prepareQueuedTurnForRetry(id: id) else { return false }
-        }
+    @discardableResult func dispatchSelectedQueuedTurn(id: String) async -> Bool {
+        guard canDispatchSelectedQueuedTurn(id: id), let selected = queuedTurns.first(where: { $0.id == id }) else { return false }
+        if selected.delivery == .uncertain { guard await prepareQueuedTurnForRetry(id: id) else { return false } }
         guard markQueuedTurnForManualDispatch(id: id) else { return false }
         return await flushQueuedIfNeeded(expectedTurnID: id)
     }
-
-    @discardableResult
-    func markQueuedTurnForManualDispatch(id: String) -> Bool {
-        guard queueEditingTurnID == nil,
-              let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return false }
-        guard queuedTurns[index].delivery == .waiting,
-              queuedTurns[index].steerRunID == nil else { return false }
+    @discardableResult func markQueuedTurnForManualDispatch(id: String) -> Bool {
+        guard queueEditingTurnID == nil, let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return false }
+        guard queuedTurns[index].delivery == .waiting, queuedTurns[index].steerRunID == nil else { return false }
         var next = queuedTurns
         if index != 0 {
             let selected = next.remove(at: index)
@@ -1064,12 +830,9 @@ extension NativeChatModel {
                 return false
             }
             next[0].admittedAt = Date().timeIntervalSince1970
-            next[0].admittedReasoningEffort = api.supportsReasoningEffort
-                ? requestedReasoningEffort : nil
+            next[0].admittedReasoningEffort = api.supportsReasoningEffort ? requestedReasoningEffort : nil
         }
-        if api.carriesRunSubmissionIdentity, next[0].submissionKey == nil {
-            next[0].submissionKey = RunSubmissionIdentity.make()
-        }
+        if api.carriesRunSubmissionIdentity, next[0].submissionKey == nil { next[0].submissionKey = RunSubmissionIdentity.make() }
         next[0].automaticAfterStreamID = nil
         guard next != queuedTurns else {
             clearRecoveryPauseAfterQueueProof()
@@ -1079,12 +842,8 @@ extension NativeChatModel {
         clearRecoveryPauseAfterQueueProof()
         return true
     }
-
-    @discardableResult
-    func retryQueuePersistence() -> LocalStoreWriteResult {
-        guard !runtimeRetired, !queueRecoveryUnreadable, !pendingRecoveryUnreadable else {
-            return .failed(.corruptFile)
-        }
+    @discardableResult func retryQueuePersistence() -> LocalStoreWriteResult {
+        guard !runtimeRetired, !queueRecoveryUnreadable, !pendingRecoveryUnreadable else { return .failed(.corruptFile) }
         let repaired = messageOutbox.repairPersistence(in: draftStore)
         guard repaired.pending.succeeded else {
             recordLocalWrite(repaired.pending, record: .pendingSend)
@@ -1099,13 +858,11 @@ extension NativeChatModel {
         recordSuccessfulLocalWrite(record: .pendingSend)
         if let failure = repaired.repairedPendingFailure {
             pendingRecoveryUnreadable = true
-            recordLocalIssue(.pendingSend,
-                failure: repaired.pendingUnreadableFailure ?? failure)
+            recordLocalIssue(.pendingSend, failure: repaired.pendingUnreadableFailure ?? failure)
         }
         if let failure = repaired.repairedAcceptedFailure {
             activeRecoveryUnreadable = true
-            recordLocalIssue(.activeRun,
-                failure: repaired.acceptedUnreadableFailure ?? failure)
+            recordLocalIssue(.activeRun, failure: repaired.acceptedUnreadableFailure ?? failure)
         }
         guard !repaired.needsAttention else { return .failed(.diskWrite) }
         if localRecordIssues[.queuePause] != nil {
@@ -1119,12 +876,10 @@ extension NativeChatModel {
         clearRecoveryPauseAfterQueueProof()
         return .ok
     }
-
     private struct SubmitResult {
         let accepted: Bool
         let completed: Bool
     }
-
     private func abortSubmission(_ reason: String, storage: String, pause: Bool = true) -> SubmitResult {
         submitting = false
         outboxStorageHealth = .degraded(reason: storage)
@@ -1132,47 +887,33 @@ extension NativeChatModel {
         error = reason
         return SubmitResult(accepted: false, completed: false)
     }
-
     #if !canImport(SwiftUI)
-    func submit(text: String, attachments: [ChatAttachmentPayload],
-                composerText: String, consumeDraft: Bool,
-                origin: ChatSendOrigin,
-                slashCommand: ChatSlashCommand.Match? = nil) async -> Bool {
-        await performSubmit(text: text, attachments: attachments, composerText: composerText,
-                            consumeDraft: consumeDraft, origin: origin,
-                            slashCommand: slashCommand).completed
-    }
-
+        func submit(
+            text: String, attachments: [ChatAttachmentPayload], composerText: String, consumeDraft: Bool, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match? = nil
+        ) async -> Bool {
+            await performSubmit(text: text, attachments: attachments, composerText: composerText, consumeDraft: consumeDraft, origin: origin, slashCommand: slashCommand).completed
+        }
     #endif
-
-    private func submitQueued(text: String, attachments: [ChatAttachmentPayload],
-                              composerText: String, origin: ChatSendOrigin,
-                              slashCommand: ChatSlashCommand.Match?, queuedTurnID: String,
-                              replayingSince: Double? = nil) async -> SubmitResult {
-        await performSubmit(text: text, attachments: attachments, composerText: composerText,
-                            consumeDraft: false, origin: origin,
-                            slashCommand: slashCommand, queuedTurnID: queuedTurnID,
-                            replayingSince: replayingSince)
+    private func submitQueued(
+        text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match?, queuedTurnID: String,
+        replayingSince: Double? = nil
+    ) async -> SubmitResult {
+        await performSubmit(
+            text: text, attachments: attachments, composerText: composerText, consumeDraft: false, origin: origin, slashCommand: slashCommand, queuedTurnID: queuedTurnID,
+            replayingSince: replayingSince)
     }
-
-    private func performSubmit(text: String, attachments: [ChatAttachmentPayload],
-                               composerText: String, consumeDraft: Bool,
-                               origin: ChatSendOrigin,
-                               slashCommand: ChatSlashCommand.Match?, queuedTurnID: String? = nil,
-                               replayingSince: Double? = nil) async -> SubmitResult {
+    private func performSubmit(
+        text: String, attachments: [ChatAttachmentPayload], composerText: String, consumeDraft: Bool, origin: ChatSendOrigin, slashCommand: ChatSlashCommand.Match?,
+        queuedTurnID: String? = nil, replayingSince: Double? = nil
+    ) async -> SubmitResult {
         guard !runtimeRetired, !recoveryOnly else { return SubmitResult(accepted: false, completed: false) }
         let originalDraft: String? = consumeDraft ? draft : nil
-        let queuedRequest = queuedTurnID.flatMap { id in
-            queuedTurns.first(where: { $0.id == id })
-        }
+        let queuedRequest = queuedTurnID.flatMap { id in queuedTurns.first(where: { $0.id == id }) }
         let startedAt: Double
         let pendingID: String
         if queuedTurnID != nil {
-            guard let queuedRequest,
-                  case .admitted = queuedRequest.admission,
-                  queuedRequest.submittedAt != nil else {
-                return abortSubmission("旧版队列记录尚未完成发送设置迁移，本次未发送。",
-                                       storage: "queue-admission-missing")
+            guard let queuedRequest, case .admitted = queuedRequest.admission, queuedRequest.submittedAt != nil else {
+                return abortSubmission("旧版队列记录尚未完成发送设置迁移，本次未发送。", storage: "queue-admission-missing")
             }
             startedAt = queuedRequest.submittedAt!
             pendingID = queuedRequest.localMessageID
@@ -1189,8 +930,7 @@ extension NativeChatModel {
         if case .settled = observedRun { observedRun = .none }
         lastFinalizedRecord = nil
         if let cleared = draftStore?.saveRunOutcome(nil) {
-            if cleared.succeeded { recordSuccessfulLocalWrite(record: .runOutcome) }
-            else { recordLocalWrite(cleared, record: .runOutcome) }
+            if cleared.succeeded { recordSuccessfulLocalWrite(record: .runOutcome) } else { recordLocalWrite(cleared, record: .runOutcome) }
         }
         error = nil
         notice = slashCommand.flatMap(ChatSlashCommand.submissionNotice(for:))
@@ -1199,95 +939,71 @@ extension NativeChatModel {
         let submissionKey: String?
         if api.carriesRunSubmissionIdentity {
             if queuedTurnID != nil {
-                guard let key = queuedRequest?.submissionKey,
-                      RunSubmissionIdentity.valid(key) else {
-                    return abortSubmission("发送记录不完整，本次未发送。",
-                                           storage: "queue-record-incomplete")
-                }
+                guard let key = queuedRequest?.submissionKey, RunSubmissionIdentity.valid(key) else { return abortSubmission("发送记录不完整，本次未发送。", storage: "queue-record-incomplete") }
                 submissionKey = key
-            } else { submissionKey = RunSubmissionIdentity.make() }
-        } else { submissionKey = nil }
-        let effort = api.supportsReasoningEffort
-            ? (queuedTurnID == nil ? requestedReasoningEffort : queuedRequest?.admittedReasoningEffort)
-            : nil
+            } else {
+                submissionKey = RunSubmissionIdentity.make()
+            }
+        } else {
+            submissionKey = nil
+        }
+        let effort = api.supportsReasoningEffort ? (queuedTurnID == nil ? requestedReasoningEffort : queuedRequest?.admittedReasoningEffort) : nil
         settledAttachmentPaths = []
         let pending: PendingSend
         if let queuedRequest {
-            guard let reserved = PendingSend(queuedTurn: queuedRequest) else {
-                return abortSubmission("发送记录不完整，本次未发送。",
-                                       storage: "queue-record-incomplete")
-            }
+            guard let reserved = PendingSend(queuedTurn: queuedRequest) else { return abortSubmission("发送记录不完整，本次未发送。", storage: "queue-record-incomplete") }
             pending = reserved
         } else {
             pending = PendingSend(
-                id: pendingID, text: text, attachments: attachments,
-                composerText: composerText, historyEnd: confirmedHistoryEnd,
-                knownIDs: Set(buffer.messages.map(\.id)), createdAt: startedAt,
-                origin: origin, submissionKey: submissionKey,
-                reasoningEffort: effort)
+                id: pendingID, text: text, attachments: attachments, composerText: composerText, historyEnd: confirmedHistoryEnd, knownIDs: Set(buffer.messages.map(\.id)),
+                createdAt: startedAt, origin: origin, submissionKey: submissionKey, reasoningEffort: effort)
         }
-        guard preparePendingSubmission(pending).succeeded else {
-            return abortSubmission("发送记录保存失败，本次未发送。请检查本地存储后重试。",
-                                   storage: "pending-save-failed", pause: false)
-        }
+        guard preparePendingSubmission(pending).succeeded else { return abortSubmission("发送记录保存失败，本次未发送。请检查本地存储后重试。", storage: "pending-save-failed", pause: false) }
         if let queuedTurnID,
-           let index = queuedTurns.firstIndex(where: {
-               $0.id == queuedTurnID && $0.submittedAt == pending.createdAt &&
-                   $0.submissionKey == pending.submissionKey && $0.steerRunID == nil
-           }), queuedTurns[index].delivery != .submitting {
+            let index = queuedTurns.firstIndex(where: {
+                $0.id == queuedTurnID && $0.submittedAt == pending.createdAt && $0.submissionKey == pending.submissionKey && $0.steerRunID == nil
+            }), queuedTurns[index].delivery != .submitting
+        {
             var next = queuedTurns
             next[index].delivery = .submitting
-            guard commitQueueMutation(next) else {
-                return abortSubmission("发送记录保存失败，本次未发送。请检查本地存储后重试。",
-                                       storage: "submission-record-incomplete")
-            }
+            guard commitQueueMutation(next) else { return abortSubmission("发送记录保存失败，本次未发送。请检查本地存储后重试。", storage: "submission-record-incomplete") }
         }
         if pending.origin == .systemPlaceholder {
-            ChatAttachmentPlaceholderStore.shared.rememberLocal(
-                scope: displayScope, sessionID: sessionID, id: pendingID)
-            placeholderCandidates.append(PlaceholderCandidate(
-                localID: pending.id, historyEnd: pending.historyEnd,
-                knownIDs: pending.knownIDs, text: pending.text,
-                attachmentPaths: Set(pending.attachments.map(\.path))))
-            if placeholderCandidates.count > 8 {
-                placeholderCandidates.removeFirst(placeholderCandidates.count - 8)
-            }
+            ChatAttachmentPlaceholderStore.shared.rememberLocal(scope: displayScope, sessionID: sessionID, id: pendingID)
+            placeholderCandidates.append(
+                PlaceholderCandidate(
+                    localID: pending.id, historyEnd: pending.historyEnd, knownIDs: pending.knownIDs, text: pending.text, attachmentPaths: Set(pending.attachments.map(\.path))))
+            if placeholderCandidates.count > 8 { placeholderCandidates.removeFirst(placeholderCandidates.count - 8) }
         }
         pendingAbsent = false
         var turn = ChatTranscript()
-        turn.messages = buffer.messages + [ChatMessage(id:pending.id,role:"user",content:pending.text,
-                                                       timestamp:pending.createdAt,sourceIndex:nil,
-                                                       attachmentPaths:pending.attachments.map(\.path),
-                                                       delivery:.submitting)]
+        turn.messages =
+            buffer.messages + [
+                ChatMessage(
+                    id: pending.id, role: "user", content: pending.text, timestamp: pending.createdAt, sourceIndex: nil, attachmentPaths: pending.attachments.map(\.path),
+                    delivery: .submitting)
+            ]
         turn.tools = buffer.tools
         latestSubmissionFocus = ChatTurnFocusProof(
-            localID: pending.id, historyEnd: pending.historyEnd,
-            knownIDs: pending.knownIDs, text: pending.text,
-            attachmentPaths: Set(pending.attachments.map(\.path)))
+            localID: pending.id, historyEnd: pending.historyEnd, knownIDs: pending.knownIDs, text: pending.text, attachmentPaths: Set(pending.attachments.map(\.path)))
         buffer = turn
         flush()
-        recordRuntimeLog(.info, "send",
+        recordRuntimeLog(
+            .info, "send",
             "post start chars=\(pending.text.count) attachments=\(pending.attachments.count) origin=\(pending.origin == .systemPlaceholder ? "placeholder" : "input")")
         do {
             let received: AdmittedRunReceipt
             if queuedTurnID != nil {
                 received = try await api.startAdmittedNativeTurn(
-                    sessionID: sessionID, text: pending.text,
-                    attachments: pending.attachments,
-                    reasoningEffort: pending.reasoningEffort,
-                    submissionKey: pending.submissionKey,
+                    sessionID: sessionID, text: pending.text, attachments: pending.attachments, reasoningEffort: pending.reasoningEffort, submissionKey: pending.submissionKey,
                     replayingSince: replayingSince,
                     isCurrent: { [weak self] in
                         guard let self else { return false }
-                        return !self.runtimeRetired && !self.suspended && self.revision == generation
-                            && self.pendingSend?.id == pendingID
+                        return !self.runtimeRetired && !self.suspended && self.revision == generation && self.pendingSend?.id == pendingID
                     })
             } else {
                 let runID = try await api.startNativeTurn(
-                    sessionID: sessionID, text: pending.text,
-                    attachments: pending.attachments,
-                    reasoningEffort: pending.reasoningEffort,
-                    submissionKey: pending.submissionKey)
+                    sessionID: sessionID, text: pending.text, attachments: pending.attachments, reasoningEffort: pending.reasoningEffort, submissionKey: pending.submissionKey)
                 received = AdmittedRunReceipt(runID: runID)
             }
             let active = received.runID
@@ -1296,21 +1012,16 @@ extension NativeChatModel {
             capacityRetryTask = nil
             capacityRetryTicket = nil
             if runtimeRetired {
-                recordRuntimeLog(.warning, "send",
-                    "retired POST success retained for read-only reconciliation")
+                recordRuntimeLog(.warning, "send", "retired POST success retained for read-only reconciliation")
                 return SubmitResult(accepted: false, completed: true)
             }
             noteRunRecoveryState()
-            recordRuntimeLog(.info, "send",
-                "post accepted session=\(received.sessionVerified ? "verified" : "awaiting-status")")
+            recordRuntimeLog(.info, "send", "post accepted session=\(received.sessionVerified ? "verified" : "awaiting-status")")
             let acceptedRecoverySaved = rememberAcceptedTurn(
-                runID: active, text: pending.text,
-                attachments: pending.attachments, knownIDs: pending.knownIDs,
-                pendingSend: pending, command: slashCommand)
+                runID: active, text: pending.text, attachments: pending.attachments, knownIDs: pending.knownIDs, pendingSend: pending, command: slashCommand)
             if let originalDraft { clearOriginalDraft(originalDraft) }
             setDelivery(.accepted, for: pending.id)
-            if acceptedRecoverySaved, let receipt = activeTurnRecovery,
-               settleAcceptedReceipt(receipt) {
+            if acceptedRecoverySaved, let receipt = activeTurnRecovery, settleAcceptedReceipt(receipt) {
             } else {
                 submissionDisposition = .acceptedUnretired
                 pauseQueueForRecovery()
@@ -1318,11 +1029,8 @@ extension NativeChatModel {
             }
             settleAcceptedAttachments(pending.attachments.map(\.path))
             pendingAbsent = false
-
             if generation != revision {
-                if submitting && pendingSend?.id == pendingID {
-                    submitting = false
-                }
+                if submitting && pendingSend?.id == pendingID { submitting = false }
                 flush()
                 let shouldResume = resumeRequested || (!suspended && !authenticationRequired)
                 resumeRequested = false
@@ -1336,9 +1044,7 @@ extension NativeChatModel {
         } catch {
             guard !runtimeRetired else { return SubmitResult(accepted: false, completed: true) }
             guard generation == revision else {
-                if submitting && pendingSend?.id == pendingID {
-                    submitting = false
-                }
+                if submitting && pendingSend?.id == pendingID { submitting = false }
                 return SubmitResult(accepted: false, completed: true)
             }
             if api.definitivelyRefusedSubmission(after: error) {
@@ -1353,19 +1059,13 @@ extension NativeChatModel {
                     submissionDisposition = .none
                     pendingAbsent = false
                     clearRecoveryPauseAfterQueueProof()
-                    if let status = (error as? HTTPStatusProviding)?.httpStatusHint,
-                       status == 409 || status == 429 {
-                        scheduleCapacityRetry()
-                    }
+                    if let status = (error as? HTTPStatusProviding)?.httpStatusHint, status == 409 || status == 429 { scheduleCapacityRetry() }
                 }
                 setDelivery(.unconfirmed, for: pending.id)
                 let message = HermesErrorPresentation.userMessage(for: error)
                 self.error = message
-                notice = pendingCleared && queueReset
-                    ? "服务端未接收这条消息，原文已保留在待发送队列。"
-                    : "服务端未接收这条消息，本地待发送记录也未能完整更新。"
-                recordRuntimeLog(.error, "send",
-                    "post refused category=\(Self.runtimeErrorCategory(error))")
+                notice = pendingCleared && queueReset ? "服务端未接收这条消息，原文已保留在待发送队列。" : "服务端未接收这条消息，本地待发送记录也未能完整更新。"
+                recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(error))")
                 _ = handleAuthenticationFailure(error)
                 flush()
                 return SubmitResult(accepted: false, completed: true)
@@ -1374,28 +1074,27 @@ extension NativeChatModel {
             recordRuntimeLog(.error, "send", "post fail category=\(Self.runtimeErrorCategory(error))")
             submitting = false
             submissionDisposition = .awaitingDecision
-            setDelivery(.unconfirmed, for:pending.id)
+            setDelivery(.unconfirmed, for: pending.id)
             flush()
             if draft.isEmpty, let originalDraft {
                 if let store = draftStore {
                     let current = store.loadDraftResult()
                     if current.result.succeeded && current.value.isEmpty { draft = originalDraft }
-                } else { draft = originalDraft }
+                } else {
+                    draft = originalDraft
+                }
             }
-            if handleAuthenticationFailure(error) {
-                return SubmitResult(accepted: false, completed: true)
-            }
+            if handleAuthenticationFailure(error) { return SubmitResult(accepted: false, completed: true) }
             notice = "暂时无法确认消息是否送达，草稿和附件已保留，正在自动同步。"
             scheduleAutomaticReconciliation()
-            if resumeRequested { resumeRequested = false; await load(silent: true, preserveLoadedOlder: true) }
+            if resumeRequested {
+                resumeRequested = false
+                await load(silent: true, preserveLoadedOlder: true)
+            }
         }
         return SubmitResult(accepted: false, completed: true)
     }
-
-    func pendingUserMessageID() -> String? {
-        buffer.messages.last(where: { $0.delivery != .confirmed })?.id
-    }
-
+    func pendingUserMessageID() -> String? { buffer.messages.last(where: { $0.delivery != .confirmed })?.id }
     func reconcilePending() async -> PendingReconcileResult {
         guard let pending = pendingSend else { return .failed }
         guard !runtimeRetired, !stopping, !loading, !syncing, !reconciling, !submitting else { return .failed }
@@ -1404,9 +1103,7 @@ extension NativeChatModel {
         submissionDisposition = .reconciling
         defer {
             reconciling = false
-            if submissionDisposition == .reconciling {
-                submissionDisposition = pendingSend == nil ? .none : .awaitingDecision
-            }
+            if submissionDisposition == .reconciling { submissionDisposition = pendingSend == nil ? .none : .awaitingDecision }
         }
         latestRecoverySnapshot = nil
         await refresh(silent: true, preserveLoadedOlder: true, resetReconciling: false)
@@ -1418,37 +1115,33 @@ extension NativeChatModel {
             notice = "历史已确认消息送达；请在服务端确认任务结束后恢复原会话。"
             return .failed
         }
-
-        guard let historyEnd = pending.historyEnd,
-              let latest = latestRecoverySnapshot,
-              latest.sessionID == sessionID, !latest.readOnly,
-              latest.activeRunEvidence == .absent,
-              latest.olderOffset > historyEnd else { return .failed }
+        guard let historyEnd = pending.historyEnd, let latest = latestRecoverySnapshot, latest.sessionID == sessionID, !latest.readOnly, latest.activeRunEvidence == .absent,
+            latest.olderOffset > historyEnd
+        else { return .failed }
         let generation = revision
-        if pendingHistoryWalk?.ownerID != pending.id ||
-            pendingHistoryWalk?.boundary != historyEnd ||
-            pendingHistoryWalk?.knownIDs != pending.knownIDs ||
-            pendingHistoryWalk?.text != pending.text ||
-            pendingHistoryWalk?.attachmentPaths != Set(pending.attachments.map(\.path)) ||
-            pendingHistoryWalk?.matchesHead(latest) != true {
-            pendingHistoryWalk = RecoveryHistoryWalk(ownerID: pending.id, boundary: historyEnd,
-                knownIDs: pending.knownIDs, text: pending.text,
-                attachmentPaths: Set(pending.attachments.map(\.path)), head: latest)
+        if pendingHistoryWalk?.ownerID != pending.id || pendingHistoryWalk?.boundary != historyEnd || pendingHistoryWalk?.knownIDs != pending.knownIDs
+            || pendingHistoryWalk?.text != pending.text || pendingHistoryWalk?.attachmentPaths != Set(pending.attachments.map(\.path))
+            || pendingHistoryWalk?.matchesHead(latest) != true
+        {
+            pendingHistoryWalk = RecoveryHistoryWalk(
+                ownerID: pending.id, boundary: historyEnd, knownIDs: pending.knownIDs, text: pending.text, attachmentPaths: Set(pending.attachments.map(\.path)), head: latest)
         }
         guard var walk = pendingHistoryWalk else { return .failed }
         for _ in 0..<max(1, recoveryPagesPerPass) where !walk.complete {
-            guard !Task.isCancelled, generation == revision,
-                  pendingSend?.id == pending.id, !suspended else { return .failed }
+            guard !Task.isCancelled, generation == revision, pendingSend?.id == pending.id, !suspended else { return .failed }
             let cursor = walk.cursor
             do {
                 let older = try await api.readHistoryPage(sessionID: sessionID, before: cursor)
-                guard generation == revision, pendingSend?.id == pending.id,
-                      !Task.isCancelled, !suspended,
-                      older.sessionID == sessionID, !older.readOnly,
-                      (api.separatesRunAndHistory || older.activeRunEvidence == .absent),
-                      older.rawMessageEndIndex == cursor,
-                      older.olderOffset < cursor else { pendingHistoryWalk = nil; return .failed }
-                guard (api.separatesRunAndHistory ? walk.appendContentPage(older) : walk.append(older)) else { pendingHistoryWalk = nil; return .failed }
+                guard generation == revision, pendingSend?.id == pending.id, !Task.isCancelled, !suspended, older.sessionID == sessionID, !older.readOnly,
+                    api.separatesRunAndHistory || older.activeRunEvidence == .absent, older.rawMessageEndIndex == cursor, older.olderOffset < cursor
+                else {
+                    pendingHistoryWalk = nil
+                    return .failed
+                }
+                guard api.separatesRunAndHistory ? walk.appendContentPage(older) : walk.append(older) else {
+                    pendingHistoryWalk = nil
+                    return .failed
+                }
                 pendingHistoryWalk = walk
             } catch {
                 if handleAuthenticationFailure(error) { return .failed }
@@ -1458,17 +1151,13 @@ extension NativeChatModel {
             }
         }
         guard walk.complete else { return .failed }
-        let rawDecision: PendingReconcileResult = walk.provesPendingDelivery ? .delivered :
-            (walk.provesPendingAbsence ? .absent : .failed)
+        let rawDecision: PendingReconcileResult = walk.provesPendingDelivery ? .delivered : (walk.provesPendingAbsence ? .absent : .failed)
         guard rawDecision != .failed else { return .failed }
         if pending.submissionKey != nil && rawDecision == .absent { return .failed }
         let decision = rawDecision
         let keyedDeliveryContent: [ChatSnapshot]?
         if pending.submissionKey != nil {
-            do {
-                keyedDeliveryContent = try await pendingDeliveryContent(
-                    pending: pending, generation: generation)
-            } catch {
+            do { keyedDeliveryContent = try await pendingDeliveryContent(pending: pending, generation: generation) } catch {
                 if handleAuthenticationFailure(error) { return .failed }
                 notice = "暂时无法读取完整回复，已保留原消息和发送记录，不会重发。"
                 return .failed
@@ -1479,11 +1168,9 @@ extension NativeChatModel {
         }
         do {
             let current = try await readDeliveryEvidenceHead()
-            guard generation == revision, pendingSend?.id == pending.id,
-                  !Task.isCancelled, !suspended,
-                  current.sessionID == sessionID, !current.readOnly,
-                  current.activeRunEvidence == .absent,
-                  walk.matchesHead(current) else {
+            guard generation == revision, pendingSend?.id == pending.id, !Task.isCancelled, !suspended, current.sessionID == sessionID, !current.readOnly,
+                current.activeRunEvidence == .absent, walk.matchesHead(current)
+            else {
                 pendingHistoryWalk = nil
                 notice = "同步期间消息发生变化，已保留原消息，请稍后重试。"
                 return .failed
@@ -1502,12 +1189,9 @@ extension NativeChatModel {
             buffer.messages.removeAll { $0.id == pending.id }
             settleAcceptedAttachments(pending.attachments.map(\.path))
             if pending.queuedTurnID == nil { clearOriginalDraft(pending.composerText) }
-            if let pages = keyedDeliveryContent,
-               let receipt = activeTurnRecovery,
-               receipt.submissionKey == pending.submissionKey,
-               let proof = receipt.historyContentSettlement(in: pages),
-               finalizeArchivedRun(runID: receipt.runID, outcome: nil,
-                   historySettlement: (pages: pages, proof: proof)) {
+            if let pages = keyedDeliveryContent, let receipt = activeTurnRecovery, receipt.submissionKey == pending.submissionKey,
+                let proof = receipt.historyContentSettlement(in: pages), finalizeArchivedRun(runID: receipt.runID, outcome: nil, historySettlement: (pages: pages, proof: proof))
+            {
                 notice = "已从完整历史确认消息和回复；原请求没有重新提交。"
             } else {
                 notice = "已从完整历史确认消息送达；没有重新提交。"
@@ -1522,34 +1206,22 @@ extension NativeChatModel {
         flush()
         return decision
     }
-
-    private func pendingDeliveryContent(
-        pending: PendingSend, generation: UInt
-    ) async throws -> [ChatSnapshot]? {
+    private func pendingDeliveryContent(pending: PendingSend, generation: UInt) async throws -> [ChatSnapshot]? {
         guard let historyEnd = pending.historyEnd else { return nil }
-        guard let (_, covered) = try await stableCoveredHistory(
-            earliest: historyEnd,
-            isCurrent: {
-                generation == revision && pendingSend?.id == pending.id &&
-                    !Task.isCancelled && !suspended
-            }) else { return nil }
+        guard
+            let (_, covered) = try await stableCoveredHistory(
+                earliest: historyEnd, isCurrent: { generation == revision && pendingSend?.id == pending.id && !Task.isCancelled && !suspended })
+        else { return nil }
         let pages = [covered]
-        guard pending.deliveryEvidence(in: pages) == .delivered,
-              let receipt = activeTurnRecovery,
-              receipt.submissionKey == pending.submissionKey,
-              receipt.historyEnd == pending.historyEnd,
-              receipt.knownIDs == pending.knownIDs,
-              receipt.text == pending.text,
-              receipt.attachmentPaths == Set(pending.attachments.map(\.path)),
-              receipt.historyContentSettlement(in: pages) != nil else { return nil }
+        guard pending.deliveryEvidence(in: pages) == .delivered, let receipt = activeTurnRecovery, receipt.submissionKey == pending.submissionKey,
+            receipt.historyEnd == pending.historyEnd, receipt.knownIDs == pending.knownIDs, receipt.text == pending.text,
+            receipt.attachmentPaths == Set(pending.attachments.map(\.path)), receipt.historyContentSettlement(in: pages) != nil
+        else { return nil }
         return pages
     }
-
     func resendPending() async -> Bool {
         guard canResendPending, let pending = pendingSend else { return false }
-        if !pendingAbsent {
-            return await replayKeyedPending(pending, automatic: false)
-        }
+        if !pendingAbsent { return await replayKeyedPending(pending, automatic: false) }
         if let id = pending.queuedTurnID {
             guard queuedTurns.contains(where: { $0.id == id }) else {
                 error = "原队列消息已变化，请在恢复中心同步后处理。"
@@ -1558,74 +1230,51 @@ extension NativeChatModel {
             return await dispatchSelectedQueuedTurn(id: id)
         }
         let retryID = "legacy-retry-" + pending.id
-        let retry = ChatQueuedTurn(id: retryID, text: pending.text,
-            attachments: pending.attachments, composerText: pending.composerText,
-            origin: pending.origin, automaticAfterStreamID: nil,
-            submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil,
-            admittedAt: pending.createdAt, admittedReasoningEffort: pending.reasoningEffort)
+        let retry = ChatQueuedTurn(
+            id: retryID, text: pending.text, attachments: pending.attachments, composerText: pending.composerText, origin: pending.origin, automaticAfterStreamID: nil,
+            submissionKey: api.carriesRunSubmissionIdentity ? RunSubmissionIdentity.make() : nil, admittedAt: pending.createdAt, admittedReasoningEffort: pending.reasoningEffort)
         if let existing = queuedTurns.first(where: { $0.id == retryID }) {
-            guard queuedTurns.first?.id == retryID, existing.isUnsubmittedAdmission,
-                  existing.text == retry.text, existing.attachments == retry.attachments,
-                  existing.composerText == retry.composerText, existing.origin == retry.origin,
-                  existing.admittedAt == retry.admittedAt,
-                  existing.admittedReasoningEffort == retry.admittedReasoningEffort else { return false }
+            guard queuedTurns.first?.id == retryID, existing.isUnsubmittedAdmission, existing.text == retry.text, existing.attachments == retry.attachments,
+                existing.composerText == retry.composerText, existing.origin == retry.origin, existing.admittedAt == retry.admittedAt,
+                existing.admittedReasoningEffort == retry.admittedReasoningEffort
+            else { return false }
         } else {
-            guard queuedTurns.first.map({ $0.isWaiting }) ?? true,
-                  commitQueueMutation([retry] + queuedTurns) else { return false }
+            guard queuedTurns.first.map({ $0.isWaiting }) ?? true, commitQueueMutation([retry] + queuedTurns) else { return false }
         }
         guard clearPendingSend(expectedID: pending.id) else { return false }
         submissionDisposition = .none
         buffer.messages.removeAll { $0.id == pending.id }
-        ChatAttachmentPlaceholderStore.shared.forgetLocal(
-            scope: displayScope, sessionID: sessionID, id: pending.id)
+        ChatAttachmentPlaceholderStore.shared.forgetLocal(scope: displayScope, sessionID: sessionID, id: pending.id)
         clearOriginalDraft(pending.composerText)
         flush()
         return await flushQueuedIfNeeded(expectedTurnID: retryID)
     }
-
     func attemptAutomaticKeyedPendingReplay() async -> Bool {
-        guard let pending = pendingSend,
-              let row = exactKeyedReplayTurn(for: pending),
-              row.keyedReplayAttempts == nil else { return false }
+        guard let pending = pendingSend, let row = exactKeyedReplayTurn(for: pending), row.keyedReplayAttempts == nil else { return false }
         return await replayKeyedPending(pending, automatic: true)
     }
-
     private func replayKeyedPending(_ pending: PendingSend, automatic: Bool) async -> Bool {
-        guard !runtimeRetired, !recoveryOnly, !suspended, !stopping,
-              !loading, !syncing, !reconciling, !submitting, dispatchIdle,
-              let row = exactKeyedReplayTurn(for: pending),
-              queuedTurns.first?.id == row.id,
-              let key = pending.submissionKey, RunSubmissionIdentity.valid(key) else {
-            return false
-        }
+        guard !runtimeRetired, !recoveryOnly, !suspended, !stopping, !loading, !syncing, !reconciling, !submitting, dispatchIdle, let row = exactKeyedReplayTurn(for: pending),
+            queuedTurns.first?.id == row.id, let key = pending.submissionKey, RunSubmissionIdentity.valid(key)
+        else { return false }
         reconciling = true
         defer {
             reconciling = false
-            if needsAutomaticReconciliation {
-                scheduleAutomaticReconciliation()
-            }
+            if needsAutomaticReconciliation { scheduleAutomaticReconciliation() }
         }
         let priorAttempts = row.keyedReplayAttempts ?? 0
         guard priorAttempts < (automatic ? 1 : 2) else {
-            if !automatic {
-                notice = "这条消息已按原提交标识重试过；服务端仍未返回结果，请延后同步状态。"
-            }
+            if !automatic { notice = "这条消息已按原提交标识重试过；服务端仍未返回结果，请延后同步状态。" }
             return false
         }
         let capabilities: RunRecoveryCapabilities?
-        do {
-            capabilities = try await api.runRecoveryCapabilities()
-        } catch {
+        do { capabilities = try await api.runRecoveryCapabilities() } catch {
             if handleAuthenticationFailure(error) { return false }
             if !automatic { notice = "暂时无法确认服务端是否支持安全重试，消息仍已保存。" }
             return false
         }
-        guard let capabilities, capabilities.idempotencySupported,
-              let retention = capabilities.durableStatusRetentionSeconds,
-              retention > 0 else {
-            if !automatic {
-                notice = "服务端未声明持久幂等，消息已保留，不会重复提交。"
-            }
+        guard let capabilities, capabilities.idempotencySupported, let retention = capabilities.durableStatusRetentionSeconds, retention > 0 else {
+            if !automatic { notice = "服务端未声明持久幂等，消息已保留，不会重复提交。" }
             return false
         }
         let age = Date().timeIntervalSince1970 - pending.createdAt
@@ -1634,11 +1283,8 @@ extension NativeChatModel {
             if !automatic { notice = "原提交键可能已超过服务端保留期，未重复提交。" }
             return false
         }
-        guard !runtimeRetired, !suspended, !stopping,
-              pendingSend == pending,
-              let current = exactKeyedReplayTurn(for: pending),
-              current == row, queuedTurns.first?.id == row.id else { return false }
-
+        guard !runtimeRetired, !suspended, !stopping, pendingSend == pending, let current = exactKeyedReplayTurn(for: pending), current == row, queuedTurns.first?.id == row.id
+        else { return false }
         let nextAttempt = priorAttempts + 1
         var next = queuedTurns
         guard let index = next.firstIndex(where: { $0.id == row.id }) else { return false }
@@ -1646,26 +1292,19 @@ extension NativeChatModel {
         next[index].delivery = .submitting
         next[index].automaticAfterStreamID = nil
         guard commitQueueMutation(next) else { return false }
-
         let slashCommand = row.attachments.isEmpty ? ChatSlashCommand.parse(row.text) : nil
-        let result = await submitQueued(text: row.text, attachments: row.attachments,
-            composerText: row.composerText, origin: row.origin,
-            slashCommand: slashCommand, queuedTurnID: row.id, replayingSince: pending.createdAt)
+        let result = await submitQueued(
+            text: row.text, attachments: row.attachments, composerText: row.composerText, origin: row.origin, slashCommand: slashCommand, queuedTurnID: row.id,
+            replayingSince: pending.createdAt)
         if result.accepted { return true }
-        if queuedTurns.contains(where: { $0.id == row.id }) {
-            _ = messageOutbox.markingUncertain(id: row.id).map(commitQueueMutation)
-        }
+        if queuedTurns.contains(where: { $0.id == row.id }) { _ = messageOutbox.markingUncertain(id: row.id).map(commitQueueMutation) }
         return false
     }
-
     func discardPending(restoreDraft: Bool = true) {
         guard !submitting, !loading, !syncing, !reconciling, let pending = pendingSend else { return }
         let stillUncertain = !pendingAbsent
-        if !stillUncertain {
-            guard clearPendingSend(expectedID: pending.id) else { return }
-        }
-        ChatAttachmentPlaceholderStore.shared.forgetLocal(
-            scope: displayScope, sessionID: sessionID, id: pending.id)
+        if !stillUncertain { guard clearPendingSend(expectedID: pending.id) else { return } }
+        ChatAttachmentPlaceholderStore.shared.forgetLocal(scope: displayScope, sessionID: sessionID, id: pending.id)
         buffer.messages.removeAll { $0.id == pending.id }
         let retainedPending: OutboxDeliveryDisposition = stillUncertain ? .awaitingDecision : .none
         submissionDisposition = retainedPending
@@ -1675,18 +1314,12 @@ extension NativeChatModel {
             retained.hiddenFromTranscript = true
             _ = preparePendingSubmission(retained)
         }
-        if restoreDraft, pending.queuedTurnID == nil,
-           draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           !pending.composerText.isEmpty {
-            draft = pending.composerText
-        }
+        if restoreDraft, pending.queuedTurnID == nil, draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !pending.composerText.isEmpty { draft = pending.composerText }
         notice = stillUncertain ? "已隐藏本地未确认消息，暂不能确认是否送达，请同步后再发送。" : nil
         flush()
     }
-
     private func setDelivery(_ delivery: ChatDeliveryState, for id: String) {
         guard let index = buffer.messages.firstIndex(where: { $0.id == id }) else { return }
         buffer.messages[index].delivery = delivery
     }
-
 }

@@ -1,30 +1,20 @@
 import Foundation
-
-enum QueueEditorExitPolicy {
-    static func needsDiscardConfirmation(editingID: String?, original: String, current: String) -> Bool {
-        editingID != nil && original != current
-    }
-}
-
+enum QueueEditorExitPolicy { static func needsDiscardConfirmation(editingID: String?, original: String, current: String) -> Bool { editingID != nil && original != current } }
 struct OutboxAttachmentReference: Equatable, Codable, Sendable {
     let id: UUID
     let name: String
 }
-
 enum ChatQueuedAdmission: Equatable {
     case admitted(at: Double, reasoningEffort: String?)
     case legacyRestored
-
     var isAdmitted: Bool {
         if case .admitted = self { return true }
         return false
     }
 }
-
 struct ChatQueuedTurn: Identifiable, Equatable {
     static let maximumCount = 20
     static let maximumKnownIDs = 256
-
     let id: String
     var text: String
     var attachments: [ChatAttachmentPayload]
@@ -42,19 +32,13 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var acceptedRunID: String?
     var keyedReplayAttempts: Int? = nil
     var stagedAttachments: [OutboxAttachmentReference] = []
-
     var attachmentNames: [String] { attachments.map(\.name) + stagedAttachments.map(\.name) }
-
-    init(id: String = "queued-" + UUID().uuidString, text: String,
-         attachments: [ChatAttachmentPayload], composerText: String,
-         origin: ChatSendOrigin, automaticAfterStreamID: String?,
-         delivery: ChatQueuedDelivery = .waiting,
-         historyEnd: Int? = nil, knownIDs: Set<String> = [],
-         submittedAt: Double? = nil, submissionKey: String? = nil,
-         admittedAt: Double? = nil, admittedReasoningEffort: String? = nil,
-         steerRunID: String? = nil, acceptedRunID: String? = nil,
-         keyedReplayAttempts: Int? = nil,
-         stagedAttachments: [OutboxAttachmentReference] = []) {
+    init(
+        id: String = "queued-" + UUID().uuidString, text: String, attachments: [ChatAttachmentPayload], composerText: String, origin: ChatSendOrigin,
+        automaticAfterStreamID: String?, delivery: ChatQueuedDelivery = .waiting, historyEnd: Int? = nil, knownIDs: Set<String> = [], submittedAt: Double? = nil,
+        submissionKey: String? = nil, admittedAt: Double? = nil, admittedReasoningEffort: String? = nil, steerRunID: String? = nil, acceptedRunID: String? = nil,
+        keyedReplayAttempts: Int? = nil, stagedAttachments: [OutboxAttachmentReference] = []
+    ) {
         self.id = id
         self.text = text
         self.attachments = attachments
@@ -73,16 +57,9 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.keyedReplayAttempts = keyedReplayAttempts
         self.stagedAttachments = stagedAttachments
     }
-
     var isWaiting: Bool { delivery == .waiting }
-    var admission: ChatQueuedAdmission {
-        admittedAt.map { .admitted(at: $0, reasoningEffort: admittedReasoningEffort) } ?? .legacyRestored
-    }
-    var requiresAdmissionMigration: Bool {
-        isWaiting && !admission.isAdmitted && submittedAt == nil &&
-            steerRunID == nil && acceptedRunID == nil
-    }
-
+    var admission: ChatQueuedAdmission { admittedAt.map { .admitted(at: $0, reasoningEffort: admittedReasoningEffort) } ?? .legacyRestored }
+    var requiresAdmissionMigration: Bool { isWaiting && !admission.isAdmitted && submittedAt == nil && steerRunID == nil && acceptedRunID == nil }
     func edited(composerText: String, attachmentOnlyText: String) -> ChatQueuedTurn? {
         guard isWaiting else { return nil }
         let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,67 +74,47 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         next.submissionKey = nil
         return next
     }
-
     var needsReconcile: Bool { delivery == .uncertain || delivery == .submitting }
     var summary: String {
         let names = attachmentNames.joined(separator: "、")
         return names.isEmpty ? text : "\(text)\n附件：\(names)"
     }
     var hasRecoveryEvidence: Bool {
-        guard let historyEnd, historyEnd >= 0, submittedAt?.isFinite == true,
-              knownIDs.count <= Self.maximumKnownIDs else { return false }
+        guard let historyEnd, historyEnd >= 0, submittedAt?.isFinite == true, knownIDs.count <= Self.maximumKnownIDs else { return false }
         return true
     }
-
-    func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult {
-        resolution(in: [snapshot])
-    }
+    func resolution(in snapshot: ChatSnapshot) -> PendingReconcileResult { resolution(in: [snapshot]) }
     func resolution(in pages: [ChatSnapshot]) -> PendingReconcileResult {
-        let result = DeliveryReconciliationPolicy.resolve(
-            text: text, attachments: attachments, historyEnd: historyEnd,
-            knownIDs: knownIDs, pages: pages)
+        let result = DeliveryReconciliationPolicy.resolve(text: text, attachments: attachments, historyEnd: historyEnd, knownIDs: knownIDs, pages: pages)
         return submissionKey == nil ? result : .failed
     }
 }
-
 enum DeliveryReconciliationPolicy {
-    static func resolve(text: String, attachments: [ChatAttachmentPayload],
-                        historyEnd: Int?, knownIDs: Set<String>,
-                        snapshot: ChatSnapshot) -> PendingReconcileResult {
-        resolve(text: text, attachments: attachments, historyEnd: historyEnd,
-                knownIDs: knownIDs, pages: [snapshot])
+    static func resolve(text: String, attachments: [ChatAttachmentPayload], historyEnd: Int?, knownIDs: Set<String>, snapshot: ChatSnapshot) -> PendingReconcileResult {
+        resolve(text: text, attachments: attachments, historyEnd: historyEnd, knownIDs: knownIDs, pages: [snapshot])
     }
-
-    static func resolve(text: String, attachments: [ChatAttachmentPayload],
-                        historyEnd: Int?, knownIDs: Set<String>,
-                        pages: [ChatSnapshot]) -> PendingReconcileResult {
-        guard let historyEnd, historyEnd >= 0, let newest = pages.first,
-              let oldest = pages.last, oldest.olderOffset <= historyEnd,
-              newest.rawMessageEndIndex >= historyEnd else { return .failed }
+    static func resolve(text: String, attachments: [ChatAttachmentPayload], historyEnd: Int?, knownIDs: Set<String>, pages: [ChatSnapshot]) -> PendingReconcileResult {
+        guard let historyEnd, historyEnd >= 0, let newest = pages.first, let oldest = pages.last, oldest.olderOffset <= historyEnd, newest.rawMessageEndIndex >= historyEnd else {
+            return .failed
+        }
         let pagesAgree = pages.enumerated().allSatisfy { index, page in
-            guard page.sessionID == newest.sessionID,
-                  !page.readOnly, page.activeRunEvidence == .absent else { return false }
+            guard page.sessionID == newest.sessionID, !page.readOnly, page.activeRunEvidence == .absent else { return false }
             guard index > 0 else { return true }
             let later = pages[index - 1]
-            return page.rawMessageEndIndex == later.olderOffset &&
-                page.olderOffset < later.olderOffset
+            return page.rawMessageEndIndex == later.olderOffset && page.olderOffset < later.olderOffset
         }
         guard pagesAgree else { return .failed }
         let newer = pages.reversed().flatMap(\.messages).filter {
-            $0.role == "user" && ($0.sourceIndex ?? -1) >= historyEnd &&
-                !knownIDs.contains($0.id) && ChatBackgroundEnvelope.userBody($0) == nil
+            $0.role == "user" && ($0.sourceIndex ?? -1) >= historyEnd && !knownIDs.contains($0.id) && ChatBackgroundEnvelope.userBody($0) == nil
         }
         if newer.isEmpty { return .absent }
         guard newer.count == 1, let only = newer.first else { return .failed }
         let expected = Set(attachments.map(\.path))
-        return only.content.trimmingCharacters(in: .whitespacesAndNewlines) == text &&
-            expected.isSubset(of: Set(only.attachmentPaths)) ? .delivered : .failed
+        return only.content.trimmingCharacters(in: .whitespacesAndNewlines) == text && expected.isSubset(of: Set(only.attachmentPaths)) ? .delivered : .failed
     }
 }
-
 enum ChatQueuedDelivery: String, Equatable {
     case waiting, submitting, uncertain, accepted
-
     var statusLabel: String? {
         switch self {
         case .waiting: nil
@@ -167,29 +124,21 @@ enum ChatQueuedDelivery: String, Equatable {
         }
     }
 }
-
 struct ChatQueueStatus: Equatable {
     let waiting: Int
     let submitting: Int
     let uncertain: Int
     let accepted: Int
-
     var total: Int { waiting + submitting + uncertain + accepted }
     var needsAttention: Bool { uncertain > 0 }
     var isEmpty: Bool { total == 0 }
-
     init(turns: [ChatQueuedTurn]) {
         waiting = turns.filter { $0.delivery == .waiting }.count
         submitting = turns.filter { $0.delivery == .submitting }.count
         uncertain = turns.filter { $0.delivery == .uncertain }.count
         accepted = turns.filter { $0.delivery == .accepted }.count
     }
-
-    private var parts: [String] {
-        [(waiting, "条待发送"), (submitting, "条正在提交"),
-         (uncertain, "条发送结果未确认"), (accepted, "条已提交，等待回复")]
-            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
-    }
+    private var parts: [String] { [(waiting, "条待发送"), (submitting, "条正在提交"), (uncertain, "条发送结果未确认"), (accepted, "条已提交，等待回复")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" } }
     var summary: String { parts.isEmpty ? "队列为空" : parts.joined(separator: " · ") }
     var compactSummary: String {
         if uncertain > 0 { return "\(total) 条 · \(uncertain) 条发送结果未确认" }
@@ -198,71 +147,49 @@ struct ChatQueueStatus: Equatable {
         return isEmpty ? "队列为空" : "\(total) 条待发送"
     }
 }
-
 enum ChatSendQueueCodec {
     static let storageVersion = 5
-
     private static func hasUniqueIdentities(_ turns: [ChatQueuedTurn]) -> Bool {
         let keys = turns.compactMap(\.submissionKey)
         let runs = turns.compactMap(\.acceptedRunID)
         let stagedIDs = turns.flatMap { $0.stagedAttachments.map(\.id) }
-        return Set(turns.map(\.id)).count == turns.count &&
-            Set(keys).count == keys.count && Set(runs).count == runs.count &&
-            Set(stagedIDs).count == stagedIDs.count
+        return Set(turns.map(\.id)).count == turns.count && Set(keys).count == keys.count && Set(runs).count == runs.count && Set(stagedIDs).count == stagedIDs.count
     }
-
     private static func validStagedState(_ turn: ChatQueuedTurn) -> Bool {
-        turn.stagedAttachments.isEmpty ||
-            (turn.isWaiting && turn.submittedAt == nil && turn.admittedAt != nil &&
-             turn.steerRunID == nil && turn.acceptedRunID == nil &&
-             turn.attachments.isEmpty && turn.stagedAttachments.count <= 8 &&
-             turn.stagedAttachments.allSatisfy { !$0.name.isEmpty })
+        turn.stagedAttachments.isEmpty
+            || (turn.isWaiting && turn.submittedAt == nil && turn.admittedAt != nil && turn.steerRunID == nil && turn.acceptedRunID == nil && turn.attachments.isEmpty
+                && turn.stagedAttachments.count <= 8 && turn.stagedAttachments.allSatisfy { !$0.name.isEmpty })
     }
-
     static func encode(_ turns: [ChatQueuedTurn]) -> Data? {
-        guard turns.count <= ChatQueuedTurn.maximumCount,
-              hasUniqueIdentities(turns), turns.allSatisfy(validStagedState) else { return nil }
+        guard turns.count <= ChatQueuedTurn.maximumCount, hasUniqueIdentities(turns), turns.allSatisfy(validStagedState) else { return nil }
         let records = turns.map(record)
         let version = turns.contains { !$0.stagedAttachments.isEmpty } ? storageVersion : 4
         let root: [String: Any] = ["version": version, "items": records]
         guard JSONSerialization.isValidJSONObject(root) else { return nil }
         return try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
     }
-
     static func decode(_ data: Data) -> [ChatQueuedTurn]? {
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            return nil
-        }
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         guard let rawItems = root["items"] as? [[String: Any]] else {
             guard let legacy = decodeTurn(root, version: 1) else { return nil }
-            return [ChatQueuedTurn(id: "legacy-queued-turn", text: legacy.text,
-                attachments: legacy.attachments, composerText: legacy.composerText,
-                origin: legacy.origin, automaticAfterStreamID: nil)]
+            return [
+                ChatQueuedTurn(
+                    id: "legacy-queued-turn", text: legacy.text, attachments: legacy.attachments, composerText: legacy.composerText, origin: legacy.origin,
+                    automaticAfterStreamID: nil)
+            ]
         }
-        guard let rawVersion = root["version"] as? NSNumber,
-              (2...storageVersion).contains(rawVersion.intValue),
-              rawItems.count <= ChatQueuedTurn.maximumCount else { return nil }
+        guard let rawVersion = root["version"] as? NSNumber, (2...storageVersion).contains(rawVersion.intValue), rawItems.count <= ChatQueuedTurn.maximumCount else { return nil }
         let decoded = rawItems.compactMap { decodeTurn($0, version: rawVersion.intValue) }
         guard decoded.count == rawItems.count, hasUniqueIdentities(decoded) else { return nil }
         return decoded
     }
-
     private static func record(_ turn: ChatQueuedTurn) -> [String: Any] {
         var value: [String: Any] = [
-            "id": turn.id, "text": turn.text, "composer_text": turn.composerText,
-            "delivery": turn.delivery.rawValue,
-            "attachments": turn.attachments.map(\.jsonObject),
-            "system_placeholder": turn.origin == .systemPlaceholder,
-            "automatic_after_stream_id": turn.automaticAfterStreamID ?? NSNull(),
-            "history_end": turn.historyEnd ?? NSNull(),
-            "known_ids": turn.knownIDs.sorted(),
-            "submitted_at": turn.submittedAt ?? NSNull()
+            "id": turn.id, "text": turn.text, "composer_text": turn.composerText, "delivery": turn.delivery.rawValue, "attachments": turn.attachments.map(\.jsonObject),
+            "system_placeholder": turn.origin == .systemPlaceholder, "automatic_after_stream_id": turn.automaticAfterStreamID ?? NSNull(),
+            "history_end": turn.historyEnd ?? NSNull(), "known_ids": turn.knownIDs.sorted(), "submitted_at": turn.submittedAt ?? NSNull(),
         ]
-        if !turn.stagedAttachments.isEmpty {
-            value["staged_attachments"] = turn.stagedAttachments.map {
-                ["id": $0.id.uuidString, "name": $0.name]
-            }
-        }
+        if !turn.stagedAttachments.isEmpty { value["staged_attachments"] = turn.stagedAttachments.map { ["id": $0.id.uuidString, "name": $0.name] } }
         if let key = turn.submissionKey { value["submission_key"] = key }
         if let attempts = turn.keyedReplayAttempts { value["keyed_replay_attempts"] = attempts }
         if let run = turn.steerRunID { value["steer_run_id"] = run }
@@ -273,35 +200,26 @@ enum ChatSendQueueCodec {
         }
         return value
     }
-
     private static func decodeTurn(_ object: [String: Any], version: Int) -> ChatQueuedTurn? {
-        guard let text = object["text"] as? String, !text.isEmpty,
-              let composerText = object["composer_text"] as? String,
-              let refs = object["attachments"] as? [[String: Any]] else { return nil }
+        guard let text = object["text"] as? String, !text.isEmpty, let composerText = object["composer_text"] as? String, let refs = object["attachments"] as? [[String: Any]]
+        else { return nil }
         let attachments = refs.compactMap { ref -> ChatAttachmentPayload? in
-            guard let name = ref["name"] as? String, let path = ref["path"] as? String,
-                  !path.isEmpty, let mime = ref["mime"] as? String,
-                  let size = ref["size"] as? Int, size >= 0,
-                  let isImage = ref["is_image"] as? Bool else { return nil }
-            return ChatAttachmentPayload(name: name, path: path, mime: mime,
-                                         size: size, isImage: isImage)
+            guard let name = ref["name"] as? String, let path = ref["path"] as? String, !path.isEmpty, let mime = ref["mime"] as? String, let size = ref["size"] as? Int, size >= 0,
+                let isImage = ref["is_image"] as? Bool
+            else { return nil }
+            return ChatAttachmentPayload(name: name, path: path, mime: mime, size: size, isImage: isImage)
         }
         guard attachments.count == refs.count else { return nil }
-        let id = (object["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? "queued-" + UUID().uuidString
-        let automatic = (object["automatic_after_stream_id"] as? String)
-            .flatMap { $0.isEmpty ? nil : $0 }
+        let id = (object["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "queued-" + UUID().uuidString
+        let automatic = (object["automatic_after_stream_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let delivery: ChatQueuedDelivery
         if let raw = object["delivery"] {
-            guard let name = raw as? String, let parsed = ChatQueuedDelivery(rawValue: name) else {
-                return nil
-            }
+            guard let name = raw as? String, let parsed = ChatQueuedDelivery(rawValue: name) else { return nil }
             delivery = parsed
         } else {
             guard version < 3 else { return nil }
             delivery = .waiting
         }
-
         let historyEnd: Int?
         let knownIDs: Set<String>
         let submittedAt: Double?
@@ -310,35 +228,38 @@ enum ChatSendQueueCodec {
             knownIDs = []
             submittedAt = nil
         } else {
-            if object["history_end"] is NSNull { historyEnd = nil }
-            else if let value = object["history_end"] as? Int, value >= 0 { historyEnd = value }
+            if object["history_end"] is NSNull { historyEnd = nil } else if let value = object["history_end"] as? Int, value >= 0 { historyEnd = value } else { return nil }
+            guard let rawKnownIDs = object["known_ids"] as? [String], rawKnownIDs.allSatisfy({ !$0.isEmpty }), rawKnownIDs.count <= ChatQueuedTurn.maximumKnownIDs,
+                Set(rawKnownIDs).count == rawKnownIDs.count
             else { return nil }
-            guard let rawKnownIDs = object["known_ids"] as? [String],
-                  rawKnownIDs.allSatisfy({ !$0.isEmpty }),
-                  rawKnownIDs.count <= ChatQueuedTurn.maximumKnownIDs,
-                  Set(rawKnownIDs).count == rawKnownIDs.count else { return nil }
             knownIDs = Set(rawKnownIDs)
-            if object["submitted_at"] is NSNull { submittedAt = nil }
-            else if let value = object["submitted_at"] as? Double,
-                    value.isFinite, value > 0 { submittedAt = value }
-            else { return nil }
+            if object["submitted_at"] is NSNull {
+                submittedAt = nil
+            } else if let value = object["submitted_at"] as? Double, value.isFinite, value > 0 {
+                submittedAt = value
+            } else {
+                return nil
+            }
         }
         let submissionKey: String?
         if let raw = object["submission_key"] {
-            guard let key = raw as? String, !key.isEmpty, key.utf8.count <= 255,
-                  key.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
+            guard let key = raw as? String, !key.isEmpty, key.utf8.count <= 255, key.utf8.allSatisfy({ (33...126).contains($0) }) else { return nil }
             submissionKey = key
-        } else { submissionKey = nil }
-
+        } else {
+            submissionKey = nil
+        }
         let admittedAt: Double?
         let admittedReasoningEffort: String?
         if let raw = object["admitted_at"] {
             guard let time = raw as? Double, time.isFinite, time > 0 else { return nil }
             admittedAt = time
-            if object["admitted_reasoning_effort"] is NSNull { admittedReasoningEffort = nil }
-            else if let effort = object["admitted_reasoning_effort"] as? String,
-                    ReasoningEffortPolicy.allowed(effort) { admittedReasoningEffort = effort }
-            else { return nil }
+            if object["admitted_reasoning_effort"] is NSNull {
+                admittedReasoningEffort = nil
+            } else if let effort = object["admitted_reasoning_effort"] as? String, ReasoningEffortPolicy.allowed(effort) {
+                admittedReasoningEffort = effort
+            } else {
+                return nil
+            }
         } else {
             guard object["admitted_reasoning_effort"] == nil else { return nil }
             admittedAt = nil
@@ -346,15 +267,14 @@ enum ChatSendQueueCodec {
         }
         let steerRunID: String?
         if let raw = object["steer_run_id"] {
-            guard let run = raw as? String, !run.isEmpty, delivery != .waiting,
-                  attachments.isEmpty, submissionKey == nil, admittedAt != nil else { return nil }
+            guard let run = raw as? String, !run.isEmpty, delivery != .waiting, attachments.isEmpty, submissionKey == nil, admittedAt != nil else { return nil }
             steerRunID = run
-        } else { steerRunID = nil }
+        } else {
+            steerRunID = nil
+        }
         let acceptedRunID: String?
         if let raw = object["accepted_run_id"] {
-            guard let run = raw as? String, !run.isEmpty, delivery == .accepted,
-                  submissionKey != nil, submittedAt != nil, admittedAt != nil,
-                  steerRunID == nil else { return nil }
+            guard let run = raw as? String, !run.isEmpty, delivery == .accepted, submissionKey != nil, submittedAt != nil, admittedAt != nil, steerRunID == nil else { return nil }
             acceptedRunID = run
         } else {
             guard delivery != .accepted else { return nil }
@@ -362,45 +282,39 @@ enum ChatSendQueueCodec {
         }
         let keyedReplayAttempts: Int?
         if let raw = object["keyed_replay_attempts"] {
-            guard let attempts = raw as? Int, (0...2).contains(attempts),
-                  delivery == .uncertain || delivery == .submitting,
-                  submissionKey != nil, submittedAt != nil else { return nil }
+            guard let attempts = raw as? Int, (0...2).contains(attempts), delivery == .uncertain || delivery == .submitting, submissionKey != nil, submittedAt != nil else {
+                return nil
+            }
             keyedReplayAttempts = attempts
-        } else { keyedReplayAttempts = nil }
+        } else {
+            keyedReplayAttempts = nil
+        }
         let staged: [OutboxAttachmentReference]
         if let raw = object["staged_attachments"] {
-            guard version >= 5, let rows = raw as? [[String: String]], !rows.isEmpty,
-                  rows.count <= 8, delivery == .waiting, submittedAt == nil,
-                  admittedAt != nil, steerRunID == nil, acceptedRunID == nil,
-                  attachments.isEmpty else { return nil }
+            guard version >= 5, let rows = raw as? [[String: String]], !rows.isEmpty, rows.count <= 8, delivery == .waiting, submittedAt == nil, admittedAt != nil,
+                steerRunID == nil, acceptedRunID == nil, attachments.isEmpty
+            else { return nil }
             staged = rows.compactMap { row in
-                guard let rawID = row["id"], let id = UUID(uuidString: rawID),
-                      let name = row["name"], !name.isEmpty else { return nil }
+                guard let rawID = row["id"], let id = UUID(uuidString: rawID), let name = row["name"], !name.isEmpty else { return nil }
                 return OutboxAttachmentReference(id: id, name: name)
             }
-            guard staged.count == rows.count,
-                  Set(staged.map(\.id)).count == staged.count else { return nil }
-        } else { staged = [] }
-        return ChatQueuedTurn(id: id, text: text, attachments: attachments,
-            composerText: composerText,
-            origin: object["system_placeholder"] as? Bool == true ? .systemPlaceholder : .userInput,
-            automaticAfterStreamID: automatic, delivery: delivery, historyEnd: historyEnd,
-            knownIDs: knownIDs, submittedAt: submittedAt, submissionKey: submissionKey,
-            admittedAt: admittedAt, admittedReasoningEffort: admittedReasoningEffort,
-            steerRunID: steerRunID, acceptedRunID: acceptedRunID,
+            guard staged.count == rows.count, Set(staged.map(\.id)).count == staged.count else { return nil }
+        } else {
+            staged = []
+        }
+        return ChatQueuedTurn(
+            id: id, text: text, attachments: attachments, composerText: composerText, origin: object["system_placeholder"] as? Bool == true ? .systemPlaceholder : .userInput,
+            automaticAfterStreamID: automatic, delivery: delivery, historyEnd: historyEnd, knownIDs: knownIDs, submittedAt: submittedAt, submissionKey: submissionKey,
+            admittedAt: admittedAt, admittedReasoningEffort: admittedReasoningEffort, steerRunID: steerRunID, acceptedRunID: acceptedRunID,
             keyedReplayAttempts: keyedReplayAttempts, stagedAttachments: staged)
     }
 }
-
 enum ChatQueueDispatchPlan: Equatable {
     case blocked
     case admissionRequired(index: Int)
     case dispatch(index: Int)
     case reconcile(index: Int)
-
-    static func make(turns: [ChatQueuedTurn], completedStreamID: String?,
-                     paused: Bool, editing: Bool = false,
-                     deferKeyedPredecessors: Bool = false) -> Self {
+    static func make(turns: [ChatQueuedTurn], completedStreamID: String?, paused: Bool, editing: Bool = false, deferKeyedPredecessors: Bool = false) -> Self {
         guard !editing, !turns.isEmpty else { return .blocked }
         if deferKeyedPredecessors {
             for (index, turn) in turns.enumerated() {
@@ -410,8 +324,7 @@ enum ChatQueueDispatchPlan: Equatable {
                 case .waiting:
                     guard turn.isUnsubmittedAdmission else { return .admissionRequired(index: index) }
                     if completedStreamID != nil && paused { return .blocked }
-                    if let completedStreamID,
-                       turn.automaticAfterStreamID != completedStreamID { return .blocked }
+                    if let completedStreamID, turn.automaticAfterStreamID != completedStreamID { return .blocked }
                     return .dispatch(index: index)
                 }
             }
@@ -419,17 +332,12 @@ enum ChatQueueDispatchPlan: Equatable {
         }
         let first = turns[0]
         if first.needsReconcile { return .reconcile(index: 0) }
-        guard first.delivery == .waiting, first.isUnsubmittedAdmission else {
-            return first.delivery == .waiting ? .admissionRequired(index: 0) : .blocked
-        }
+        guard first.delivery == .waiting, first.isUnsubmittedAdmission else { return first.delivery == .waiting ? .admissionRequired(index: 0) : .blocked }
         if completedStreamID != nil && paused { return .blocked }
-        if let completedStreamID, first.automaticAfterStreamID != completedStreamID {
-            return .blocked
-        }
+        if let completedStreamID, first.automaticAfterStreamID != completedStreamID { return .blocked }
         return .dispatch(index: 0)
     }
 }
-
 enum ChatQueueOrdering {
     private static func priority(_ delivery: ChatQueuedDelivery) -> Int {
         switch delivery {
@@ -439,7 +347,6 @@ enum ChatQueueOrdering {
         case .waiting: 3
         }
     }
-
     static func prioritize(_ turns: [ChatQueuedTurn]) -> [ChatQueuedTurn] {
         turns.enumerated().sorted {
             let leftPriority = priority($0.element.delivery)
@@ -447,11 +354,8 @@ enum ChatQueueOrdering {
             return leftPriority == rightPriority ? $0.offset < $1.offset : leftPriority < rightPriority
         }.map(\.element)
     }
-
-    static func move(_ turns: [ChatQueuedTurn], fromOffsets: IndexSet,
-                     toOffset: Int) -> [ChatQueuedTurn] {
-        guard !fromOffsets.isEmpty, turns.count <= ChatQueuedTurn.maximumCount,
-              fromOffsets.allSatisfy({ turns.indices.contains($0) }) else { return turns }
+    static func move(_ turns: [ChatQueuedTurn], fromOffsets: IndexSet, toOffset: Int) -> [ChatQueuedTurn] {
+        guard !fromOffsets.isEmpty, turns.count <= ChatQueuedTurn.maximumCount, fromOffsets.allSatisfy({ turns.indices.contains($0) }) else { return turns }
         let offsets = fromOffsets.sorted()
         let moving = offsets.map { turns[$0] }
         var next = turns
