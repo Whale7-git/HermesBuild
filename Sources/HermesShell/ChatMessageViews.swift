@@ -12,10 +12,9 @@ struct ChatRowCell: View {
     var onOpenReader: (ChatMessage) -> Void = { _ in }
     let onCopy: (String, String) -> Void
     @Binding var state: ChatCellState
-    var findQuery = ""; var activeFindOrdinal: Int? = nil; var canResendPending = false
-    var pendingMessageID: String? = nil; var pendingBusy = false
-    var onResendPending: (String) -> Void = { _ in }; var onDiscardPending: (String) -> Void = { _ in }
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var findQuery = ""; var activeFindOrdinal: Int? = nil
+    var failedPendingID: String? = nil
+    var onShowDeliveryDetails: (ChatMessage) -> Void = { _ in }
     var body: some View {
         Group {
             switch item.row.kind {
@@ -47,12 +46,12 @@ struct ChatRowCell: View {
                         findQuery: findQuery,
                         activeFindOrdinal: activeFindOrdinal
                     )
-                    if message.role == "user", item.row.delivery != .confirmed {
-                        ChatDeliveryStatusLine(delivery: item.row.delivery,
-                            canResend: canResendPending && pendingMessageID == message.id)
-                    }
-                    if message.role == "user", item.row.delivery == .unconfirmed, pendingMessageID == message.id {
-                        deliveryActions(for: message)
+                    if message.role == "user", ChatBackgroundEnvelope.userBody(message) == nil {
+                        ChatDeliveryStatusLine(
+                            status: ChatMessageDeliveryStatus(
+                                delivery: item.row.delivery,
+                                failed: failedPendingID == message.id),
+                            onDetails: { onShowDeliveryDetails(message) })
                     }
                 }
                 .padding(.top, item.row.isContinuation ? AppTheme.groupGap / 2
@@ -79,25 +78,6 @@ struct ChatRowCell: View {
         .padding(.bottom, item.row.isContinuation ? 7 : 10)
         .id(item.id)
     }
-    private func deliveryActions(for message: ChatMessage) -> some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 12))
-        return layout {
-            Button("重试发送") { onResendPending(message.id) }
-                .font(.caption.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
-                .buttonStyle(.plain).foregroundStyle(AppTheme.action).disabled(!canResendPending)
-                .opacity(canResendPending ? 1 : 0.45)
-                .accessibilityLabel("重试发送这条消息")
-                .accessibilityHint(canResendPending ? "服务端会按原提交标识返回原任务或受理新任务"
-                    : "可在页面顶部同步发送状态，确认未送达后重试")
-            Button("隐藏") { onDiscardPending(message.id) }
-                .font(.caption.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .accessibilityLabel("隐藏本机的消息记录").accessibilityHint("只从当前聊天界面隐藏，不会撤回消息")
-                .disabled(pendingBusy)
-        }
-    }
     private func stateBinding<Value>(_ keyPath: WritableKeyPath<ChatCellState, Value>) -> Binding<Value> {
         Binding(get: { state[keyPath: keyPath] }, set: { newValue in
             var next = state; next[keyPath: keyPath] = newValue; state = next
@@ -105,32 +85,57 @@ struct ChatRowCell: View {
     }
 }
 private struct ChatDeliveryStatusLine: View {
-    let delivery: ChatDeliveryState
-    var canResend = false
+    let status: ChatMessageDeliveryStatus
+    var onDetails: (() -> Void)? = nil
+
+    @ViewBuilder
     var body: some View {
-        Text(title).font(.caption2).foregroundStyle(.secondary).accessibilityLabel(spokenLabel)
-    }
-    private var title: String {
-        switch delivery {
-        case .confirmed: return ""
-        case .queued: return "已保存 · 等待发送"
-        case .outboxUncertain: return "发送结果未确认 · 在待发送列表中处理"
-        case .submitting: return "提交中…"
-        case .accepted: return "已提交，等待回复"
-        case .unconfirmed: return canResend ? "结果未确认 · 可重试" : "尚未确认送达"
+        if status.showsDetails, let onDetails {
+            Button(action: onDetails) { label }
+                .buttonStyle(.plain)
+                .contentShape(Rectangle())
+                .frame(minHeight: AppTheme.minimumTouchSize, alignment: .trailing)
+                .accessibilityHint(status.accessibilityHint ?? "")
+        } else {
+            label
         }
     }
-    private var spokenLabel: String {
-        guard delivery == .unconfirmed, !canResend else { return title }
-        return "尚未确认送达。同步状态操作在页面顶部提示条。"
+
+    private var label: some View {
+        HStack(spacing: 3) {
+            if status == .sending {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: status.symbol)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(status.title).font(.caption2)
+            if status.showsDetails {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+            }
+        }
+        .foregroundStyle(tint)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(status.title)
+        .accessibilityHint(status.accessibilityHint ?? "")
+    }
+
+    private var tint: Color {
+        switch status {
+        case .failed: return AppTheme.danger
+        case .unknown: return AppTheme.warning
+        case .queued, .sending, .sent, .delivered: return .secondary
+        }
     }
 }
 struct ChatStatusFooter: View {
     let state: SessionPresentationState
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if state.showsReasoning { ReasoningPanel(text: state.reasoning, running: state.showsProgress) }
-            if let notice = state.notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+        Group {
+            if state.showsReasoning {
+                ReasoningPanel(text: state.reasoning, running: state.showsProgress)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 10)
     }
@@ -155,13 +160,12 @@ private struct ChatDividerRow: View {
 struct ChatNoticeRow: View {
     let notice: ChatNotice
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: presentation.icon).font(.caption).foregroundStyle(presentation.tint)
-            Text(notice.message).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 5) {
+            Image(systemName: presentation.icon).font(.caption2).foregroundStyle(presentation.tint)
+            Text(notice.message).font(.caption2).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 4).padding(.horizontal, 10)
-        .background(AppTheme.hairline.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
     private var presentation: (icon: String, tint: Color) {
@@ -208,11 +212,6 @@ struct ChatMessageRow: View {
     }
     var body: some View {
         VStack(alignment: isUser ? .trailing : .leading, spacing: 8) {
-            if message.displayKind == "local_unlinked_archive" {
-                Label("本机保留 · 尚未与历史关联", systemImage: "doc.on.doc")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
             if isUser {
                 if isInternalNotification {
                     internalNoticeBubble

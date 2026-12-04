@@ -45,65 +45,48 @@ struct SessionListPane: View {
     @State private var batchBusy = false
     @FocusState private var searchFocused: Bool
 
-    private var filtered: [SessionSummary] {
-        app.sessions.filter { !filterPinnedOnly || $0.pinned == true }
-    }
+    private var filtered: [SessionSummary] { app.sessions.filter { !filterPinnedOnly || $0.pinned == true } }
     private var searching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var discoveryScope: String { "\(app.active.id)-\(app.active.baseURL)-\(app.activeChangeToken)" }
     private var discoveryService: SessionDiscoveryService { app.api.discoveryService }
-    private var refreshing: Bool {
-        searching ? searchModel.loading : (showArchived ? archiveModel.loading : app.loadingSessions)
-    }
+    private var refreshing: Bool { searching ? searchModel.loading : (showArchived ? archiveModel.loading : app.loadingSessions) }
     private var sections: SessionHomeSections { app.homeSections(pinnedOnly: filterPinnedOnly) }
     private var visibleSessionIDs: [String] { filtered.map(\.sessionId) }
     private var selectedCount: Int { selectedSessionIDs.count }
-    private var canBatchAct: Bool {
-        !selectedSessionIDs.isEmpty && !batchBusy && selectionScope == discoveryScope
-    }
+    private var canBatchAct: Bool { !selectedSessionIDs.isEmpty && !batchBusy && selectionScope == discoveryScope }
     private var supportsArchive: Bool { app.api.capabilities.canArchive }
-    private var batchPinValue: Bool {
-        app.sessions.contains { selectedSessionIDs.contains($0.sessionId) && $0.pinned != true }
-    }
-    private var allVisibleSelected: Bool {
-        !filtered.isEmpty && Set(visibleSessionIDs).isSubset(of: selectedSessionIDs)
-    }
+    private var batchPinValue: Bool { app.sessions.contains { selectedSessionIDs.contains($0.sessionId) && $0.pinned != true } }
+    private var allVisibleSelected: Bool { !filtered.isEmpty && Set(visibleSessionIDs).isSubset(of: selectedSessionIDs) }
     private var orderedSelection: [String] {
         let visible = visibleSessionIDs.filter(selectedSessionIDs.contains)
         let visibleSet = Set(visible)
-        return visible + app.sessions.map(\.sessionId).filter {
-            selectedSessionIDs.contains($0) && !visibleSet.contains($0)
-        }
+        return visible + app.sessions.map(\.sessionId).filter { selectedSessionIDs.contains($0) && !visibleSet.contains($0) }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             if !selecting || showsSearch || searching { searchField.disabled(selecting) }
-            if mode == .drawer && app.instances.count > 1 {
-                instanceMenu.padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 4)
-            }
+            if mode == .drawer && app.instances.count > 1 { instanceMenu.padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 4) }
             if !selecting && !searching && !searchFocused { quickActions }
             if selecting { selectionToolbar }
             sessionContent
         }
         .frame(maxWidth: 640).frame(maxWidth: .infinity)
         .background(mode == .drawer ? AppTheme.softFill : AppTheme.canvas)
-        .alert("重命名会话", isPresented: Binding(get: { renameTarget != nil }, set: {
-            if !$0 { renameTarget = nil; renameScope = nil }
-        })) {
+        .alert("重命名会话", isPresented: Binding(get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil; renameScope = nil } })) {
             TextField("会话标题", text: $renameText)
             Button("取消", role: .cancel) { renameTarget = nil; renameScope = nil }
             Button("保存") { rename() }
                 .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { Text("标题会写回服务端，其他客户端同步可见。") }
-        .alert("删除会话？", isPresented: Binding(get: { deleteTarget != nil }, set: {
-            if !$0 { deleteTarget = nil; deleteScope = nil }
-        }), presenting: deleteTarget) { target in
+        .alert("删除会话？", isPresented: Binding(get: { deleteTarget != nil },
+            set: { if !$0 { deleteTarget = nil; deleteScope = nil } }), presenting: deleteTarget) { target in
             Button("取消", role: .cancel) { deleteTarget = nil; deleteScope = nil }
             Button("删除", role: .destructive) {
                 guard deleteScope == discoveryScope else { return }
-                let scope = discoveryScope, id = target.sessionId
-                deleteTarget = nil; deleteScope = nil
+                let scope = discoveryScope, id = target.sessionId; deleteTarget = nil; deleteScope = nil
                 Task { if scope == discoveryScope { await app.delete(sessionID: id) } }
             }
         } message: { Text("将永久删除「\($0.displayTitle)」及其历史，无法恢复。") }
@@ -134,17 +117,10 @@ struct SessionListPane: View {
                 await refreshCurrentList()
             }
         }
-        .onChange(of: app.lastArchiveUndo) { _, targets in
-            targets.isEmpty ? dismissUndo() : presentUndo()
-        }
-        .onChange(of: app.sessions.map(\.sessionId)) { _, ids in
-            if selecting { selectedSessionIDs.formIntersection(Set(ids)) }
-        }
+        .onChange(of: app.lastArchiveUndo) { _, targets in targets.isEmpty ? dismissUndo() : presentUndo() }
+        .onChange(of: app.sessions.map(\.sessionId)) { _, ids in if selecting { selectedSessionIDs.formIntersection(Set(ids)) } }
         .onChange(of: discoveryScope) { _, _ in resetForScope() }
-        .onDisappear {
-            undoTask?.cancel()
-            selecting = false; selectionScope = nil; selectedSessionIDs.removeAll()
-        }
+        .onDisappear { undoTask?.cancel(); selecting = false; selectionScope = nil; selectedSessionIDs.removeAll() }
         .sheet(isPresented: $showTaskCenter, onDismiss: openPendingLocalTask) {
             SessionTaskCenterView(sessions: app.sessions, summaries: app.visibleTaskSummaries,
                 acknowledgements: app.acknowledgedTaskEntries,

@@ -8,11 +8,11 @@ enum GatewayRequestError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidBaseURL: return "网关地址无效：仅支持 http/https，且不能带用户信息、查询或片段"
-        case .invalidID: return "会话或任务编号无效"
-        case .invalidReasoningEffort: return "无效的推理强度，消息未提交"
-        case .invalidApprovalRequest: return "审批缺少服务端请求标识或执行代次，未发送"
-        case .invalidSubmissionKey: return "发送标识无效，消息未提交"
+        case .invalidBaseURL: "网关地址无效：仅支持 http/https，且不能带用户信息、查询或片段"
+        case .invalidID: "会话或任务编号无效"
+        case .invalidReasoningEffort: "无效的推理强度，消息未提交"
+        case .invalidApprovalRequest: "审批缺少服务端请求标识或执行代次，未发送"
+        case .invalidSubmissionKey: "发送标识无效，消息未提交"
         }
     }
 }
@@ -20,8 +20,6 @@ enum GatewayRequestError: LocalizedError {
 struct GatewayRequests {
     let baseURL: URL
     let apiKey: String
-
-    // MARK: - 会话
 
     func sessions(limit: Int = 100, offset: Int = 0) throws -> URLRequest {
         try make("api/sessions", query: [
@@ -31,47 +29,38 @@ struct GatewayRequests {
     }
 
     func messages(sessionID: String, limit: Int, offset: Int, order: String = "latest") throws -> URLRequest {
-        let id = try Self.validatedID(sessionID)
-        return try make("api/sessions/\(id)/messages", query: [
+        try sessionRequest(sessionID, "/messages", query: [
             URLQueryItem(name: "limit", value: String(limit)),
             URLQueryItem(name: "offset", value: String(offset)),
-            URLQueryItem(name: "order", value: order)
+            URLQueryItem(name: "order", value: order),
         ])
     }
 
     func session(sessionID: String) throws -> URLRequest {
-        let id = try Self.validatedID(sessionID)
-        return try make("api/sessions/\(id)")
+        try sessionRequest(sessionID)
     }
 
-    func createSession(title: String? = nil, model: String? = nil) throws -> URLRequest {
-        let body: [String: Any?] = ["title": title, "model": model]
-        return try make("api/sessions", body: body.compactMapValues { $0 })
+    func createSession(title: String?, model: String?) throws -> URLRequest {
+        try make("api/sessions", body: compact(["title": title, "model": model]))
     }
 
     func patchSession(sessionID: String, title: String?, pinned: Bool?, archived: Bool?) throws -> URLRequest {
-        let id = try Self.validatedID(sessionID)
-        let body: [String: Any?] = ["title": title, "pinned": pinned, "archived": archived]
-        return try make("api/sessions/\(id)", body: body.compactMapValues { $0 }, method: "PATCH")
+        try sessionRequest(sessionID,
+            body: compact(["title": title, "pinned": pinned, "archived": archived]),
+            method: "PATCH")
     }
 
     func deleteSession(sessionID: String) throws -> URLRequest {
-        let id = try Self.validatedID(sessionID)
-        return try make("api/sessions/\(id)", method: "DELETE")
+        try sessionRequest(sessionID, method: "DELETE")
     }
 
     func fork(sessionID: String, keepCount: Int?) throws -> URLRequest {
-        let id = try Self.validatedID(sessionID)
-        return try make("api/sessions/\(id)/fork", body: [:])
+        try sessionRequest(sessionID, "/fork", body: [:])
     }
 
     func setModel(sessionID: String, model: String, provider: String?) throws -> URLRequest {
-        let id = try Self.validatedID(sessionID)
-        let body: [String: Any?] = ["model": model, "provider": provider]
-        return try make("api/sessions/\(id)/model", body: body.compactMapValues { $0 })
+        try sessionRequest(sessionID, "/model", body: compact(["model": model, "provider": provider]))
     }
-
-    // MARK: - 运行
 
     func startRun(sessionID: String, text: String) throws -> URLRequest {
         try startRun(sessionID: sessionID, text: text, model: nil, provider: nil)
@@ -101,24 +90,21 @@ struct GatewayRequests {
     }
 
     func runEvents(runID: String, lastEventID: String?) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
         let resume = lastEventID.flatMap { $0.isEmpty ? nil : $0 }
-        var query: [URLQueryItem] = []
-        if let resume { query.append(URLQueryItem(name: "last_seq", value: resume)) }
-        var request = try make("v1/runs/\(id)/events", query: query, timeout: 600)
+        var request = try runRequest(runID, "/events",
+            query: resume.map { [URLQueryItem(name: "last_seq", value: $0)] } ?? [],
+            timeout: 600)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         if let resume { request.setValue(resume, forHTTPHeaderField: "Last-Event-ID") }
         return request
     }
 
     func stopRun(runID: String) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
-        return try make("v1/runs/\(id)/stop", body: [:])
+        try runRequest(runID, "/stop", body: [:])
     }
 
     func runStatus(runID: String) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
-        return try make("v1/runs/\(id)")
+        try runRequest(runID)
     }
 
     func advertisedCapabilities() throws -> URLRequest {
@@ -126,18 +112,16 @@ struct GatewayRequests {
     }
 
     func resolveUnknownRun(runID: String, admissionID: String, executionGeneration: Int) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
         guard !admissionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               executionGeneration >= 0 else { throw GatewayRequestError.invalidID }
-        return try make("v1/runs/\(id)/resolve-unknown", body: [
+        return try runRequest(runID, "/resolve-unknown", body: [
             "admission_id": admissionID,
-            "execution_generation": executionGeneration
+            "execution_generation": executionGeneration,
         ])
     }
 
     func steerRun(runID: String, text: String) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
-        return try make("v1/runs/\(id)/steer", body: ["input": text])
+        try runRequest(runID, "/steer", body: ["input": text])
     }
 
     func modelOptions() throws -> URLRequest {
@@ -146,35 +130,47 @@ struct GatewayRequests {
 
     func approveRun(runID: String, choice: String, requestID: String,
                     executionGeneration: Int) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
         guard !requestID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               executionGeneration >= 0 else { throw GatewayRequestError.invalidApprovalRequest }
-        let body: [String: Any] = [
+        return try controlRequest(runID, "approval", [
             "choice": choice, "request_id": requestID,
-            "execution_generation": executionGeneration
-        ]
-        return try make("v1/runs/\(id)/approval", body: body)
+            "execution_generation": executionGeneration,
+        ])
     }
 
     func clarifyRun(runID: String, answer: String, requestID: String,
                     executionGeneration: Int) throws -> URLRequest {
-        let id = try Self.validatedID(runID)
-        let body: [String: Any] = [
+        try controlRequest(runID, "clarify", [
             "request_id": requestID,
             "execution_generation": executionGeneration,
             "answer": answer,
-        ]
-        return try make("v1/runs/\(id)/clarify", body: body)
+        ])
     }
 
-    // MARK: - 构造
+    private func sessionRequest(_ id: String, _ suffix: String = "", query: [URLQueryItem] = [],
+                                body: [String: Any]? = nil, method: String? = nil) throws -> URLRequest {
+        let id = try Self.validatedID(id)
+        return try make("api/sessions/\(id)\(suffix)", query: query, body: body, method: method)
+    }
+
+    private func runRequest(_ id: String, _ suffix: String = "", query: [URLQueryItem] = [],
+                            body: [String: Any]? = nil, timeout: TimeInterval = 30) throws -> URLRequest {
+        let id = try Self.validatedID(id)
+        return try make("v1/runs/\(id)\(suffix)", query: query, body: body, timeout: timeout)
+    }
+
+    private func controlRequest(_ id: String, _ kind: String, _ body: [String: Any]) throws -> URLRequest {
+        try runRequest(id, "/\(kind)", body: body)
+    }
+
+    private func compact(_ fields: [String: Any?]) -> [String: Any] {
+        fields.compactMapValues { $0 }
+    }
 
     private func make(_ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil,
                       method: String? = nil, timeout: TimeInterval = 30) throws -> URLRequest {
         var url = try Self.validatedBase(baseURL)
-        for segment in path.split(separator: "/") {
-            url.appendPathComponent(String(segment))
-        }
+        for segment in path.split(separator: "/") { url.appendPathComponent(String(segment)) }
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw GatewayRequestError.invalidBaseURL
         }
@@ -183,7 +179,8 @@ struct GatewayRequests {
             parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let finalURL = parts.url else { throw GatewayRequestError.invalidBaseURL }
-        var request = URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        var request = URLRequest(url: finalURL, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: timeout)
         request.httpMethod = method ?? (body == nil ? "GET" : "POST")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -193,8 +190,6 @@ struct GatewayRequests {
         }
         return request
     }
-
-    // MARK: - 校验
 
     private static let forbiddenIDScalars = CharacterSet(charactersIn: "/?#\\\r\n\0")
 
@@ -218,10 +213,7 @@ struct GatewayRequests {
 }
 
 enum GatewayPaging {
-    static func nextOffset(loadedCount: Int) -> Int {
-        Swift.max(0, loadedCount)
-    }
-
+    static func nextOffset(loadedCount: Int) -> Int { Swift.max(0, loadedCount) }
     static func pageSize(`default`: Int = 60, max: Int = 200) -> Int {
         Swift.min(Swift.max(1, `default`), Swift.max(1, max))
     }

@@ -1,9 +1,7 @@
 import Foundation
 
 struct RuntimeLogBuffer<Element> {
-    private var storage: [Element?]
-    private var start = 0
-    private(set) var count = 0
+    private var storage: [Element?]; private var start = 0; private(set) var count = 0
 
     init(capacity: Int) { storage = Array(repeating: nil, count: max(1, capacity)) }
     mutating func append(_ value: Element) {
@@ -64,6 +62,4 @@ struct RuntimeLogScope: Hashable, Codable, Sendable {
     var scopeFileKey: String { ScopedKey.legacyDigest(Data(key.utf8)) }
 }
 
-enum RuntimeLogUploadPolicy {
-    static func shouldSubmit(enabled: Bool, scopeMatches: Bool) -> Bool { enabled && scopeMatches }
-}
+enum RuntimeLogUploadPolicy { static func shouldSubmit(enabled: Bool, scopeMatches: Bool) -> Bool { enabled && scopeMatches } }

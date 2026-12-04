@@ -8,19 +8,18 @@ final class GatewayRequestBudget {
     private var remaining: Int
     let limit: Int
 
-    init(limit: Int) { self.limit = limit; self.remaining = limit }
+    init(limit: Int) {
+        self.limit = limit
+        remaining = limit
+    }
 
     func spend() throws {
-        guard remaining > 0 else {
-            throw APIError.http(429, "历史内容加载超时，请稍后重试")
-        }
+        guard remaining > 0 else { throw APIError.http(429, "历史内容加载超时，请稍后重试") }
         remaining -= 1
     }
 }
 
-enum GatewayProbeLimit {
-    static let perCalibration = 12
-}
+enum GatewayProbeLimit { static let perCalibration = 12 }
 
 enum GatewayAnchorLimits {
     static let sessions = 64
@@ -37,7 +36,6 @@ final class GatewayHistoryReader {
         let continuation: CheckedContinuation<Void, Error>
     }
     private var waiters: [String: [WaitingRead]] = [:]
-
     private static let requestBudget = 30
 
     struct Window {
@@ -47,10 +45,7 @@ final class GatewayHistoryReader {
 
     private func acquire(sessionID: String) async throws {
         try Task.checkCancellation()
-        if !busy.contains(sessionID) {
-            busy.insert(sessionID)
-            return
-        }
+        if busy.insert(sessionID).inserted { return }
         let ticket = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -62,9 +57,7 @@ final class GatewayHistoryReader {
                     WaitingRead(ticket: ticket, continuation: continuation))
             }
         } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.cancelWaiting(sessionID: sessionID, ticket: ticket)
-            }
+            Task { @MainActor [weak self] in self?.cancelWaiting(sessionID: sessionID, ticket: ticket) }
         }
         if Task.isCancelled {
             release(sessionID: sessionID)
@@ -81,13 +74,13 @@ final class GatewayHistoryReader {
     }
 
     private func release(sessionID: String) {
-        if var queue = waiters[sessionID], !queue.isEmpty {
-            let next = queue.removeFirst()
-            waiters[sessionID] = queue.isEmpty ? nil : queue
-            next.continuation.resume()
-        } else {
+        guard var queue = waiters[sessionID], !queue.isEmpty else {
             busy.remove(sessionID)
+            return
         }
+        let next = queue.removeFirst()
+        waiters[sessionID] = queue.isEmpty ? nil : queue
+        next.continuation.resume()
     }
 
     func read(sessionID: String, before: Int?, requests: GatewayRequests,
@@ -95,20 +88,13 @@ final class GatewayHistoryReader {
         try await acquire(sessionID: sessionID)
         defer { release(sessionID: sessionID) }
         try Task.checkCancellation()
-        return try await readSerialized(sessionID: sessionID, before: before,
-                                        requests: requests, load: load)
-    }
-
-    private func readSerialized(sessionID: String, before: Int?, requests: GatewayRequests,
-                                load: (URLRequest) async throws -> Data) async throws -> Window {
         let size = GatewayPaging.pageSize()
         let budget = GatewayRequestBudget(limit: Self.requestBudget)
         if let before {
             if before > 0, let anchor = anchors[sessionID]?[before] {
                 let start = max(0, before - size)
                 let rows = try await page(start: start, limit: before - start + 1,
-                                          sessionID: sessionID, requests: requests,
-                                          load: load, budget: budget)
+                    sessionID: sessionID, requests: requests, load: load, budget: budget)
                 guard rows.list.count == before - start + 1,
                       identifier(rows.list.last) == anchor else {
                     throw GatewayDecodeError.malformed("历史已被修改，请刷新会话后再加载更早消息")
@@ -117,12 +103,10 @@ final class GatewayHistoryReader {
                 remember(list, start: start, sessionID: sessionID)
                 return try window(root: rows.root, list: list, start: start)
             }
-
             if before > 0 {
                 let start = max(0, before - size)
                 let rows = try await page(start: start, limit: before - start,
-                                          sessionID: sessionID, requests: requests,
-                                          load: load, budget: budget)
+                    sessionID: sessionID, requests: requests, load: load, budget: budget)
                 if rows.list.count == before - start {
                     remember(rows.list, start: start, sessionID: sessionID)
                     return try window(root: rows.root, list: rows.list, start: start)
@@ -142,8 +126,7 @@ final class GatewayHistoryReader {
         for _ in 0..<3 {
             let start = max(0, total - size)
             let rows = try await page(start: start, limit: size + 1,
-                                      sessionID: sessionID, requests: requests,
-                                      load: load, budget: budget)
+                sessionID: sessionID, requests: requests, load: load, budget: budget)
             if rows.list.count <= size && (start == 0 || rows.list.count == size) {
                 remember(rows.list, start: start, sessionID: sessionID)
                 var response = rows.root
@@ -154,13 +137,11 @@ final class GatewayHistoryReader {
             if !servedTotalUsed, let served = Self.servedTotal(rows.root), served != total {
                 servedTotalUsed = true
                 total = served
-                continue
-            }
-            if !rows.list.isEmpty && rows.list.count < size {
+            } else if !rows.list.isEmpty && rows.list.count < size {
                 total = start + rows.list.count
             } else {
-                total = try await count(hint: total, sessionID: sessionID, requests: requests,
-                                        load: load, budget: budget)
+                total = try await count(hint: total, sessionID: sessionID,
+                                        requests: requests, load: load, budget: budget)
             }
         }
         throw GatewayDecodeError.malformed("历史正在变化，请稍后刷新")
@@ -168,17 +149,16 @@ final class GatewayHistoryReader {
 
     private static func servedTotal(_ root: [String: Any]) -> Int? {
         let candidates: [Any?] = [
-            (root["pagination"] as? [String: Any])?["total"],
-            root["total"]
+            (root["pagination"] as? [String: Any])?["total"], root["total"],
         ]
         for raw in candidates {
             guard let raw, !(raw is NSNull) else { continue }
-            let double: Double?
-            if let number = raw as? NSNumber { double = number.doubleValue }
-            else if let text = raw as? String { double = Double(text) }
-            else { double = nil }
-            guard let value = double, value.isFinite, value >= 0, value <= 16_777_216 else { continue }
-            return Int(value)
+            let number: Double?
+            if let value = raw as? NSNumber { number = value.doubleValue }
+            else if let text = raw as? String { number = Double(text) }
+            else { number = nil }
+            guard let number, number.isFinite, number >= 0, number <= 16_777_216 else { continue }
+            return Int(number)
         }
         return nil
     }
@@ -188,23 +168,19 @@ final class GatewayHistoryReader {
                        budget: GatewayRequestBudget) async throws -> Int {
         let anchor = max(0, hint)
         guard anchor > 0 else { return 0 }
-
         if try await exists(at: anchor, sessionID: sessionID, requests: requests,
                             load: load, budget: budget) {
             var low = anchor + 1
             var high = min(16_777_216, anchor * 2)
             while try await exists(at: high, sessionID: sessionID, requests: requests,
                                    load: load, budget: budget) {
-                guard high < 16_777_216 else {
-                    throw APIError.http(413, "会话历史超出分页范围")
-                }
+                guard high < 16_777_216 else { throw APIError.http(413, "会话历史超出分页范围") }
                 low = high + 1
                 high = min(16_777_216, high * 2)
             }
             return try await binarySearch(low: low, high: high, sessionID: sessionID,
                                           requests: requests, load: load, budget: budget)
         }
-
         if try await exists(at: anchor - 1, sessionID: sessionID, requests: requests,
                             load: load, budget: budget) {
             return anchor
@@ -225,7 +201,9 @@ final class GatewayHistoryReader {
             if try await exists(at: middle, sessionID: sessionID, requests: requests,
                                 load: load, budget: budget) {
                 low = middle + 1
-            } else { high = middle }
+            } else {
+                high = middle
+            }
         }
         return low
     }
@@ -239,10 +217,12 @@ final class GatewayHistoryReader {
 
     private func page(start: Int, limit: Int, sessionID: String, requests: GatewayRequests,
                       load: (URLRequest) async throws -> Data,
-                      budget: GatewayRequestBudget) async throws -> (root: [String: Any], list: [[String: Any]]) {
+                      budget: GatewayRequestBudget) async throws
+        -> (root: [String: Any], list: [[String: Any]]) {
         try Task.checkCancellation()
         try budget.spend()
-        let data = try await load(requests.messages(sessionID: sessionID, limit: limit, offset: start, order: "oldest"))
+        let data = try await load(requests.messages(
+            sessionID: sessionID, limit: limit, offset: start, order: "oldest"))
         let root = try object(data)
         guard let list = root["data"] as? [[String: Any]] else { throw APIError.badResponse }
         return (root, list)
@@ -254,7 +234,9 @@ final class GatewayHistoryReader {
         while sessionOrder.count > GatewayAnchorLimits.sessions {
             anchors.removeValue(forKey: sessionOrder.removeFirst())
         }
-        if let first = identifier(rows.first) { anchors[sessionID, default: [:]][start] = first }
+        if let first = identifier(rows.first) {
+            anchors[sessionID, default: [:]][start] = first
+        }
         if let bucket = anchors[sessionID], bucket.count > GatewayAnchorLimits.anchorsPerSession,
            let discard = bucket.keys.sorted().first(where: { $0 != start }) {
             anchors[sessionID]?.removeValue(forKey: discard)
@@ -276,9 +258,7 @@ final class GatewayHistoryReader {
     }
 
     private func object(_ data: Data) throws -> [String: Any] {
-        guard let value = GatewayJSON.object(data) else {
-            throw APIError.badResponse
-        }
+        guard let value = GatewayJSON.object(data) else { throw APIError.badResponse }
         return value
     }
 

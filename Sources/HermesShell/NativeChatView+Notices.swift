@@ -2,15 +2,9 @@ import SwiftUI
 import UIKit
 
 extension NativeChatView {
-    // MARK: 错误 / 只读钉住条
+    // MARK: 待处理请求与轻提示
 
     var showsFullPageFailure: Bool { items.isEmpty && !model.loading && model.error != nil }
-
-    var showsNoticeBar: Bool {
-        guard !showsFullPageFailure else { return false }
-        guard !noticeBarDismissed else { return false }
-        return model.presentationState.showsNotice
-    }
 
     @ViewBuilder var pendingRequestsSection: some View {
         let requests = pendingRequestIDs
@@ -84,11 +78,6 @@ extension NativeChatView {
         case .approval(let pending): approvalCard(pending)
         case .clarify(let pending): clarifyCard(pending)
         }
-    }
-
-    private func approvalKey(_ pending: ChatPendingApproval) -> String {
-        PendingRequest.key("approval", pending.runID, pending.id,
-                           pending.executionGeneration)
     }
 
     private func clarifyKey(_ pending: ChatPendingClarify) -> String {
@@ -210,83 +199,6 @@ extension NativeChatView {
     private func submitClarify(_ pending: ChatPendingClarify) {
         let answer = clarifyDrafts[clarifyKey(pending)] ?? ""
         Task { await model.respondToClarify(answer, requestID: pending.id, expected: pending) }
-    }
-
-    private var noticeAction: ChatNoticeAction {
-        if model.stopping { return .verifyStatus }
-        if model.canConfirmPendingEndedLocally { return .details }
-        let presentation = model.presentationState
-        return ChatNoticeAction.choose(
-            hasPendingSend: model.hasPendingSend, uncertain: model.uncertain || presentation.needsVerification, persistenceIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed || model.outboxStorageNeedsAttention,
-            recoveryDegraded: model.runRecoveryNoticeShown)
-    }
-
-    var noticeBar: some View {
-        let presentation = model.presentationState
-        return HStack(spacing: 8) {
-            Image(systemName: presentation.hasError ? "exclamationmark.triangle.fill" : "clock.arrow.circlepath").font(.caption.weight(.semibold)).foregroundStyle(AppTheme.warning)
-            Text(presentation.noticeText).font(.caption).foregroundStyle(.primary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            Button {
-                performNoticeAction(noticeAction)
-            } label: {
-                HStack(spacing: 4) {
-                    if noticeChecking { ProgressView().controlSize(.mini) }
-                    Text(noticeChecking ? "同步中…" : noticeAction.title)
-                }
-            }.font(.caption.weight(.medium)).foregroundStyle(AppTheme.warning).frame(minHeight: 44).disabled(noticeChecking || model.loading || model.syncing || model.submitting || model.reconciling || model.authenticationRequired)
-            Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { noticeBarDismissed = true }
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).frame(width: 44, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityLabel("关闭提示")
-        }.padding(.leading, AppTheme.pagePadding).padding(.trailing, 4).frame(minHeight: 40).background(AppTheme.warning.opacity(0.12)).overlay(alignment: .bottom) { Rectangle().fill(AppTheme.hairline).frame(height: 0.5) }.accessibilityElement(children: .contain)
-    }
-
-    private func performNoticeAction(_ action: ChatNoticeAction) {
-        if action == .details {
-            composerFocused = false
-            showPanel(.queue)
-            return
-        }
-        guard !noticeChecking else { return }
-        noticeChecking = true
-        Task { @MainActor in
-            defer { noticeChecking = false }
-            switch action {
-            case .reconcilePending:
-                let result = await model.reconcilePending()
-                switch result {
-                case .delivered: showToast("消息已送达，没有重复发送")
-                case .absent: showToast("未找到这条消息，可以选择重试或放弃")
-                case .failed: showToast(model.canConfirmPendingEndedLocally ? "请在详情中确认原任务状态" : "尚未确认送达，原消息已保留")
-                }
-            case .verifyStatus, .retry:
-                if model.stopping {
-                    await model.verifyPendingStop()
-                    showToast(model.stopping ? "还无法确认是否已停止" : "状态已更新")
-                    return
-                }
-                let hadAcceptedRun = model.activeTurnRecovery != nil
-                await model.refresh(silent: true, preserveLoadedOlder: true)
-                if let probe = model.activeRunProbeTask { await probe.value }
-                if model.error != nil {
-                    showToast(model.canAcceptMessage ? "历史暂未更新，新消息仍可保存" : "暂未同步，请重试")
-                } else if hadAcceptedRun && model.activeTurnRecovery == nil && !model.uncertain && !model.running {
-                    showToast("已确认回复结束")
-                } else if model.activeTurnRecovery != nil && !model.running {
-                    showToast("还无法确认回复是否结束")
-                } else if model.uncertain {
-                    model.notice = model.notice ?? "暂时无法确认回复状态，不会重复发送。"
-                    showToast("暂时无法确认回复状态")
-                } else if model.running {
-                    showToast("回复仍在进行")
-                } else {
-                    showToast("消息已同步")
-                }
-            case .details: break
-            }
-        }
     }
 
     @ViewBuilder var toastView: some View {

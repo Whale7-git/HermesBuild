@@ -78,25 +78,19 @@ struct InstanceStore {
     private static let activeKey = "hermes.activeInstance"
     private static let cleanupKey = "hermes.credentials.pendingCleanup.v1"
 
-    static let defaultInstanceName = "尚未配置"
-    static let defaultInstanceBaseURL = ""
-    static let defaultInstanceWebUIBaseURL = ""
+    static let defaultInstanceName = "尚未配置", defaultInstanceBaseURL = ""
+    static let defaultInstanceWebUIBaseURL = "", defaultInstanceAPIKey = ""
     static let defaultInstanceGatewayDataPath = "/opt/data"
-    static let defaultInstanceAPIKey = ""
 
     struct LoadResult {
-        let instances: [HermesInstance]
-        let warning: String?
+        let instances: [HermesInstance]; let warning: String?
     }
 
     private struct StoredInstance: Codable {
         var instance: HermesInstance
         var reference: String?
         private enum CodingKeys: String, CodingKey { case reference = "credential_ref" }
-        init(instance: HermesInstance, reference: String?) {
-            self.instance = instance
-            self.reference = reference
-        }
+        init(instance: HermesInstance, reference: String?) { self.instance = instance; self.reference = reference }
         init(from decoder: Decoder) throws {
             instance = try HermesInstance(from: decoder)
             reference = try decoder.container(keyedBy: CodingKeys.self)
@@ -111,30 +105,29 @@ struct InstanceStore {
         }
     }
 
-    static func load(defaults: UserDefaults = .standard,
-                     credentials: any InstanceCredentialStorage = InstanceCredentialStore()) -> [HermesInstance] {
+    private static func decodeStored(_ data: Data?) -> [StoredInstance]? {
+        data.flatMap { try? JSONDecoder().decode([StoredInstance].self, from: $0) }
+    }
+
+    static func load(defaults: UserDefaults = .standard, credentials: any InstanceCredentialStorage = InstanceCredentialStore()) -> [HermesInstance] {
         loadResult(defaults: defaults, credentials: credentials).instances
     }
 
-    static func loadResult(defaults: UserDefaults = .standard,
-                           credentials: any InstanceCredentialStorage = InstanceCredentialStore()) -> LoadResult {
+    static func loadResult(defaults: UserDefaults = .standard, credentials: any InstanceCredentialStorage = InstanceCredentialStore()) -> LoadResult {
         let rawData = defaults.data(forKey: key)
         let neverConfigured = (rawData == nil)
-        let decoded: [StoredInstance]? = rawData.flatMap { try? JSONDecoder().decode([StoredInstance].self, from: $0) }
+        let decoded = decodeStored(rawData)
         let stored = decoded ?? []
         let corrupt = !neverConfigured
             && (decoded == nil || stored.isEmpty || Set(stored.map { $0.instance.id }).count != stored.count)
         guard !corrupt, !stored.isEmpty else {
             return LoadResult(
-                instances: [HermesInstance(name: Self.defaultInstanceName,
-                                           baseURL: Self.defaultInstanceBaseURL,
-                                           backend: .gateway,
-                                           apiKey: Self.defaultInstanceAPIKey,
-                                           webuiBaseURL: Self.defaultInstanceWebUIBaseURL,
-                                           gatewayDataPath: Self.defaultInstanceGatewayDataPath)],
-                warning: corrupt
-                    ? "实例配置读取失败，请重新配置网关地址与密钥。"
-                    : nil)
+                instances: [HermesInstance(
+                    name: Self.defaultInstanceName, baseURL: Self.defaultInstanceBaseURL,
+                    backend: .gateway, apiKey: Self.defaultInstanceAPIKey,
+                    webuiBaseURL: Self.defaultInstanceWebUIBaseURL,
+                    gatewayDataPath: Self.defaultInstanceGatewayDataPath)],
+                warning: corrupt ? "实例配置读取失败，请重新配置网关地址与密钥。" : nil)
         }
         var instances: [HermesInstance] = []
         var failedRead = false
@@ -165,14 +158,11 @@ struct InstanceStore {
                 return LoadResult(instances: instances, warning: warning)
             } catch {
                 let scrubbed = scrubbedInstances(instances)
-                let warning = scrubLegacyPlaintext(
-                    instances,
-                    encode: { try encodeScrubbedMetadata(scrubbedInstances($0)) },
+                let warning = scrubLegacyPlaintext(instances,
+                    encode: { try encodeScrubbedMetadata($0) },
                     write: { defaults.set($0, forKey: key) },
                     read: { defaults.data(forKey: key) })
-                return LoadResult(
-                    instances: scrubbed,
-                    warning: warning)
+                return LoadResult(instances: scrubbed, warning: warning)
             }
         }
         let warning = cleanPending(defaults: defaults, credentials: credentials)
@@ -180,12 +170,11 @@ struct InstanceStore {
     }
 
     @discardableResult
-    static func save(_ list: [HermesInstance], defaults: UserDefaults = .standard,
-                     credentials: any InstanceCredentialStorage = InstanceCredentialStore()) throws -> String? {
+    static func save(_ list: [HermesInstance], defaults: UserDefaults = .standard, credentials: any InstanceCredentialStorage = InstanceCredentialStore()) throws -> String? {
         guard !list.isEmpty, Set(list.map(\.id)).count == list.count else {
             throw InstanceCredentialError.invalidConfiguration
         }
-        let previous = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([StoredInstance].self, from: $0) } ?? []
+        let previous = decodeStored(defaults.data(forKey: key)) ?? []
         let previousByID = Dictionary(previous.map { ($0.instance.id, $0) }, uniquingKeysWith: { first, _ in first })
         var next: [StoredInstance] = []
         var staged: [String] = []
@@ -226,36 +215,30 @@ struct InstanceStore {
         return cleanPending(defaults: defaults, credentials: credentials)
     }
 
-    private static func ownerOf(_ reference: String) -> UUID {
-        let head = reference.split(separator: "/", omittingEmptySubsequences: false).first.map(String.init) ?? ""
-        return UUID(uuidString: head) ?? UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
-    }
-
     private static func valid(reference: String, owner: UUID) -> Bool {
         let parts = reference.split(separator: "/", omittingEmptySubsequences: false)
         return parts.count == 2 && UUID(uuidString: String(parts[0])) == owner
             && UUID(uuidString: String(parts[1])) != nil
     }
 
+    private static func wellFormed(_ reference: String) -> Bool {
+        let parts = reference.split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count == 2 && UUID(uuidString: String(parts[0])) != nil
+            && UUID(uuidString: String(parts[1])) != nil
+    }
+
     private static func scrubbedInstances(_ instances: [HermesInstance]) -> [HermesInstance] {
         instances.map { instance in
-            var copy = instance
-            copy.apiKey = ""
-            return copy
+            var copy = instance; copy.apiKey = ""; return copy
         }
     }
 
     private static func encodeScrubbedMetadata(_ instances: [HermesInstance]) throws -> Data {
-        try JSONEncoder().encode(
-            instances.map { StoredInstance(instance: $0, reference: nil) })
+        try JSONEncoder().encode(instances.map { StoredInstance(instance: $0, reference: nil) })
     }
 
-    static func scrubLegacyPlaintext(
-        _ instances: [HermesInstance],
-        encode: ([HermesInstance]) throws -> Data,
-        write: (Data) -> Void,
-        read: () -> Data?
-    ) -> String {
+    static func scrubLegacyPlaintext(_ instances: [HermesInstance], encode: ([HermesInstance]) throws -> Data,
+                                     write: (Data) -> Void, read: () -> Data?) -> String {
         let scrubbed = scrubbedInstances(instances)
         do {
             let data = try encode(scrubbed)
@@ -276,10 +259,10 @@ struct InstanceStore {
     }
 
     private static func cleanPending(defaults: UserDefaults, credentials: any InstanceCredentialStorage) -> String? {
-        let live = Set((defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([StoredInstance].self, from: $0) } ?? []).compactMap(\.reference))
+        let live = Set((decodeStored(defaults.data(forKey: key)) ?? []).compactMap(\.reference))
         var pending: [String] = []
         for reference in defaults.stringArray(forKey: cleanupKey) ?? [] where !live.contains(reference) {
-            guard valid(reference: reference, owner: ownerOf(reference)) else { continue }
+            guard wellFormed(reference) else { continue }
             do { try credentials.remove(reference: reference) }
             catch { pending.append(reference) }
         }

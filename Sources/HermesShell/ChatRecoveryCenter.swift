@@ -6,6 +6,7 @@ struct OutboxDeliveryDetails: View {
     @Environment(\.dismiss) private var dismiss
     @State private var dialog: RecoveryDialog?
     @State private var reconciling = false
+    @State private var retrying = false
     @State private var resultText: String?
     @State private var remoteRecoveryCapabilities: RunRecoveryCapabilities?
 
@@ -15,6 +16,7 @@ struct OutboxDeliveryDetails: View {
         case pendingEnded(OutboxPendingSend.EndConfirmation)
         case abandonActive
         case abandonCorruptActive
+        case hidePending
         case unknownResolution(UnknownRunResolutionOffer)
         case newConversation
 
@@ -25,6 +27,7 @@ struct OutboxDeliveryDetails: View {
             case .pendingEnded: return ("确认这条消息的任务已结束？", "请先在服务端确认原任务已结束。历史会保留原消息和回复。你可在消息队列中开启自动续发。")
             case .abandonActive: return ("确认旧任务已经在服务端结束？", "必须先在服务端确认任务已经结束。找不到任务记录不代表结束。本操作不会停止任务、重发原消息或继续队列；若你无法确认，请使用新会话。")
             case .abandonCorruptActive: return ("放弃无法读取的任务记录？", "不会停止服务端任务或重发消息。请先确认服务端任务状态。")
+            case .hidePending: return ("隐藏这条未确认消息？", "只从当前聊天隐藏本机记录，不会撤回、停止或重发服务端消息。发送记录仍会保留，供之后同步。")
             case .unknownResolution: return ("结束已失联的任务？", "服务确认这次任务已失联。处理后仍需同步任务结果，不会重发原消息，也不会自动继续排队消息。")
             case .newConversation: return ("新建一个独立会话？", "旧任务是否结束仍不确定。新会话不会重发旧消息，也不会清除旧会话的记录。")
             }
@@ -70,6 +73,19 @@ struct OutboxDeliveryDetails: View {
                             if reconciling { ProgressView().controlSize(.small) }
                         }.frame(minHeight: 44)
                     }.disabled(reconciling || model.loading || model.syncing || model.submitting || model.reconciling)
+                    Button {
+                        retry()
+                    } label: {
+                        HStack {
+                            Label(retrying ? "正在重试…" : "重试发送", systemImage: "arrow.clockwise")
+                            Spacer()
+                            if retrying { ProgressView().controlSize(.small) }
+                        }.frame(minHeight: 44)
+                    }.disabled(!model.canResendPending || retrying || reconciling)
+                    Text(model.canResendPending ? "按原提交标识重试；服务端会返回原任务或受理新任务。" : "当前不能安全重试。请先同步状态，确认服务端没有这条消息。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("隐藏本机消息记录", role: .destructive) { dialog = .hidePending }
+                        .disabled(model.loading || model.syncing || model.submitting || model.reconciling)
                 }
                 if let offer = model.pendingEndConfirmation {
                     if let candidate = offer.candidate {
@@ -191,7 +207,7 @@ struct OutboxDeliveryDetails: View {
             dialogButtons(dialog)
         } message: { dialog in
             Text(dialog.content.message)
-        }.navigationTitle("发送与本地数据").navigationBarTitleDisplayMode(.inline).task {
+        }.navigationTitle("发送详情与本地数据").navigationBarTitleDisplayMode(.inline).task {
             let capabilities = try? await model.api.runRecoveryCapabilities()
             if !Task.isCancelled { remoteRecoveryCapabilities = capabilities }
         }.toolbar { ToolbarItem(placement: .topBarTrailing) { Button("完成") { dismiss() } } }
@@ -220,6 +236,12 @@ struct OutboxDeliveryDetails: View {
             }
             Button("取消", role: .cancel) {}
         case .abandonCorruptActive: Button("仅放弃损坏记录", role: .destructive) { model.abandonUnreadableActiveRecovery() }
+        case .hidePending:
+            Button("隐藏本机记录", role: .destructive) {
+                model.discardPending()
+                resultText = "已从当前聊天隐藏。发送记录仍保留，可在这里继续同步。"
+            }
+            Button("取消", role: .cancel) {}
         case .unknownResolution(let offer):
             Button("确认处理失联任务", role: .destructive) {
                 Task {
@@ -255,6 +277,16 @@ struct OutboxDeliveryDetails: View {
             case .absent: resultText = "已确认这条消息未送达。返回会话可重试或隐藏这条记录。"
             case .failed: if model.pendingDeliveryIsVerified { resultText = "消息已送达，可按服务端状态确认任务是否结束。" } else if model.pendingEndConfirmation?.candidate != nil { resultText = "历史中找到一条可能对应的回复。" } else { resultText = "暂时无法确认发送结果，原消息已保留。" }
             }
+        }
+    }
+
+    private func retry() {
+        retrying = true
+        resultText = nil
+        Task {
+            let accepted = await model.resendPending()
+            retrying = false
+            resultText = accepted ? "已提交重试请求。" : (model.notice ?? "这次重试未能提交，原发送记录仍保留。")
         }
     }
 

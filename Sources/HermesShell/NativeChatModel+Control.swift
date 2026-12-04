@@ -5,29 +5,20 @@ extension NativeChatModel {
         guard case .active(let runID) = observedRun else { return false }
         return incompletePendingControlsRunID == runID
     }
-
-    private var incompletePendingControlsNotice: String {
-        "暂时无法完整加载待处理的请求，原请求已保留，新消息可以先保存。"
-    }
-
+    private var incompletePendingControlsNotice: String { "暂时无法完整加载待处理的请求，原请求已保留，新消息可以先保存。" }
     var unknownResolutionRunID: String? {
-        guard uncertain, !runtimeRetired, !suspended, !running, !stopping,
-              !submitting, !loading, !syncing, !reconciling,
-              !recoveryRecordsUnreadable else { return nil }
+        guard uncertain, !runtimeRetired, !suspended, !running, !stopping, !submitting, !loading, !syncing, !reconciling, !recoveryRecordsUnreadable else { return nil }
         return activeTurnRecovery?.runID ?? unavailableRunStatusID
     }
-
     func checkUnknownRunResolution() async throws -> UnknownRunResolutionOffer? {
         guard let runID = unknownResolutionRunID else { return nil }
         let generation = revision
         reconciling = true
         defer { if revision == generation { reconciling = false } }
         let offer = try await api.unknownRunResolutionOffer(sessionID: sessionID, runID: runID)
-        guard !runtimeRetired, !suspended, !Task.isCancelled, revision == generation,
-              offer?.sessionID == sessionID, offer?.runID == runID else { return nil }
+        guard !runtimeRetired, !suspended, !Task.isCancelled, revision == generation, offer?.sessionID == sessionID, offer?.runID == runID else { return nil }
         return offer
     }
-
     func confirmUnknownRunResolution(_ offer: UnknownRunResolutionOffer) async -> Bool {
         guard unknownResolutionRunID == offer.runID, offer.sessionID == sessionID else { return false }
         let generation = revision
@@ -54,9 +45,7 @@ extension NativeChatModel {
             return false
         }
     }
-
-    @discardableResult
-    func upsertPendingApproval(_ pending: ChatPendingApproval) -> Bool {
+    @discardableResult func upsertPendingApproval(_ pending: ChatPendingApproval) -> Bool {
         if let index = pendingApprovals.firstIndex(where: { $0.id == pending.id }) {
             if pendingApprovals[index] != pending { pendingApprovals[index] = pending }
             return false
@@ -64,9 +53,7 @@ extension NativeChatModel {
         pendingApprovals.append(pending)
         return true
     }
-
-    @discardableResult
-    func upsertPendingClarify(_ pending: ChatPendingClarify) -> Bool {
+    @discardableResult func upsertPendingClarify(_ pending: ChatPendingClarify) -> Bool {
         if let index = pendingClarifies.firstIndex(where: { $0.id == pending.id }) {
             if pendingClarifies[index] != pending { pendingClarifies[index] = pending }
             return false
@@ -74,21 +61,18 @@ extension NativeChatModel {
         pendingClarifies.append(pending)
         return true
     }
-
     func removePendingApproval(id: String) {
         guard let index = pendingApprovals.firstIndex(where: { $0.id == id }) else { return }
         let removed = pendingApprovals.remove(at: index)
         onApprovalResolved?(sessionID, removed.requestID)
         if pendingApprovals.isEmpty { approving = false }
     }
-
     func removePendingClarify(id: String) {
         guard let index = pendingClarifies.firstIndex(where: { $0.id == id }) else { return }
         let removed = pendingClarifies.remove(at: index)
         onClarifyResolved?(sessionID, removed.requestID)
         if pendingClarifies.isEmpty { clarifying = false }
     }
-
     func removePendingApprovals(for runID: String?) {
         let removed = pendingApprovals.filter { $0.runID != runID }
         guard !removed.isEmpty else { return }
@@ -96,15 +80,6 @@ extension NativeChatModel {
         for request in removed { onApprovalResolved?(sessionID, request.requestID) }
         if pendingApprovals.isEmpty { approving = false }
     }
-
-    func removePendingApproval(requestID: String, runID: String, generation: Int? = nil) {
-        guard let pending = pendingApprovals.first(where: {
-            $0.requestID == requestID && $0.runID == runID &&
-            (generation == nil || $0.executionGeneration == generation)
-        }) else { return }
-        removePendingApproval(id: pending.id)
-    }
-
     func removePendingClarifies(for runID: String?) {
         let removed = pendingClarifies.filter { $0.runID != runID }
         guard !removed.isEmpty else { return }
@@ -112,40 +87,46 @@ extension NativeChatModel {
         for request in removed { onClarifyResolved?(sessionID, request.requestID) }
         if pendingClarifies.isEmpty { clarifying = false }
     }
-
+    func removePendingApproval(requestID: String, runID: String, generation: Int? = nil) {
+        guard let pending = pendingApprovals.first(where: { $0.requestID == requestID && $0.runID == runID && (generation == nil || $0.executionGeneration == generation) }) else {
+            return
+        }
+        removePendingApproval(id: pending.id)
+    }
+    func removePendingClarify(requestID: String, runID: String? = nil, generation: Int? = nil) {
+        guard let active = runID ?? streamID,
+            let pending = pendingClarifies.first(where: { $0.requestID == requestID && $0.runID == active && (generation == nil || $0.executionGeneration == generation) })
+        else { return }
+        removePendingClarify(id: pending.id)
+    }
     func restorePendingControls(_ snapshot: GatewayPendingControlSnapshot, runID: String) {
-        var nextApprovals: [ChatPendingApproval] = []
-        var nextClarifies: [ChatPendingClarify] = []
+        var approvals: [ChatPendingApproval] = []
+        var clarifies: [ChatPendingClarify] = []
         var incomplete = snapshot.hasIncompleteControl
         for frame in snapshot.frames {
             switch frame.event {
             case "approval":
-                guard let pending = ChatPendingApproval.make(from: frame, runID: runID),
-                      pending.runID == runID, pending.requestID != nil else {
+                guard let pending = ChatPendingApproval.make(from: frame, runID: runID), pending.runID == runID, pending.requestID != nil else {
                     incomplete = true
                     continue
                 }
-                nextApprovals.append(pending)
+                approvals.append(pending)
             case "clarify":
-                guard let pending = ChatPendingClarify.make(from: frame, runID: runID),
-                      pending.runID == runID else {
+                guard let pending = ChatPendingClarify.make(from: frame, runID: runID), pending.runID == runID else {
                     incomplete = true
                     continue
                 }
-                nextClarifies.append(pending)
-            default:
-                incomplete = true
+                clarifies.append(pending)
+            default: incomplete = true
             }
         }
-
         if incomplete {
-            for pending in nextApprovals { _ = upsertPendingApproval(pending) }
-            for pending in nextClarifies { _ = upsertPendingClarify(pending) }
+            approvals.forEach { _ = upsertPendingApproval($0) }
+            clarifies.forEach { _ = upsertPendingClarify($0) }
             incompletePendingControlsRunID = runID
             notice = incompletePendingControlsNotice
             return
         }
-
         if incompletePendingControlsRunID == runID {
             incompletePendingControlsRunID = nil
             if notice == incompletePendingControlsNotice { notice = nil }
@@ -154,58 +135,28 @@ extension NativeChatModel {
         let oldClarifies = pendingClarifies.filter { $0.runID == runID }
         pendingApprovals.removeAll { $0.runID == runID }
         pendingClarifies.removeAll { $0.runID == runID }
-        for pending in nextApprovals { _ = upsertPendingApproval(pending) }
-        for pending in nextClarifies { _ = upsertPendingClarify(pending) }
-
-        let approvalIDs = Set(nextApprovals.map(\.id))
-        let clarifyIDs = Set(nextClarifies.map(\.id))
-        for request in oldApprovals where !approvalIDs.contains(request.id) {
-            onApprovalResolved?(sessionID, request.requestID)
-        }
-        for request in oldClarifies where !clarifyIDs.contains(request.id) {
-            onClarifyResolved?(sessionID, request.requestID)
-        }
+        approvals.forEach { _ = upsertPendingApproval($0) }
+        clarifies.forEach { _ = upsertPendingClarify($0) }
+        let approvalIDs = Set(approvals.map(\.id))
+        let clarifyIDs = Set(clarifies.map(\.id))
+        for request in oldApprovals where !approvalIDs.contains(request.id) { onApprovalResolved?(sessionID, request.requestID) }
+        for request in oldClarifies where !clarifyIDs.contains(request.id) { onClarifyResolved?(sessionID, request.requestID) }
         if pendingApprovals.isEmpty { approving = false }
         if pendingClarifies.isEmpty { clarifying = false }
     }
-
-    func removePendingClarify(requestID: String, runID: String? = nil, generation: Int? = nil) {
-        guard let active = runID ?? streamID,
-              let pending = pendingClarifies.first(where: {
-                  $0.requestID == requestID && $0.runID == active &&
-                  (generation == nil || $0.executionGeneration == generation)
-              }) else { return }
-        removePendingClarify(id: pending.id)
-    }
-
     func canRespondToApproval(requestID: String, choice: String, expected: ChatPendingApproval? = nil) -> Bool {
-        guard let pending = pendingApprovals.first(where: { $0.id == requestID }) else {
-            return false
-        }
-        return (expected == nil || expected == pending) && !approving && !suspended &&
-            !runtimeRetired && running && !stopping && !reconciling &&
-            pending.requestID != nil && pending.choices.contains(choice) &&
-            streamID == pending.runID && !pending.runID.isEmpty
+        guard let pending = pendingApprovals.first(where: { $0.id == requestID }) else { return false }
+        return (expected == nil || expected == pending) && !approving && !suspended && !runtimeRetired && running && !stopping && !reconciling && pending.requestID != nil
+            && pending.choices.contains(choice) && streamID == pending.runID && !pending.runID.isEmpty
     }
-
     func canRespondToClarify(requestID: String, expected: ChatPendingClarify? = nil) -> Bool {
-        guard let pending = pendingClarifies.first(where: { $0.id == requestID }) else {
-            return false
-        }
-        return (expected == nil || expected == pending) && !clarifying && !suspended &&
-            !runtimeRetired && running && !stopping && !reconciling &&
-            streamID == pending.runID && !pending.runID.isEmpty
+        guard let pending = pendingClarifies.first(where: { $0.id == requestID }) else { return false }
+        return (expected == nil || expected == pending) && !clarifying && !suspended && !runtimeRetired && running && !stopping && !reconciling && streamID == pending.runID
+            && !pending.runID.isEmpty
     }
-
     func respondToApproval(_ choice: String, requestID: String? = nil, expected: ChatPendingApproval? = nil) async {
-        let target: ChatPendingApproval?
-        if let requestID {
-            target = pendingApprovals.first { $0.id == requestID }
-        } else {
-            target = pendingApprovals.count == 1 ? pendingApproval : nil
-        }
-        guard let pending = target,
-              canRespondToApproval(requestID: pending.id, choice: choice, expected: expected ?? pending) else { return }
+        let target = requestID.flatMap { id in pendingApprovals.first { $0.id == id } } ?? (pendingApprovals.count == 1 ? pendingApproval : nil)
+        guard let pending = target, canRespondToApproval(requestID: pending.id, choice: choice, expected: expected ?? pending) else { return }
         guard !pending.runID.isEmpty else {
             notice = "无法确定这条审批所属的轮次，请刷新会话后重试。"
             return
@@ -217,12 +168,9 @@ extension NativeChatModel {
         defer { if approvalSubmission == submission { approving = false } }
         do {
             guard let requestID = pending.requestID else { return }
-            let outcome = try await api.approveNativeTurn(
-                runID: pending.runID, choice: choice, requestID: requestID,
-                executionGeneration: pending.executionGeneration)
+            let outcome = try await api.approveNativeTurn(runID: pending.runID, choice: choice, requestID: requestID, executionGeneration: pending.executionGeneration)
             noteRunRecoveryState()
-            guard generation == revision, !suspended,
-                  pendingApprovals.contains(pending), !Task.isCancelled else { return }
+            guard generation == revision, !suspended, pendingApprovals.contains(pending), !Task.isCancelled else { return }
             switch outcome {
             case nil:
                 removePendingApproval(id: pending.id)
@@ -239,32 +187,15 @@ extension NativeChatModel {
                 error = notice
             }
         } catch {
-            guard generation == revision, !suspended,
-                  pendingApprovals.contains(pending), !Task.isCancelled else { return }
+            guard generation == revision, !suspended, pendingApprovals.contains(pending), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
             self.error = HermesErrorPresentation.userMessage(for: error)
-            recordRuntimeLog(.error, "approval",
-                                             "choice=\(choice) failed category=\(Self.runtimeErrorCategory(error))")
+            recordRuntimeLog(.error, "approval", "choice=\(choice) failed category=\(Self.runtimeErrorCategory(error))")
         }
     }
-
-    func clearApproval() {
-        let removed = pendingApprovals
-        pendingApprovals = []
-        for request in removed { onApprovalResolved?(sessionID, request.requestID) }
-        approvalSubmission = UUID()
-        approving = false
-    }
-
     func respondToClarify(_ answer: String, requestID: String? = nil, expected: ChatPendingClarify? = nil) async {
-        let target: ChatPendingClarify?
-        if let requestID {
-            target = pendingClarifies.first { $0.id == requestID }
-        } else {
-            target = pendingClarifies.count == 1 ? pendingClarify : nil
-        }
-        guard let pending = target,
-              canRespondToClarify(requestID: pending.id, expected: expected ?? pending) else { return }
+        let target = requestID.flatMap { id in pendingClarifies.first { $0.id == id } } ?? (pendingClarifies.count == 1 ? pendingClarify : nil)
+        guard let pending = target, canRespondToClarify(requestID: pending.id, expected: expected ?? pending) else { return }
         let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             notice = "请先填写或选择一项再提交。"
@@ -280,13 +211,9 @@ extension NativeChatModel {
         clarifySubmission = submission
         defer { if clarifySubmission == submission { clarifying = false } }
         do {
-            let outcome = try await api.clarifyNativeTurn(
-                runID: pending.runID, answer: text,
-                requestID: pending.requestID,
-                executionGeneration: pending.executionGeneration)
+            let outcome = try await api.clarifyNativeTurn(runID: pending.runID, answer: text, requestID: pending.requestID, executionGeneration: pending.executionGeneration)
             noteRunRecoveryState()
-            guard generation == revision, !suspended,
-                  pendingClarifies.contains(pending), !Task.isCancelled else { return }
+            guard generation == revision, !suspended, pendingClarifies.contains(pending), !Task.isCancelled else { return }
             switch outcome {
             case nil:
                 removePendingClarify(id: pending.id)
@@ -303,15 +230,19 @@ extension NativeChatModel {
                 error = notice
             }
         } catch {
-            guard generation == revision, !suspended,
-                  pendingClarifies.contains(pending), !Task.isCancelled else { return }
+            guard generation == revision, !suspended, pendingClarifies.contains(pending), !Task.isCancelled else { return }
             if handleAuthenticationFailure(error) { return }
             self.error = HermesErrorPresentation.userMessage(for: error)
-            recordRuntimeLog(.error, "clarify",
-                                             "answer failed category=\(Self.runtimeErrorCategory(error))")
+            recordRuntimeLog(.error, "clarify", "answer failed category=\(Self.runtimeErrorCategory(error))")
         }
     }
-
+    func clearApproval() {
+        let removed = pendingApprovals
+        pendingApprovals = []
+        for request in removed { onApprovalResolved?(sessionID, request.requestID) }
+        approvalSubmission = UUID()
+        approving = false
+    }
     func clearClarify() {
         let removed = pendingClarifies
         pendingClarifies = []
@@ -319,7 +250,6 @@ extension NativeChatModel {
         clarifySubmission = UUID()
         clarifying = false
     }
-
     func stop() async {
         guard let active = streamID, !stopping, !submitting else { return }
         let generation = revision
@@ -343,8 +273,7 @@ extension NativeChatModel {
             self.error = HermesErrorPresentation.userMessage(for: error)
             observedRun.observe(.unknown(runID: active))
             pauseQueueForRecovery()
-            if let stopError = error as? ChatStopHTTPError,
-               case .rejected(let code) = stopError {
+            if let stopError = error as? ChatStopHTTPError, case .rejected(let code) = stopError {
                 stopRejectedStatusCode = code
                 notice = "停止请求未被接受，正在同步回复状态。新消息可以先保存。"
             } else {
@@ -355,7 +284,6 @@ extension NativeChatModel {
             if stopping { scheduleStopStatusPolling() }
         }
     }
-
     func verifyPendingStop() async {
         guard stopping, let active = streamID, !stopStatusProbeInFlight else { return }
         stopStatusProbeInFlight = true
@@ -364,29 +292,19 @@ extension NativeChatModel {
         let context = runContext(for: active, generation: generation)
         do {
             let result: ActiveRunProbe
-            if let receipt = activeTurnRecovery, receipt.runID == active,
-               let terminal = receipt.terminalStatus { result = .terminal(terminal) }
-            else { result = try await recoveryProbe(sessionID: sessionID, runID: active) }
+            if let receipt = activeTurnRecovery, receipt.runID == active, let terminal = receipt.terminalStatus {
+                result = .terminal(terminal)
+            } else {
+                result = try await recoveryProbe(sessionID: sessionID, runID: active)
+            }
             guard accepts(context), stopping, !Task.isCancelled else { return }
             switch result {
             case .alive:
                 stopStatusProbeFailures = 0
-                if stopAcknowledged {
-                    notice = "已请求停止，正在等待回复结束。新消息可以先保存。"
-                } else if stopRejectedStatusCode != nil {
-                    notice = "停止请求未被接受，回复仍在进行。"
-                } else {
-                    notice = "停止请求结果未知，回复仍在进行。"
-                }
+                notice = stopAcknowledged ? "已请求停止，正在等待回复结束。新消息可以先保存。" : (stopRejectedStatusCode != nil ? "停止请求未被接受，回复仍在进行。" : "停止请求结果未知，回复仍在进行。")
             case .unknown:
                 stopStatusProbeFailures = min(stopStatusProbeFailures + 1, 64)
-                if stopAcknowledged {
-                    notice = "已请求停止，暂时无法确认回复是否结束。"
-                } else if stopRejectedStatusCode != nil {
-                    notice = "停止请求未被接受，暂时无法确认回复是否结束。"
-                } else {
-                    notice = "停止请求结果未知，暂时无法确认回复是否结束。"
-                }
+                notice = stopAcknowledged ? "已请求停止，暂时无法确认回复是否结束。" : (stopRejectedStatusCode != nil ? "停止请求未被接受，暂时无法确认回复是否结束。" : "停止请求结果未知，暂时无法确认回复是否结束。")
             case .unresolved:
                 stopStatusProbeFailures = 0
                 unavailableRunStatusID = active
@@ -407,63 +325,56 @@ extension NativeChatModel {
                 }
                 if usesProtectedRunArchive {
                     observedRun.observe(.settled(runID: active, outcome: outcome))
-                    if !finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) {
-                        notice = "回复已结束，暂时无法保存最后的消息。"
-                    }
+                    if !finalizeArchivedRun(runID: active, outcome: outcome, verifiedStop: true) { notice = "回复已结束，暂时无法保存最后的消息。" }
                     return
                 }
                 #if !canImport(SwiftUI)
-                let finalHistory = try await readDeliveryEvidenceHead()
-                guard accepts(context), stopping, !Task.isCancelled else { return }
-                guard finalHistory.sessionID == sessionID, !finalHistory.readOnly else {
-                    historyFresh = false
-                    pauseQueueForRecovery()
-                    notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
-                    return
-                }
-                if case .active(let replacement) = finalHistory.activeRunEvidence,
-                   replacement != active, activeTurnRecovery == nil, pendingSend == nil,
-                   !recoveryRecordsUnreadable, lastEventID == nil,
-                   buffer.messages.allSatisfy({ $0.sourceIndex != nil && $0.delivery == .confirmed }),
-                   pendingApprovals.isEmpty, pendingClarifies.isEmpty {
-                    try applySnapshot(finalHistory, preserveLoadedOlder: true)
+                    let finalHistory = try await readDeliveryEvidenceHead()
+                    guard accepts(context), stopping, !Task.isCancelled else { return }
+                    guard finalHistory.sessionID == sessionID, !finalHistory.readOnly else {
+                        historyFresh = false
+                        pauseQueueForRecovery()
+                        notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
+                        return
+                    }
+                    if case .active(let replacement) = finalHistory.activeRunEvidence, replacement != active, activeTurnRecovery == nil, pendingSend == nil,
+                        !recoveryRecordsUnreadable, lastEventID == nil, buffer.messages.allSatisfy({ $0.sourceIndex != nil && $0.delivery == .confirmed }),
+                        pendingApprovals.isEmpty, pendingClarifies.isEmpty
+                    {
+                        try applySnapshot(finalHistory, preserveLoadedOlder: true)
+                        stopStatusPollTask?.cancel()
+                        stopStatusPollTask = nil
+                        stopStatusPollTicket = nil
+                        stopAcknowledged = false
+                        stopRejectedStatusCode = nil
+                        pauseQueueForRecovery()
+                        attach(streamID: replacement)
+                        return
+                    }
+                    guard finalHistory.activeRunEvidence == .absent else {
+                        if case .active(let other) = finalHistory.activeRunEvidence {
+                            observedRun.observe(.active(runID: other))
+                        } else {
+                            observedRun.observe(.unknown(runID: active))
+                        }
+                        pauseQueueForRecovery()
+                        notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
+                        return
+                    }
                     stopStatusPollTask?.cancel()
                     stopStatusPollTask = nil
                     stopStatusPollTicket = nil
                     stopAcknowledged = false
                     stopRejectedStatusCode = nil
-                    pauseQueueForRecovery()
-                    attach(streamID: replacement)
-                    return
-                }
-                guard finalHistory.activeRunEvidence == .absent else {
-                    if case .active(let other) = finalHistory.activeRunEvidence {
-                        observedRun.observe(.active(runID: other))
-                    } else {
-                        observedRun.observe(.unknown(runID: active))
-                    }
-                    pauseQueueForRecovery()
-                    notice = "任务已结束，最后的回复尚未同步，请稍后重试。"
-                    return
-                }
-                stopStatusPollTask?.cancel()
-                stopStatusPollTask = nil
-                stopStatusPollTicket = nil
-                stopAcknowledged = false
-                stopRejectedStatusCode = nil
-                revision &+= 1
-                streamTask?.cancel()
-                streamTask = nil
-                streamID = nil
-                clearApproval()
-                clearClarify()
-                if outcome == .cancelled || outcome == .interrupted {
-                    buffer.appendStopNotice()
-                }
-                streamActivity = .detached
-                if try !settleFixtureRunFromHistory(finalHistory, runID: active, outcome: outcome) {
-                    scheduleAutomaticReconciliation()
-                }
+                    revision &+= 1
+                    streamTask?.cancel()
+                    streamTask = nil
+                    streamID = nil
+                    clearApproval()
+                    clearClarify()
+                    if outcome == .cancelled || outcome == .interrupted { buffer.appendStopNotice() }
+                    streamActivity = .detached
+                    if try !settleFixtureRunFromHistory(finalHistory, runID: active, outcome: outcome) { scheduleAutomaticReconciliation() }
                 #endif
             }
         } catch {
@@ -476,47 +387,38 @@ extension NativeChatModel {
             notice = "暂时无法同步停止状态或最后的回复，不会重复发送消息。"
         }
     }
-
     func scheduleStopStatusPolling() {
-        guard stopStatusPollTask == nil, stopping, let active = streamID,
-              !suspended else { return }
+        guard stopStatusPollTask == nil, stopping, let active = streamID, !suspended else { return }
         let generation = revision
         let ticket = UUID()
         stopStatusPollTicket = ticket
         let delays = stopStatusPollDelaysNanoseconds
-        stopStatusPollTask = RecoveryScheduler.shared.startOwner(key: recoveryOwnerKey, ticket: ticket,
+        stopStatusPollTask = RecoveryScheduler.shared.startOwner(
+            key: recoveryOwnerKey, ticket: ticket,
             onFinish: { [weak self] in
                 guard let self, self.stopStatusPollTicket == ticket else { return }
                 self.stopStatusPollTask = nil
                 self.stopStatusPollTicket = nil
-            }) { [weak self] in
-            guard let self else { return }
-            var attempt = 0
-            while !Task.isCancelled {
-                let delay: UInt64
-                if !self.recoveryPresentationVisible {
-                    delay = self.stopStatusPollOffscreenNanoseconds
-                } else if attempt < delays.count {
-                    delay = delays[attempt]
-                } else {
-                    delay = self.stopStatusPollSteadyNanoseconds
+            },
+            operation: { [weak self] in
+                guard let self else { return }
+                var attempt = 0
+                while !Task.isCancelled {
+                    let delay =
+                        !self.recoveryPresentationVisible
+                        ? self.stopStatusPollOffscreenNanoseconds : (attempt < delays.count ? delays[attempt] : self.stopStatusPollSteadyNanoseconds)
+                    let backoff =
+                        self.stopStatusProbeFailures == 0
+                        ? 0
+                        : self.automaticReconciliationDelaysNanoseconds.dropFirst(self.stopStatusProbeFailures - 1).first ?? self.automaticReconciliationDelaysNanoseconds.last ?? 0
+                    do { try await Task.sleep(nanoseconds: max(delay, backoff)) } catch { return }
+                    guard !Task.isCancelled, generation == self.revision, self.streamID == active, self.stopping, !self.suspended, !self.authenticationRequired else { return }
+                    await self.verifyPendingStop()
+                    guard !Task.isCancelled, generation == self.revision, self.streamID == active, self.stopping, !self.suspended else { return }
+                    attempt = min(attempt + 1, delays.count)
                 }
-                let backoff = self.stopStatusProbeFailures == 0 ? 0
-                    : self.automaticReconciliationDelaysNanoseconds.dropFirst(self.stopStatusProbeFailures - 1).first
-                        ?? self.automaticReconciliationDelaysNanoseconds.last ?? 0
-                do { try await Task.sleep(nanoseconds: max(delay, backoff)) }
-                catch { return }
-                guard !Task.isCancelled, generation == self.revision,
-                      self.streamID == active, self.stopping, !self.suspended,
-                      !self.authenticationRequired else { return }
-                await self.verifyPendingStop()
-                guard !Task.isCancelled, generation == self.revision,
-                      self.streamID == active, self.stopping, !self.suspended else { return }
-                attempt = min(attempt + 1, delays.count)
-            }
-        }
+            })
     }
-
     @discardableResult func handleAuthenticationFailure(_ error: Error) -> Bool {
         guard api.requiresAuthentication(after: error) else { return false }
         recordRuntimeLog(.error, "auth", "session expired category=\(Self.runtimeErrorCategory(error))")
@@ -560,5 +462,4 @@ extension NativeChatModel {
         }
         return true
     }
-
 }

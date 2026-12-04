@@ -17,7 +17,8 @@ struct ChatComposer: View {
     var hasReadyAttachments = false; var hasAttachmentItems = false
     let onSend: (String) -> Void; let onStop: () -> Void
     var attachments: AnyView? = nil
-    var readOnlyMessage: String? = nil; var quietReadOnlyNotice = false
+    var readOnlyMessage: String? = nil
+    var quietReadOnlyNotice = false
     @Binding var sendMode: ChatSendMode
     var contextPressure: ChatContextPressure? = nil
     var onShowContextUsage: () -> Void = {}
@@ -29,7 +30,6 @@ struct ChatComposer: View {
     @State private var caretOffset = 0; @State private var commandInsertion: ChatDraftCommandInsertion?
     @State private var pendingCommand: String?
     @AppStorage("chatReturnSends") private var returnSends = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     init(initialDraft: String, draftSync: ChatComposerDraftSync = ChatComposerDraftSync(),
          insertion: ChatComposerInsertion = ChatComposerInsertion(),
@@ -60,7 +60,8 @@ struct ChatComposer: View {
         self.preparingSubmission = preparingSubmission; self.hasReadyAttachments = hasReadyAttachments
         self.hasAttachmentItems = hasAttachmentItems; self.onSend = onSend; self.onStop = onStop
         self.attachments = attachments; self.readOnlyMessage = readOnlyMessage
-        self.quietReadOnlyNotice = quietReadOnlyNotice; _sendMode = sendMode
+        self.quietReadOnlyNotice = quietReadOnlyNotice
+        _sendMode = sendMode
         self.contextPressure = contextPressure; self.onShowContextUsage = onShowContextUsage
         self.onInsertCompressCommand = onInsertCompressCommand
         let decoded = ChatQuote.splitDraft(initialDraft)

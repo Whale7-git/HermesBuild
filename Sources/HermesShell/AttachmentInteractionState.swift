@@ -5,13 +5,10 @@ struct AttachmentInteractionState {
     struct Ticket: Equatable, Sendable {
         let id: UUID
         let itemID: String
-        let intent: Intent
-    }
+        let intent: Intent}
     struct Failure: Equatable {
         let ticket: Ticket
-        let message: String
-    }
-
+        let message: String}
     private(set) var scope = ""
     private(set) var isActive = false
     private(set) var pending: Ticket?
@@ -24,11 +21,8 @@ struct AttachmentInteractionState {
     mutating func activate(scope: String) {
         if self.scope != scope {
             deactivate()
-            self.scope = scope
-        }
-        isActive = true
-    }
-
+            self.scope = scope}
+        isActive = true}
     mutating func begin(itemID: String, intent: Intent) -> Ticket? {
         guard isActive, !isBusy else { return nil }
         let ticket = Ticket(id: UUID(), itemID: itemID, intent: intent)
@@ -36,66 +30,45 @@ struct AttachmentInteractionState {
         failure = nil
         receivedBytes = 0
         expectedBytes = nil
-        return ticket
-    }
-
-    @discardableResult
-    mutating func progress(_ ticket: Ticket, received: Int, expected: Int?) -> Bool {
+        return ticket}
+    @discardableResult mutating func progress(_ ticket: Ticket, received: Int, expected: Int?) -> Bool {
         guard isActive, pending == ticket else { return false }
         receivedBytes = max(receivedBytes, max(0, received))
         expectedBytes = expected.flatMap { $0 > 0 ? $0 : nil }
-        return true
-    }
-
-    @discardableResult
-    mutating func present(_ ticket: Ticket) -> Bool {
+        return true}
+    @discardableResult mutating func present(_ ticket: Ticket) -> Bool {
         guard isActive, pending == ticket, presentationID == nil else { return false }
         pending = nil
         presentationID = ticket.id
-        return true
-    }
-
-    @discardableResult
-    mutating func fail(_ ticket: Ticket, message: String) -> Bool {
+        return true}
+    @discardableResult mutating func fail(_ ticket: Ticket, message: String) -> Bool {
         guard isActive, pending == ticket else { return false }
         pending = nil
         failure = Failure(ticket: ticket, message: message)
-        return true
-    }
-
+        return true}
     mutating func cancel() {
         pending = nil
         failure = nil
         receivedBytes = 0
-        expectedBytes = nil
-    }
-
+        expectedBytes = nil}
     mutating func deactivate() {
         isActive = false
         cancel()
-        presentationID = nil
-    }
-
-    @discardableResult
-    mutating func dismissed(_ id: UUID) -> Bool {
+        presentationID = nil}
+    @discardableResult mutating func dismissed(_ id: UUID) -> Bool {
         guard presentationID == id else { return false }
         presentationID = nil
-        return true
-    }
+        return true}
 }
 
-@MainActor
-final class AttachmentPresentationGate {
+@MainActor final class AttachmentPresentationGate {
     static let shared = AttachmentPresentationGate()
     private(set) var owner: UUID?
     func reserve(_ id: UUID) -> Bool {
         guard owner == nil || owner == id else { return false }
         owner = id
-        return true
-    }
-    func release(_ id: UUID) {
-        if owner == id { owner = nil }
-    }
+        return true}
+    func release(_ id: UUID) { if owner == id { owner = nil } }
 }
 
 final class AttachmentPresentationLifetime: @unchecked Sendable {

@@ -85,8 +85,6 @@ struct NativeChatView: View {
     @State var paginationTask: Task<Void, Never>?
     @State var toast: String?
     @State var toastTask: Task<Void, Never>?
-    @State var noticeBarDismissed = false
-    @State var noticeChecking = false
     @State var visible = false
     @State var attachmentPickerTrigger = 0
     @State var pendingHomeAttachmentIntent: HomeAttachmentIntent?
@@ -170,10 +168,8 @@ struct NativeChatView: View {
             header
             findBar
             readingPositionBar
-            if showsNoticeBar { noticeBar }
             thread
             pendingRequestsSection
-            taskSummaryBar
             composerSection
         }.background(AppTheme.canvas).overlay(alignment: .top) { toastView }.sheet(item: navigation.binding, onDismiss: panelDidDismiss) { panel in panelContent(panel).presentationDragIndicator(.visible).presentationCornerRadius(AppTheme.radiusSheet) }.alert(
             "重命名会话", isPresented: $showRename
@@ -319,14 +315,9 @@ struct NativeChatView: View {
     }
 
     private var observationContent: some View {
-        lifecycleContent.onChange(of: model.error) { _, _ in noticeBarDismissed = false }.onReceive(objects.draftChanges) { value in receiveModelDraft(value) }.onChange(of: model.uncertain) { _, value in
-            if value {
-                noticeBarDismissed = false
-                model.scheduleAutomaticReconciliation()
-            }
-        }.onChange(of: model.running) { _, running in if !running { model.scheduleAutomaticReconciliation() } }.onChange(of: model.localPersistenceIssue) { _, value in if value != nil { noticeBarDismissed = false } }.onChange(of: model.queuePersistenceFailed) { _, value in
-            if value { noticeBarDismissed = false }
-        }.onChange(of: model.outboxStorageNeedsAttention) { _, value in if value { noticeBarDismissed = false } }.onChange(of: attachments.errorMessage) { _, value in if let value { showToast(value) } }.onChange(of: attachments.lastPersistenceResult, initial: true) { _, value in
+        lifecycleContent.onReceive(objects.draftChanges) { value in receiveModelDraft(value) }.onChange(of: model.uncertain) { _, value in
+            if value { model.scheduleAutomaticReconciliation() }
+        }.onChange(of: model.running) { _, running in if !running { model.scheduleAutomaticReconciliation() } }.onChange(of: attachments.errorMessage) { _, value in if let value { showToast(value) } }.onChange(of: attachments.lastPersistenceResult, initial: true) { _, value in
             guard let value, objects.registry.owns(objects.runtimeKey, presentation: objects.presentation) else { return }
             if value.succeeded { model.recordSuccessfulLocalWrite(record: .attachmentDraft) } else { model.recordLocalWrite(value, record: .attachmentDraft) }
         }.onChange(of: findQuery) { _, _ in scheduleFind(.queryChanged, jump: false) }.onChange(of: timeline.itemsStamp) { _, _ in

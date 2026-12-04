@@ -1,77 +1,102 @@
 import Foundation
 
+/// Durable execution records for Gateway Runs.
+///
+/// A session may own more than one Run at a time. The server can accept a
+/// keyed message while an older Run is still finishing, and an older Run can
+/// become unresolved without making the whole session unusable. Every record
+/// therefore carries its own Run identity, submission key and lifecycle.
 @MainActor
 final class GatewayRunStore {
-    private let defaults: UserDefaults?
-    private let key: String
-    private let generationKey: String
-    private let unresolvedKey: String
-    private let terminalKey: String
-    private let protectedOutputScope: (instance: String, account: String, root: URL)?
-    private let userReleasedKey: String
-    private let historySettledKey: String
-    private var userReleased: [String: [String]] = [:]
-    private var historySettled: [String: [String]] = [:]
-    private var contentSettlements: [String: HistoryContentSettlement] = [:]
-    private struct TerminalReceipt: Codable, Equatable {
+    private struct RunRecord: Codable, Equatable {
+        let runID: String
+        let sessionID: String
+        var submissionKey: String?
+        var queued = false
+        var unresolved = false
+        var superseded = false
+        var released = false
+        var historySettled = false
+        var terminal: RunTerminalStatus?
+        var output: String?
+        var settlement: HistoryContentSettlement?
+        var order: UInt64
+
+        var isLive: Bool {
+            !queued && !unresolved && !released && !historySettled && terminal == nil
+        }
+
+        var isOpen: Bool {
+            !released && !historySettled && terminal == nil
+        }
+    }
+
+    private struct LegacyTerminal: Codable, Equatable {
         let runID: String
         let outcome: RunTerminalStatus
-        var output: String? = nil
+        var output: String?
     }
-    private var terminalReceipts: [String: TerminalReceipt] = [:]
-    private var unresolved: [String: String]
+
+    private let defaults: UserDefaults?
+    private let key: String
+    private let recordsKey: String
+    private let migrationKey: String
+    private let generationKey: String
+    private let terminalKey: String
+    private let unresolvedKey: String
+    private let userReleasedKey: String
+    private let historySettledKey: String
+    private let settlementKeyName: String
+    private let protectedOutputScope: (instance: String, account: String, root: URL)?
     private let generation: String
-    private var values: [String: String]
-
-    private(set) var persistenceFailed = false
-
+    private var ephemeralRecords: [String: [RunRecord]] = [:]
     private var didDiagnoseRetired = false
+    private(set) var persistenceFailed = false
 
     init(scope: String?, defaults: UserDefaults = .standard,
          protectedOutputRoot: URL? = nil) {
         self.defaults = scope == nil ? nil : defaults
         if let root = protectedOutputRoot, let scope,
            let separator = scope.lastIndex(of: "|") {
-            protectedOutputScope = (String(scope[..<separator]),
-                String(scope[scope.index(after: separator)...]), root)
+            protectedOutputScope = (
+                String(scope[..<separator]),
+                String(scope[scope.index(after: separator)...]),
+                root
+            )
         } else {
             protectedOutputScope = nil
         }
-        key = "HermesNative.gatewayRuns.v1." + (scope ?? "ephemeral")
-        generationKey = "HermesNative.gatewayRunGeneration.v1." + (scope ?? "ephemeral")
-        unresolvedKey = key + ".unresolved"
+        let suffix = scope ?? "ephemeral"
+        key = "HermesNative.gatewayRuns.v1." + suffix
+        recordsKey = key + ".records"
+        migrationKey = recordsKey + ".migrated"
+        generationKey = "HermesNative.gatewayRunGeneration.v1." + suffix
         terminalKey = key + ".terminals"
+        unresolvedKey = key + ".unresolved"
         userReleasedKey = key + ".userReleased"
         historySettledKey = key + ".historySettled"
+        settlementKeyName = key + ".historySettlements"
         generation = defaults.string(forKey: generationKey) ?? UUID().uuidString
         if scope != nil { defaults.set(generation, forKey: generationKey) }
-        values = scope == nil ? [:] : (defaults.dictionary(forKey: key) as? [String: String] ?? [:])
-        unresolved = scope == nil ? [:] : (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:])
-        if protectedOutputScope != nil {
-            let legacy = currentTerminals()
-            if legacy.values.contains(where: { $0.output != nil }) &&
-                !persistTerminals(legacy) { persistenceFailed = true }
+        if defaults == nil {
+            ephemeralRecords = [:]
+        } else if !defaults.bool(forKey: migrationKey),
+                  loadRecords().isEmpty {
+            let migrated = migrateLegacyRecords()
+            if !migrated.isEmpty, persistRecords(migrated) {
+                defaults.set(true, forKey: migrationKey)
+            } else if migrated.isEmpty {
+                defaults.set(true, forKey: migrationKey)
+            } else {
+                persistenceFailed = true
+            }
+        } else if !defaults.bool(forKey: migrationKey) {
+            defaults.set(true, forKey: migrationKey)
         }
-    }
-
-    private func outputStore(sessionID: String) -> LocalDataFileStore? {
-        guard let scope = protectedOutputScope else { return nil }
-        return LocalDataFileStore(instanceID: scope.instance, accountScope: scope.account,
-                                  sessionID: sessionID, rootDirectory: scope.root)
     }
 
     private var isValid: Bool {
         defaults == nil || defaults?.string(forKey: generationKey) == generation
-    }
-
-    private func current() -> [String: String] {
-        guard isValid else {
-            noteRetired()
-            return [:]
-        }
-        if persistenceFailed { return values }
-        if let defaults { return defaults.dictionary(forKey: key) as? [String: String] ?? [:] }
-        return values
     }
 
     private func noteRetired() {
@@ -80,346 +105,569 @@ final class GatewayRunStore {
         Self.diagnose("run records unavailable: generation rotated, this scope instance is retired")
     }
 
-    private func persist(_ values: [String: String]) -> Bool {
+    private func decode<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let data = defaults?.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func store<T: Equatable>(_ value: T, key: String) -> Bool {
         guard let defaults else { return true }
-        defaults.set(values, forKey: key)
-        _ = defaults.synchronize()
-        let readBack = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
-        return readBack == values
+        defaults.set(value, forKey: key)
+        return defaults.object(forKey: key) as? T == value
     }
 
-    func runID(for sessionID: String) -> String? { current()[sessionID] }
-
-    func ownsUnknownResolutionCandidate(sessionID: String, runID: String) -> Bool {
-        guard isValid, !persistenceFailed else { return false }
-        let active = self.runID(for: sessionID)
-        let retired = unresolvedRunID(for: sessionID)
-        guard active == nil || active == runID, retired == nil || retired == runID else { return false }
-        return active == runID || retired == runID
+    private func loadRecords() -> [String: [RunRecord]] {
+        guard isValid else {
+            noteRetired()
+            return [:]
+        }
+        guard let defaults else { return ephemeralRecords }
+        guard let records = decode([String: [RunRecord]].self, key: recordsKey) else {
+            return [:]
+        }
+        return records.mapValues { rows in
+            rows.sorted { $0.order < $1.order }
+        }
     }
 
-    private func currentTerminals() -> [String: TerminalReceipt] {
-        guard isValid else { return [:] }
-        guard let defaults else { return terminalReceipts }
-        guard let data = defaults.data(forKey: terminalKey) else { return [:] }
-        return (try? JSONDecoder().decode([String: TerminalReceipt].self, from: data)) ?? [:]
+    private func nextOrder(in records: [String: [RunRecord]]) -> UInt64 {
+        (records.values.flatMap { $0 }.map(\.order).max() ?? 0) &+ 1
     }
 
-    private func persistTerminals(_ records: [String: TerminalReceipt]) -> Bool {
-        guard isValid else { return false }
-        guard let defaults else { terminalReceipts = records; return true }
-        var metadata = records
-        if protectedOutputScope != nil {
-            for (sessionID, receipt) in records {
-                if let text = receipt.output, !text.isEmpty {
-                    guard let store = outputStore(sessionID: sessionID),
-                          store.saveGatewayOutput(runID: receipt.runID, text: text).succeeded else { return false }
+    private func outputStore(sessionID: String) -> LocalDataFileStore? {
+        guard let scope = protectedOutputScope else { return nil }
+        return LocalDataFileStore(
+            instanceID: scope.instance,
+            accountScope: scope.account,
+            sessionID: sessionID,
+            rootDirectory: scope.root
+        )
+    }
+
+    private func persistRecordOutputs(_ records: [String: [RunRecord]]) -> Bool {
+        guard protectedOutputScope != nil else { return true }
+        for rows in records.values {
+            for record in rows {
+                guard let text = record.output, !text.isEmpty else { continue }
+                guard let output = outputStore(sessionID: record.sessionID),
+                      output.saveGatewayOutput(runID: record.runID, text: text).succeeded else {
+                    return false
                 }
-                metadata[sessionID]?.output = nil
             }
-        }
-        guard let data = try? JSONEncoder().encode(metadata) else { return false }
-        defaults.set(data, forKey: terminalKey)
-        return defaults.data(forKey: terminalKey) == data
-    }
-
-    func terminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? {
-        guard isValid, runID == current()[sessionID] || current()[sessionID] == nil,
-              unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true,
-              let receipt = currentTerminals()[sessionID], receipt.runID == runID else { return nil }
-        return receipt.outcome
-    }
-
-    func sessionID(owning runID: String) -> String? {
-        let matches = current().filter { $0.value == runID }.keys
-        return matches.count == 1 ? matches.first : nil
-    }
-
-    private func currentUserReleased() -> [String: [String]] {
-        guard isValid else { return [:] }
-        if let defaults { return defaults.dictionary(forKey: userReleasedKey) as? [String: [String]] ?? [:] }
-        return userReleased
-    }
-
-    func wasUserReleased(sessionID: String, runID: String) -> Bool {
-        currentUserReleased()[sessionID]?.contains(runID) == true
-    }
-
-    private func currentHistorySettled() -> [String: [String]] {
-        guard isValid else { return [:] }
-        if let defaults {
-            return defaults.dictionary(forKey: historySettledKey) as? [String: [String]] ?? [:]
-        }
-        return historySettled
-    }
-
-    private func appendingRun(_ runID: String, to records: [String: [String]],
-                              sessionID: String) -> [String: [String]] {
-        var records = records
-        var runs = records[sessionID] ?? []
-        if !runs.contains(runID) { runs.append(runID) }
-        records[sessionID] = Array(runs.suffix(32))
-        return records
-    }
-
-    private func persistRunSets(_ records: [String: [String]], key: String,
-                                markFailure: Bool) -> Bool {
-        guard let defaults else { return true }
-        defaults.set(records, forKey: key)
-        guard (defaults.dictionary(forKey: key) as? [String: [String]] ?? [:]) == records else {
-            if markFailure { persistenceFailed = true }
-            return false
         }
         return true
     }
 
+    private func metadata(_ records: [String: [RunRecord]]) -> [String: [RunRecord]] {
+        records.mapValues { rows in
+            rows.map { record in
+                var record = record
+                if protectedOutputScope != nil { record.output = nil }
+                return record
+            }
+        }
+    }
+
+    private func persistRecords(_ records: [String: [RunRecord]]) -> Bool {
+        guard isValid else {
+            noteRetired()
+            return false
+        }
+        guard persistRecordOutputs(records) else {
+            persistenceFailed = true
+            return false
+        }
+        guard defaults != nil else {
+            ephemeralRecords = records
+            return true
+        }
+        guard let data = try? JSONEncoder().encode(metadata(records)),
+              store(data, key: recordsKey) else {
+            persistenceFailed = true
+            return false
+        }
+        mirrorLegacyTerminals(records)
+        return true
+    }
+
+    private func mirrorLegacyTerminals(_ records: [String: [RunRecord]]) {
+        guard let defaults else { return }
+        var terminals: [String: LegacyTerminal] = [:]
+        for (sessionID, rows) in records {
+            if let record = rows.last(where: { $0.terminal != nil }) {
+                terminals[sessionID] = LegacyTerminal(
+                    runID: record.runID,
+                    outcome: record.terminal!,
+                    output: protectedOutputScope == nil ? record.output : nil
+                )
+            }
+        }
+        if let data = try? JSONEncoder().encode(terminals) {
+            defaults.set(data, forKey: terminalKey)
+        }
+    }
+
+    private func migrateLegacyRecords() -> [String: [RunRecord]] {
+        guard let defaults else { return [:] }
+        let current = (defaults.dictionary(forKey: key) as? [String: String]) ?? [:]
+        let unresolved = (defaults.dictionary(forKey: unresolvedKey) as? [String: String]) ?? [:]
+        let terminals = decode([String: LegacyTerminal].self, key: terminalKey) ?? [:]
+        let released = (defaults.dictionary(forKey: userReleasedKey) as? [String: [String]]) ?? [:]
+        let settled = (defaults.dictionary(forKey: historySettledKey) as? [String: [String]]) ?? [:]
+        let settlements = decode([String: HistoryContentSettlement].self, key: settlementKeyName) ?? [:]
+        let sessionIDs = Set(current.keys)
+            .union(unresolved.keys)
+            .union(terminals.keys)
+            .union(released.keys)
+            .union(settled.keys)
+        var records: [String: [RunRecord]] = [:]
+        var order: UInt64 = 0
+        for sessionID in sessionIDs.sorted() {
+            var runIDs = Set<String>()
+            if let runID = current[sessionID], !runID.isEmpty { runIDs.insert(runID) }
+            if let runID = unresolved[sessionID], !runID.isEmpty { runIDs.insert(runID) }
+            if let runID = terminals[sessionID]?.runID, !runID.isEmpty { runIDs.insert(runID) }
+            for runID in runIDs.sorted() {
+                order &+= 1
+                var record = RunRecord(
+                    runID: runID,
+                    sessionID: sessionID,
+                    order: order
+                )
+                record.unresolved = unresolved[sessionID] == runID
+                record.released = released[sessionID]?.contains(runID) == true
+                record.historySettled = settled[sessionID]?.contains(runID) == true
+                if let terminal = terminals[sessionID], terminal.runID == runID {
+                    record.terminal = terminal.outcome
+                    record.output = terminal.output
+                }
+                record.settlement = settlements[
+                    settlementKey(sessionID: sessionID, runID: runID)
+                ]
+                records[sessionID, default: []].append(record)
+            }
+            records[sessionID]?.sort { $0.order < $1.order }
+        }
+        return records
+    }
+
+    private func currentRecord(in rows: [RunRecord]) -> RunRecord? {
+        if let live = rows.last(where: { $0.isLive }) { return live }
+        return rows.last { record in
+            record.queued && !record.released && !record.historySettled
+                && record.terminal == nil && !record.unresolved
+        }
+    }
+
+    private func unresolvedRecord(in rows: [RunRecord]) -> RunRecord? {
+        rows.last { $0.unresolved && !$0.superseded && $0.isOpen }
+    }
+
+    private func mutate(
+        sessionID: String,
+        _ body: (inout [RunRecord], inout UInt64) -> Bool
+    ) -> Bool {
+        guard isValid else {
+            noteRetired()
+            return false
+        }
+        var records = loadRecords()
+        var rows = records[sessionID] ?? []
+        var order = nextOrder(in: records)
+        guard body(&rows, &order) else { return false }
+        records[sessionID] = rows.sorted { $0.order < $1.order }
+        return persistRecords(records)
+    }
+
+    func runID(for sessionID: String) -> String? {
+        currentRecord(in: loadRecords()[sessionID] ?? [])?.runID
+    }
+
+    func unresolvedRunID(for sessionID: String) -> String? {
+        unresolvedRecord(in: loadRecords()[sessionID] ?? [])?.runID
+    }
+
+    func runIDs(for sessionIDs: [String]) -> [String: String] {
+        let records = loadRecords()
+        return sessionIDs.reduce(into: [:]) { result, sessionID in
+            if let runID = currentRecord(in: records[sessionID] ?? [])?.runID {
+                result[sessionID] = runID
+            }
+        }
+    }
+
+    func sessionID(owning runID: String) -> String? {
+        let matches = loadRecords().filter { _, rows in
+            rows.contains { $0.runID == runID }
+        }.keys
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    func ownsUnknownResolutionCandidate(sessionID: String, runID: String) -> Bool {
+        guard isValid, !persistenceFailed,
+              let rows = loadRecords()[sessionID],
+              let record = rows.first(where: { $0.runID == runID }) else {
+            return false
+        }
+        return record.isOpen && (
+            currentRecord(in: rows)?.runID == runID
+                || unresolvedRecord(in: rows)?.runID == runID
+        )
+    }
+
+    private enum Registration {
+        case foreground
+        case queued
+        case receipt
+    }
+
+    func remember(runID: String, sessionID: String, submissionKey: String? = nil) {
+        register(.foreground, runID: runID, sessionID: sessionID,
+                 submissionKey: submissionKey)
+    }
+
+    func rememberQueued(runID: String, sessionID: String,
+                        submissionKey: String? = nil) {
+        register(.queued, runID: runID, sessionID: sessionID,
+                 submissionKey: submissionKey)
+    }
+
+    func restoreAcceptedRunIdentity(sessionID: String, runID: String,
+                                    submissionKey: String? = nil) {
+        register(.receipt, runID: runID, sessionID: sessionID,
+                 submissionKey: submissionKey)
+    }
+
+    private func register(_ mode: Registration, runID: String,
+                          sessionID: String, submissionKey: String?) {
+        guard !runID.isEmpty,
+              !owns(runID: runID, outside: sessionID) else { return }
+        _ = mutate(sessionID: sessionID) { rows, order in
+            guard !submissionKeyConflicts(
+                submissionKey,
+                runID: runID,
+                in: rows
+            ) else { return false }
+            if let live = rows.last(where: { $0.isLive }),
+               live.runID != runID {
+                return false
+            }
+            if let index = rows.firstIndex(where: { $0.runID == runID }) {
+                let record = rows[index]
+                guard !record.released, !record.historySettled else {
+                    return false
+                }
+                if mode != .foreground,
+                   record.unresolved || record.superseded {
+                    return false
+                }
+                rows[index].queued = mode == .queued && !record.isLive
+                if mode == .foreground {
+                    rows[index].unresolved = false
+                    rows[index].superseded = false
+                    supersedeOlderUnresolved(rows: &rows, keeping: runID)
+                }
+                if let submissionKey {
+                    rows[index].submissionKey = submissionKey
+                }
+                if mode != .queued { rows[index].order = order }
+                return true
+            }
+            rows.append(RunRecord(
+                runID: runID,
+                sessionID: sessionID,
+                submissionKey: submissionKey,
+                queued: mode == .queued,
+                order: order
+            ))
+            if mode == .foreground {
+                supersedeOlderUnresolved(rows: &rows, keeping: runID)
+            }
+            return true
+        }
+    }
+
+    private func supersedeOlderUnresolved(rows: inout [RunRecord],
+                                          keeping runID: String) {
+        for index in rows.indices where
+            rows[index].runID != runID && rows[index].unresolved {
+            rows[index].superseded = true
+        }
+    }
+
+    private func submissionKeyConflicts(_ key: String?, runID: String,
+                                        in rows: [RunRecord]) -> Bool {
+        guard let key, !key.isEmpty else { return false }
+        return rows.contains {
+            $0.runID != runID && $0.submissionKey == key
+        }
+    }
+
+    private func owns(runID: String, outside sessionID: String) -> Bool {
+        loadRecords().contains { key, rows in
+            key != sessionID && rows.contains { $0.runID == runID }
+        }
+    }
+
+    @discardableResult
+    func markUnresolved(runID: String, sessionID: String) -> Bool {
+        mutate(sessionID: sessionID) { rows, _ in
+            guard let index = rows.firstIndex(where: {
+                $0.runID == runID && $0.terminal == nil
+                    && !$0.released && !$0.historySettled
+            }) else { return false }
+            rows[index].unresolved = true
+            rows[index].queued = false
+            if rows.contains(where: { $0.order > rows[index].order }) {
+                rows[index].superseded = true
+            }
+            return true
+        }
+    }
+
+    @discardableResult
+    func clearUnresolved(runID: String, sessionID: String) -> Bool {
+        mutate(sessionID: sessionID) { rows, _ in
+            guard let index = rows.firstIndex(where: {
+                $0.runID == runID && $0.unresolved
+            }) else { return false }
+            rows[index].unresolved = false
+            return true
+        }
+    }
+
+    @discardableResult
+    func recordTerminal(runID: String, sessionID: String,
+                        outcome: RunTerminalStatus, output: String? = nil) -> Bool {
+        mutate(sessionID: sessionID) { rows, _ in
+            guard let index = rows.firstIndex(where: { $0.runID == runID }) else {
+                return false
+            }
+            guard !rows[index].released else { return false }
+            if let existing = rows[index].terminal {
+                guard existing == outcome else { return false }
+                if rows.contains(where: {
+                    $0.order > rows[index].order && $0.isOpen
+                }) {
+                    return false
+                }
+                if let output, !output.isEmpty {
+                    rows[index].output = terminalOutput(
+                        sessionID: sessionID,
+                        runID: runID,
+                        in: rows
+                    ) ?? output
+                }
+                return true
+            }
+            rows[index].terminal = outcome
+            rows[index].unresolved = false
+            rows[index].queued = false
+            rows[index].output = terminalOutput(
+                sessionID: sessionID,
+                runID: runID,
+                in: rows
+            ) ?? output.flatMap { $0.isEmpty ? nil : $0 }
+            return true
+        }
+    }
+
+    func terminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? {
+        loadRecords()[sessionID]?
+            .first(where: { $0.runID == runID })?.terminal
+    }
+
+    func terminalOutput(sessionID: String, runID: String) -> String? {
+        terminalOutput(
+            sessionID: sessionID,
+            runID: runID,
+            in: loadRecords()[sessionID] ?? []
+        )
+    }
+
+    private func terminalOutput(sessionID: String, runID: String,
+                                in rows: [RunRecord]) -> String? {
+        guard let record = rows.first(where: { $0.runID == runID }) else {
+            return nil
+        }
+        if let output = record.output, !output.isEmpty { return output }
+        if let output = outputStore(sessionID: sessionID),
+           let text = output.loadGatewayOutput(runID: runID).value,
+           !text.isEmpty {
+            return text
+        }
+        if let legacy = decode([String: LegacyTerminal].self, key: terminalKey)?[sessionID],
+           legacy.runID == runID {
+            return legacy.output.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        return nil
+    }
+
+    func retireTerminalOutput(sessionID: String, runID: String) {
+        guard let output = outputStore(sessionID: sessionID) else { return }
+        _ = output.removeGatewayOutput(runID: runID)
+    }
+
+    func discardTerminal(sessionID: String) {
+        _ = mutate(sessionID: sessionID) { rows, _ in
+            var changed = false
+            for index in rows.indices where rows[index].terminal != nil {
+                rows[index].terminal = nil
+                rows[index].output = nil
+                changed = true
+            }
+            return changed
+        }
+    }
+
+    func wasUserReleased(sessionID: String, runID: String) -> Bool {
+        loadRecords()[sessionID]?
+            .first(where: { $0.runID == runID })?.released == true
+    }
+
     func wasHistorySettled(sessionID: String, runID: String) -> Bool {
-        currentHistorySettled()[sessionID]?.contains(runID) == true
+        loadRecords()[sessionID]?
+            .first(where: { $0.runID == runID })?.historySettled == true
     }
 
     func canSettleHistoryContent(sessionID: String, runID: String) -> Bool {
-        isValid && !persistenceFailed && unresolvedRunID(for: sessionID) == runID &&
-            (self.runID(for: sessionID).map { $0 == runID } ?? true)
+        guard isValid, !persistenceFailed,
+              let rows = loadRecords()[sessionID],
+              let record = rows.first(where: { $0.runID == runID }) else {
+            return false
+        }
+        return record.isOpen
+            && (currentRecord(in: rows)?.runID == runID
+                || unresolvedRecord(in: rows)?.runID == runID)
     }
 
     func settledHistoryRunID(sessionID: String) -> String? {
-        guard current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
-              let settled = currentHistorySettled()[sessionID]?.last else { return nil }
-        return settled
+        let rows = loadRecords()[sessionID] ?? []
+        guard currentRecord(in: rows) == nil,
+              unresolvedRecord(in: rows) == nil else { return nil }
+        return rows.last(where: { $0.historySettled })?.runID
     }
 
-    private var historySettlementKey: String { key + ".historySettlements" }
-
-    private func currentHistorySettlements() -> [String: HistoryContentSettlement] {
-        guard isValid else { return [:] }
-        guard let defaults else { return contentSettlements }
-        guard let data = defaults.data(forKey: historySettlementKey) else { return [:] }
-        return (try? JSONDecoder().decode([String: HistoryContentSettlement].self, from: data)) ?? [:]
-    }
-
-    private func persistHistorySettlements(_ records: [String: HistoryContentSettlement]) -> Bool {
-        guard isValid, let data = try? JSONEncoder().encode(records) else { return false }
-        guard let defaults else {
-            contentSettlements = records
-            return true
+    func historySettlement(sessionID: String,
+                           runID: String) -> HistoryContentSettlement? {
+        let records = loadRecords()
+        guard let rows = records[sessionID],
+              let record = rows.first(where: { $0.runID == runID }),
+              currentRecord(in: rows)?.runID == runID
+                || unresolvedRecord(in: rows)?.runID == runID
+                || record.historySettled else {
+            return nil
         }
-        defaults.set(data, forKey: historySettlementKey)
-        return defaults.data(forKey: historySettlementKey) == data
-    }
-
-    private func historySettlementStorageKey(sessionID: String, runID: String) -> String {
-        "\(sessionID.utf8.count):\(sessionID)\(runID.utf8.count):\(runID)"
-    }
-
-    func historySettlement(sessionID: String, runID: String) -> HistoryContentSettlement? {
-        guard self.runID(for: sessionID) == runID ||
-                unresolvedRunID(for: sessionID) == runID ||
-                wasHistorySettled(sessionID: sessionID, runID: runID) else { return nil }
-        return currentHistorySettlements()[
-            historySettlementStorageKey(sessionID: sessionID, runID: runID)]
+        return record.settlement
     }
 
     func restoreHistorySettlement(_ proof: HistoryContentSettlement,
                                   sessionID: String, runID: String) -> Bool {
-        guard isValid, !runID.isEmpty, !wasUserReleased(sessionID: sessionID, runID: runID) else { return false }
-        if let existing = historySettlement(sessionID: sessionID, runID: runID) {
-            guard existing == proof else { return false }
-            return settleHistoryContent(sessionID: sessionID, runID: runID)
+        guard isValid, !runID.isEmpty,
+              !wasUserReleased(sessionID: sessionID, runID: runID) else {
+            return false
         }
-        var records = currentHistorySettlements()
-        records[historySettlementStorageKey(sessionID: sessionID, runID: runID)] = proof
-        guard persistHistorySettlements(records) else { persistenceFailed = true; return false }
-        return settleHistoryContent(sessionID: sessionID, runID: runID)
+        if let existing = historySettlement(sessionID: sessionID, runID: runID) {
+            return existing == proof
+                && settleHistoryContent(sessionID: sessionID, runID: runID)
+        }
+        return mutate(sessionID: sessionID) { rows, _ in
+            guard let index = rows.firstIndex(where: { $0.runID == runID }) else {
+                return false
+            }
+            rows[index].settlement = proof
+            rows[index].historySettled = true
+            rows[index].unresolved = false
+            return true
+        }
     }
 
     @discardableResult
     func settleHistoryContent(sessionID: String, runID: String,
                               proof: HistoryContentSettlement? = nil) -> Bool {
-        guard isValid, !persistenceFailed, !runID.isEmpty,
-              self.runID(for: sessionID).map({ $0 == runID }) ?? true,
-              unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true,
-              wasUserReleased(sessionID: sessionID, runID: runID) == false else { return false }
-        let proofKey = historySettlementStorageKey(sessionID: sessionID, runID: runID)
-        if let proof {
-            var proofs = currentHistorySettlements()
-            if let existing = proofs[proofKey], existing != proof { return false }
-            proofs[proofKey] = proof
-            guard persistHistorySettlements(proofs) else { persistenceFailed = true; return false }
+        mutate(sessionID: sessionID) { rows, _ in
+            guard let index = rows.firstIndex(where: {
+                $0.runID == runID && !$0.released
+            }) else { return false }
+            if let proof {
+                if let existing = rows[index].settlement, existing != proof {
+                    return false
+                }
+                rows[index].settlement = proof
+            }
+            rows[index].historySettled = true
+            rows[index].unresolved = false
+            return true
         }
-        let records = appendingRun(runID, to: currentHistorySettled(), sessionID: sessionID)
-        if defaults == nil { historySettled = records }
-        guard persistRunSets(records, key: historySettledKey, markFailure: true) else { return false }
-        return finishTrackedRun(sessionID: sessionID, runID: runID)
     }
 
     func canReleaseMissingRun(sessionID: String, runID: String) -> Bool {
-        guard isValid, !persistenceFailed, !runID.isEmpty,
-              self.runID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
-        let missing = unresolvedRunID(for: sessionID)
-        guard missing == nil || missing == runID else { return false }
-        return missing == runID || wasUserReleased(sessionID: sessionID, runID: runID)
+        guard isValid, !persistenceFailed,
+              let rows = loadRecords()[sessionID],
+              let record = rows.first(where: { $0.runID == runID }) else {
+            return false
+        }
+        return record.isOpen
+            && (currentRecord(in: rows)?.runID == runID
+                || unresolvedRecord(in: rows)?.runID == runID)
     }
 
     @discardableResult
     func releaseMissingRun(sessionID: String, runID: String) -> Bool {
-        guard canReleaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
-        let records = appendingRun(runID, to: currentUserReleased(), sessionID: sessionID)
-        if defaults == nil { userReleased = records }
-        guard persistRunSets(records, key: userReleasedKey, markFailure: false) else { return false }
-        return finishTrackedRun(sessionID: sessionID, runID: runID)
-    }
-
-    private func finishTrackedRun(sessionID: String, runID: String) -> Bool {
-        if unresolvedRunID(for: sessionID) == runID,
-           !clearUnresolved(runID: runID, sessionID: sessionID) { return false }
-        if self.runID(for: sessionID) == runID { finish(runID: runID) }
-        return !persistenceFailed
-    }
-
-    @discardableResult
-    func recordTerminal(runID: String, sessionID: String, outcome: RunTerminalStatus,
-                        output: String? = nil) -> Bool {
-        guard isValid, !wasUserReleased(sessionID: sessionID, runID: runID),
-              current()[sessionID].map({ $0 == runID }) ?? true,
-              unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
-        var records = currentTerminals()
-        if let old = records[sessionID] {
-            if old.runID == runID {
-                guard old.outcome == outcome else { return false }
-            } else {
-                guard current()[sessionID] == runID ||
-                      unresolvedRunID(for: sessionID) == runID else { return false }
-            }
+        guard canReleaseMissingRun(sessionID: sessionID, runID: runID) else {
+            return false
         }
-        let previousOutput = terminalOutput(sessionID: sessionID, runID: runID)
-        let keptOutput = previousOutput ?? ((output?.isEmpty ?? true) ? nil : output)
-        records[sessionID] = TerminalReceipt(runID: runID, outcome: outcome,
-                                            output: keptOutput)
-        guard persistTerminals(records) else { persistenceFailed = true; return false }
-        if unresolvedRunID(for: sessionID) == runID,
-           !clearUnresolved(runID: runID, sessionID: sessionID) { return false }
-        finish(runID: runID)
-        return !persistenceFailed
+        return mutate(sessionID: sessionID) { rows, _ in
+            guard let index = rows.firstIndex(where: { $0.runID == runID }) else {
+                return false
+            }
+            rows[index].released = true
+            rows[index].unresolved = false
+            return true
+        }
     }
 
     func settledRunID(sessionID: String) -> String? {
-        guard isValid, current()[sessionID] == nil, unresolvedRunID(for: sessionID) == nil,
-              let receipt = currentTerminals()[sessionID] else { return nil }
-        return receipt.runID
-    }
-
-    func terminalOutput(sessionID: String, runID: String) -> String? {
-        guard isValid, let receipt = currentTerminals()[sessionID], receipt.runID == runID else { return nil }
-        if let store = outputStore(sessionID: sessionID),
-           let text = store.loadGatewayOutput(runID: runID).value { return text }
-        return receipt.output.flatMap { $0.isEmpty ? nil : $0 }
-    }
-
-    func retireTerminalOutput(sessionID: String, runID: String) {
-        guard isValid, currentTerminals()[sessionID]?.runID == runID,
-              let store = outputStore(sessionID: sessionID) else { return }
-        _ = store.removeGatewayOutput(runID: runID)
-    }
-
-    func discardTerminal(sessionID: String) {
-        var records = currentTerminals()
-        guard records.removeValue(forKey: sessionID) != nil else { return }
-        if !persistTerminals(records) { persistenceFailed = true }
-    }
-
-    func unresolvedRunID(for sessionID: String) -> String? {
-        guard isValid else { return nil }
-        if persistenceFailed { return unresolved[sessionID] }
-        if let defaults {
-            return (defaults.dictionary(forKey: unresolvedKey) as? [String: String])?[sessionID]
-        }
-        return unresolved[sessionID]
-    }
-
-    @discardableResult
-    func clearUnresolved(runID: String, sessionID: String) -> Bool {
-        guard isValid, unresolvedRunID(for: sessionID) == runID else { return false }
-        var next = defaults?.dictionary(forKey: unresolvedKey) as? [String: String] ?? unresolved
-        next.removeValue(forKey: sessionID)
-        return persistUnresolved(next, updateMemory: false)
-    }
-
-    @discardableResult
-    func markUnresolved(runID: String, sessionID: String) -> Bool {
-        guard isValid, current()[sessionID] == runID else { return false }
-        var next = defaults?.dictionary(forKey: unresolvedKey) as? [String: String] ?? unresolved
-        next[sessionID] = runID
-        guard persistUnresolved(next, updateMemory: true) else { return false }
-        let remaining = current().filter { !($0.key == sessionID && $0.value == runID) }
-        values = remaining
-        persistenceFailed = !persist(remaining)
-        return !persistenceFailed
-    }
-
-    private func persistUnresolved(_ next: [String: String], updateMemory: Bool) -> Bool {
-        if let defaults {
-            defaults.set(next, forKey: unresolvedKey)
-            guard (defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:]) == next else {
-                persistenceFailed = true
-                return false
-            }
-            if updateMemory { unresolved = next }
-            return true
-        }
-        unresolved = next
-        return true
-    }
-
-    func runIDs(for sessionIDs: [String]) -> [String: String] {
-        let snapshot = current()
-        var found: [String: String] = [:]
-        for sessionID in sessionIDs {
-            if let runID = snapshot[sessionID] { found[sessionID] = runID }
-        }
-        return found
-    }
-
-    func restoreAcceptedRunIdentity(sessionID: String, runID: String) {
-        guard isValid, !persistenceFailed, !runID.isEmpty,
-              current()[sessionID] == nil,
-              unresolvedRunID(for: sessionID) == nil,
-              !wasUserReleased(sessionID: sessionID, runID: runID),
-              !wasHistorySettled(sessionID: sessionID, runID: runID) else { return }
-        if let terminal = currentTerminals()[sessionID] {
-            guard terminal.runID != runID else { return }
-            discardTerminal(sessionID: sessionID)
-            guard !persistenceFailed else { return }
-        }
-        remember(runID: runID, sessionID: sessionID)
-    }
-
-    func remember(runID: String, sessionID: String) {
-        guard isValid else { noteRetired(); return }
-        if unresolvedRunID(for: sessionID) == runID ||
-            wasUserReleased(sessionID: sessionID, runID: runID) ||
-            wasHistorySettled(sessionID: sessionID, runID: runID) { return }
-        discardTerminal(sessionID: sessionID)
-        values = current()
-        values[sessionID] = runID
-        persistenceFailed = !persist(values)
-        if !persistenceFailed, unresolvedRunID(for: sessionID) != nil {
-            unresolved.removeValue(forKey: sessionID)
-            if let defaults {
-                var next = defaults.dictionary(forKey: unresolvedKey) as? [String: String] ?? [:]
-                next.removeValue(forKey: sessionID)
-                defaults.set(next, forKey: unresolvedKey)
-            }
-        }
+        let rows = loadRecords()[sessionID] ?? []
+        guard currentRecord(in: rows) == nil,
+              unresolvedRecord(in: rows) == nil else { return nil }
+        return rows.last(where: {
+            $0.terminal != nil || $0.historySettled
+        })?.runID
     }
 
     func finish(runID: String) {
-        guard isValid else { noteRetired(); return }
-        values = current().filter { $0.value != runID }
-        persistenceFailed = !persist(values)
+        guard !runID.isEmpty else { return }
+        var records = loadRecords()
+        guard let sessionID = records.first(where: { _, rows in
+            rows.contains { $0.runID == runID }
+        })?.key else { return }
+        var rows = records[sessionID] ?? []
+        guard let index = rows.firstIndex(where: { $0.runID == runID }) else {
+            return
+        }
+        if rows[index].terminal == nil { rows[index].released = true }
+        rows[index].queued = false
+        rows[index].unresolved = false
+        records[sessionID] = rows
+        _ = persistRecords(records)
+    }
+
+    func forgetSession(sessionID: String) {
+        var records = loadRecords()
+        guard records.removeValue(forKey: sessionID) != nil else { return }
+        _ = persistRecords(records)
+        _ = outputStore(sessionID: sessionID)?.remove()
+    }
+
+    private func settlementKey(sessionID: String, runID: String) -> String {
+        "\(sessionID.utf8.count):\(sessionID)\(runID.utf8.count):\(runID)"
     }
 
     private static func diagnose(_ message: String) {
-        _ = try? FileHandle.standardError.write(contentsOf: Data(("[HermesNative][gateway-run] " + message + "\n").utf8))
+        _ = try? FileHandle.standardError.write(
+            contentsOf: Data(("[HermesNative][gateway-run] " + message + "\n").utf8)
+        )
     }
 
     static func removeAll(instanceID: String, accountScope: String? = nil,
@@ -427,29 +675,29 @@ final class GatewayRunStore {
         let prefix = "HermesNative.gatewayRuns.v1." + instanceID + "|"
         let generationPrefix = "HermesNative.gatewayRunGeneration.v1." + instanceID + "|"
         func remove(account: String) {
-            defaults.removeObject(forKey: prefix + account)
-            defaults.removeObject(forKey: prefix + account + ".unresolved")
-            defaults.removeObject(forKey: prefix + account + ".terminals")
-            defaults.removeObject(forKey: prefix + account + ".userReleased")
-            defaults.removeObject(forKey: prefix + account + ".historySettled")
-            defaults.removeObject(forKey: prefix + account + ".historySettlements")
+            for suffix in [
+                "", ".records", ".unresolved", ".terminals", ".userReleased",
+                ".historySettled", ".historySettlements", ".records.migrated",
+            ] {
+                defaults.removeObject(forKey: prefix + account + suffix)
+            }
             defaults.set(UUID().uuidString, forKey: generationPrefix + account)
         }
         if let accountScope {
             remove(account: accountScope)
-        } else {
-            let keys = defaults.dictionaryRepresentation().keys
-            let suffixes = [".historySettlements", ".historySettled", ".userReleased",
-                            ".unresolved", ".terminals"]
-            let accounts = Set(keys.compactMap { key -> String? in
-                guard let account = ScopedKey.tupleSuffix(
-                    key, prefixes: [prefix, generationPrefix], suffixes: suffixes),
-                    !account.isEmpty else { return nil }
-                return account
-            })
-            for account in accounts {
-                remove(account: account)
-            }
+            return
         }
+        let suffixes = [
+            ".records", ".historySettlements", ".historySettled",
+            ".userReleased", ".unresolved", ".terminals", ".records.migrated",
+        ]
+        let accounts = Set(defaults.dictionaryRepresentation().keys.compactMap { key in
+            ScopedKey.tupleSuffix(
+                key,
+                prefixes: [prefix, generationPrefix],
+                suffixes: suffixes
+            ).flatMap { $0.isEmpty ? nil : $0 }
+        })
+        accounts.forEach { remove(account: $0) }
     }
 }

@@ -29,33 +29,24 @@ struct UnifiedSessionBrowser: View {
     init(center: UnifiedSessionModel, query: Binding<String>, taskSearch: Binding<String>,
          sessionScrollAnchor: Binding<String?>, taskScrollAnchor: Binding<String?>,
          sessionScrollIndex: Binding<Int>, taskScrollIndex: Binding<Int>,
-         filter: Binding<Int>, section: Binding<Int>,
-         onClose: @escaping () -> Void, backToSingleInstance: Bool, backToDrawer: Bool,
+         filter: Binding<Int>, section: Binding<Int>, onClose: @escaping () -> Void,
+         backToSingleInstance: Bool, backToDrawer: Bool,
          onSingleInstance: @escaping () -> Void,
          onOpenCurrentTaskCenter: @escaping () -> Void,
          onSelect: @escaping (UnifiedSessionRecord) -> Bool) {
         self.center = center
-        _query = query
-        _taskSearch = taskSearch
-        _sessionScrollAnchor = sessionScrollAnchor
-        _taskScrollAnchor = taskScrollAnchor
-        _sessionScrollIndex = sessionScrollIndex
-        _taskScrollIndex = taskScrollIndex
-        _filter = filter
-        _section = section
-        self.onClose = onClose
-        self.backToSingleInstance = backToSingleInstance
-        self.backToDrawer = backToDrawer
-        self.onSingleInstance = onSingleInstance
-        self.onOpenCurrentTaskCenter = onOpenCurrentTaskCenter
-        self.onSelect = onSelect
+        _query = query; _taskSearch = taskSearch; _sessionScrollAnchor = sessionScrollAnchor
+        _taskScrollAnchor = taskScrollAnchor; _sessionScrollIndex = sessionScrollIndex
+        _taskScrollIndex = taskScrollIndex; _filter = filter; _section = section
+        self.onClose = onClose; self.backToSingleInstance = backToSingleInstance
+        self.backToDrawer = backToDrawer; self.onSingleInstance = onSingleInstance
+        self.onOpenCurrentTaskCenter = onOpenCurrentTaskCenter; self.onSelect = onSelect
     }
 
     private var scopeStamp: String {
         app.instances.map { instance in
-            let endpoint = ChatHistoryIdentity.instanceID(id: instance.id, baseURL: instance.baseURL)
-            let account = ChatHistoryIdentity.accountScope(instanceID: endpoint)
-            return [instance.id.uuidString, endpoint, account]
+            let identity = identity(instance)
+            return [instance.id.uuidString, identity.endpointIdentity, identity.accountScope]
                 .map { "\($0.utf8.count):\($0)" }.joined()
         }.joined(separator: "|")
     }
@@ -69,12 +60,16 @@ struct UnifiedSessionBrowser: View {
     private func sources() -> [UnifiedSessionSource] {
         app.instances.map { instance in
             let id = identity(instance)
-            let backend = instance.id == app.active.id && instance.baseURL == app.active.baseURL
-                ? app.api : AppState.makeBackend(for: instance)
+            let backend: GatewayBackend
+            if instance.id == app.active.id && instance.baseURL == app.active.baseURL {
+                backend = app.api
+            } else {
+                backend = AppState.makeBackend(for: instance)
+            }
             let search: (@MainActor (String) async throws -> [SessionSearchHit])?
             if backend.capabilities.searchesFullBody {
-                search = { term in
-                    try await backend.searchSessions(query: term).hits
+                search = { query in
+                    try await backend.searchSessions(query: query).hits
                 }
             } else {
                 search = nil
@@ -316,19 +311,23 @@ struct UnifiedSessionBrowser: View {
 
     @ViewBuilder private var notices: some View {
         if waitingForBookmarkHost {
-            Label("原浏览位置所在实例暂不可用；已保留位置，重试后尝试恢复。",
-                systemImage: "arrow.uturn.backward.circle").font(.caption)
-                .foregroundStyle(AppTheme.warning).padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 6)
+            notice("原浏览位置所在实例暂不可用；已保留位置，重试后尝试恢复。",
+                   symbol: "arrow.uturn.backward.circle", color: AppTheme.warning)
         }
         if waitingForTaskEvidence {
-            Label("原任务条目暂不符合当前证据或筛选条件；已保留位置，不代表任务结束。",
-                systemImage: "clock.badge.questionmark").font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 6)
+            notice("原任务条目暂不符合当前证据或筛选条件；已保留位置，不代表任务结束。",
+                   symbol: "clock.badge.questionmark")
         }
         if let navigationError {
-            Label(navigationError, systemImage: "exclamationmark.triangle").font(.footnote)
-                .foregroundStyle(.orange).padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
+            notice(navigationError, symbol: "exclamationmark.triangle",
+                   color: .orange, footnote: true)
         }
+    }
+
+    private func notice(_ text: String, symbol: String, color: Color = .secondary,
+                        footnote: Bool = false) -> some View {
+        Label(text, systemImage: symbol).font(footnote ? .footnote : .caption).foregroundStyle(color)
+            .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 6)
     }
 
     @ViewBuilder private var sourceFailures: some View {
@@ -478,16 +477,13 @@ struct UnifiedSessionBrowser: View {
         .onChange(of: visibleScrollID) { _, value in rememberScrollBookmark(value) }
         .onChange(of: section) { old, _ in rememberScrollBookmark(visibleScrollID, in: old); restoreScrollBookmark() }
         .onChange(of: query) { _, _ in
-            scrollOwnership.reset(); sessionScrollAnchor = nil; sessionScrollIndex = 0
-            if section == 0 { visibleScrollID = nil }
+            resetScroll(session: true)
         }
         .onChange(of: taskSearch) { _, _ in
-            scrollOwnership.reset(); taskScrollAnchor = nil; taskScrollIndex = 0
-            if section == 1 { visibleScrollID = nil }
+            resetScroll(task: true)
         }
         .onChange(of: filter) { _, _ in
-            scrollOwnership.reset(); sessionScrollAnchor = nil; sessionScrollIndex = 0
-            if section == 0 { visibleScrollID = nil }
+            resetScroll(session: true)
         }
         .onChange(of: visibleScrollIDs) { _, _ in if scrollOwnership.datasetChanged() { reconcileScrollBookmark() } }
         .onChange(of: failedScrollSources) { _, _ in if scrollOwnership.datasetChanged() { reconcileScrollBookmark() } }
@@ -501,5 +497,17 @@ struct UnifiedSessionBrowser: View {
                 maxAge: ForegroundListRefreshPolicy.freshnessWindow) { Task { await run.value } }
         }
         .onDisappear { center.cancel() }
+    }
+
+    private func resetScroll(session: Bool = false, task: Bool = false) {
+        scrollOwnership.reset()
+        if session {
+            sessionScrollAnchor = nil; sessionScrollIndex = 0
+            if section == 0 { visibleScrollID = nil }
+        }
+        if task {
+            taskScrollAnchor = nil; taskScrollIndex = 0
+            if section == 1 { visibleScrollID = nil }
+        }
     }
 }

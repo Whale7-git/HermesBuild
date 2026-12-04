@@ -1,23 +1,16 @@
 #if canImport(SwiftUI)
-import SwiftUI
-import Combine
+    import SwiftUI
+    import Combine
 #else
-import Foundation
+    import Foundation
 #endif
 
-enum AttachmentResetPolicy {
-    static func shouldReset(accepted: Bool, hasError: Bool, uncertain: Bool) -> Bool {
-        accepted && !hasError && !uncertain
-    }
-}
-
+enum AttachmentResetPolicy { static func shouldReset(accepted: Bool, hasError: Bool, uncertain: Bool) -> Bool { accepted && !hasError && !uncertain } }
 enum ChatSendMode: String, CaseIterable, Identifiable {
     case steer
     case queue
     case interrupt
-
     var id: String { rawValue }
-
     var label: String {
         switch self {
         case .steer: return "引导"
@@ -25,7 +18,6 @@ enum ChatSendMode: String, CaseIterable, Identifiable {
         case .interrupt: return "打断"
         }
     }
-
     var icon: String {
         switch self {
         case .steer: return "arrow.turn.down.right"
@@ -33,7 +25,6 @@ enum ChatSendMode: String, CaseIterable, Identifiable {
         case .interrupt: return "stop.circle"
         }
     }
-
     var hint: String {
         switch self {
         case .steer: return "当前回复继续跑，你的话在下一个工具结果处插进去"
@@ -42,8 +33,6 @@ enum ChatSendMode: String, CaseIterable, Identifiable {
         }
     }
 }
-
-
 struct ChatPendingApproval: Identifiable, Codable, Equatable, Sendable {
     let id: String
     let runID: String
@@ -52,51 +41,35 @@ struct ChatPendingApproval: Identifiable, Codable, Equatable, Sendable {
     let detail: String
     let command: String?
     let choices: [String]
-
     static func make(from frame: SSEFrame, runID: String?) -> ChatPendingApproval? {
-        guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8)))
-                as? [String: Any] else { return nil }
-        let detail = ["message", "description", "question", "command"]
-            .compactMap { object[$0] as? String }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
+        guard let object = (try? JSONSerialization.jsonObject(with: Data(frame.data.utf8))) as? [String: Any] else { return nil }
+        let detail = ["message", "description", "question", "command"].compactMap { object[$0] as? String }.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first {
+            !$0.isEmpty
+        }
         guard let detail else { return nil }
-        guard let requestID = (object["request_id"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines), !requestID.isEmpty,
-              let generation = object["execution_generation"] as? Int,
-              generation >= 0, let runID, !runID.isEmpty else { return nil }
+        guard let requestID = (object["request_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !requestID.isEmpty,
+            let generation = object["execution_generation"] as? Int, generation >= 0, let runID, !runID.isEmpty
+        else { return nil }
         let allowed: Set<String> = ["once", "deny", "reject", "cancel"]
-        let rawChoices = (object["choices"] as? [Any])?
-            .compactMap { $0 as? String }
-            .filter { !$0.isEmpty && allowed.contains($0.lowercased()) } ?? []
+        let rawChoices = (object["choices"] as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty && allowed.contains($0.lowercased()) } ?? []
         var seenChoices = Set<String>()
         let choices = rawChoices.filter { seenChoices.insert($0).inserted }
         guard !choices.isEmpty else { return nil }
         let command = (object["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return ChatPendingApproval(
-            id: requestID, runID: runID, requestID: requestID,
-            executionGeneration: generation,
-            detail: detail,
-            command: command?.isEmpty == true ? nil : command,
-            choices: choices)
+            id: requestID, runID: runID, requestID: requestID, executionGeneration: generation, detail: detail, command: command?.isEmpty == true ? nil : command, choices: choices)
     }
 }
-
 enum PendingReconcileResult: Equatable {
     case delivered
     case absent
     case failed
 }
-
-@MainActor
-final class NativeChatModel: ObservableObject {
+@MainActor final class NativeChatModel: ObservableObject {
     typealias PendingSend = OutboxPendingSend
-
     @Published var transcript = ChatTranscript()
-
     @Published var streamActivity: GatewayStreamActivity = .detached
     @Published var authenticationRequired = false
-
     @Published var completedReplies: UInt = 0
     @Published var runRecoveryNoticeShown = false
     @Published var readOnly = false
@@ -114,19 +87,31 @@ final class NativeChatModel: ObservableObject {
         get { conversationStore.historyFresh }
         set { conversationStore.historyFresh = newValue }
     }
+    private var hasKeyedSuccessorToUnknownRun: Bool {
+        guard case .unknown(let unknownRunID) = observedRun else {
+            return false
+        }
+        return queuedTurns.contains { turn in
+            guard let runID = turn.acceptedRunID,
+                  runID != unknownRunID,
+                  let key = turn.submissionKey else { return false }
+            return RunSubmissionIdentity.valid(key)
+        }
+    }
     var unresolvedExecutionOrDelivery: Bool {
-        observedRun.isUnknown || outboxPresentation.hasUnresolvedDelivery || pendingControlsAreIncomplete
+        (observedRun.isUnknown && !hasKeyedSuccessorToUnknownRun)
+            || outboxPresentation.hasUnresolvedDelivery
+            || pendingControlsAreIncomplete
     }
     var uncertain: Bool { unresolvedExecutionOrDelivery || (observedRun.isActive && !running) }
     @Published var suspended = false
     @Published var reconciling = false
-
     var historyReadActivity: ConversationReadActivity {
         get { conversationStore.readActivity }
         set {
             guard newValue != conversationStore.readActivity else { return }
             #if canImport(SwiftUI)
-            objectWillChange.send()
+                objectWillChange.send()
             #endif
             conversationStore.readActivity = newValue
         }
@@ -142,32 +127,22 @@ final class NativeChatModel: ObservableObject {
     var streamConnected: Bool { streamActivity == .streaming(connected: true) }
     var stopping: Bool { streamActivity == .stopping }
     var reconnecting: Bool { streamActivity == .reconnecting }
-    var dispatchIdle: Bool {
-        !running && !syncing && !authenticationRequired
-    }
-
+    var dispatchIdle: Bool { !running && !syncing && !authenticationRequired }
     func noteRunRecoveryState() {
         guard api.runRecoveryUnavailable else { return }
         guard !runRecoveryNoticeShown else { return }
         runRecoveryNoticeShown = true
-        recordRuntimeLog(.warning, "recovery",
-            "run record persistence unavailable; relaunch recovery degraded")
+        recordRuntimeLog(.warning, "recovery", "run record persistence unavailable; relaunch recovery degraded")
     }
-
     @Published var olderOffset = 0
     @Published var olderLimitReached = false
     var canDisplayUnverifiedHistory: Bool {
-        !runtimeRetired && !submitting && !stopping && !suspended &&
-            streamID == nil && lastEventID == nil && pendingSend == nil &&
-            pendingApprovals.isEmpty && pendingClarifies.isEmpty &&
-            buffer.messages.allSatisfy {
-                $0.sourceIndex != nil && $0.delivery == .confirmed &&
-                    !$0.id.hasPrefix("streaming:") && !$0.id.hasPrefix("local-")
-            }
+        !runtimeRetired && !submitting && !stopping && !suspended && streamID == nil && lastEventID == nil && pendingSend == nil && pendingApprovals.isEmpty
+            && pendingClarifies.isEmpty
+            && buffer.messages.allSatisfy { $0.sourceIndex != nil && $0.delivery == .confirmed && !$0.id.hasPrefix("streaming:") && !$0.id.hasPrefix("local-") }
     }
     var canLoadOlderHistory: Bool {
-        cachedHistoryDate == nil && olderOffset > 0 && !olderLimitReached && !loadingOlder
-            && !loading && !syncing && !submitting && !stopping && !reconciling && !suspended
+        cachedHistoryDate == nil && olderOffset > 0 && !olderLimitReached && !loadingOlder && !loading && !syncing && !submitting && !stopping && !reconciling && !suspended
             && (!uncertain || (unavailableRunStatusID != nil && canDisplayUnverifiedHistory))
     }
     @Published var error: String?
@@ -188,14 +163,12 @@ final class NativeChatModel: ObservableObject {
     @Published var clarifying = false
     var clarifySubmission = UUID()
     @Published var settledAttachmentPaths: [String] = []
-
     func settleAcceptedAttachments(_ paths: [String]) {
         guard !runtimeRetired else { return }
         #if canImport(UIKit)
-        if let result = draftStore?.consumeSettledAttachmentPaths(Set(paths), sessionID: sessionID) {
-            if result.succeeded { recordSuccessfulLocalWrite(record: .attachmentDraft) }
-            else { recordLocalWrite(result, record: .attachmentDraft) }
-        }
+            if let result = draftStore?.consumeSettledAttachmentPaths(Set(paths), sessionID: sessionID) {
+                if result.succeeded { recordSuccessfulLocalWrite(record: .attachmentDraft) } else { recordLocalWrite(result, record: .attachmentDraft) }
+            }
         #endif
         settledAttachmentPaths = paths
     }
@@ -208,30 +181,37 @@ final class NativeChatModel: ObservableObject {
         }
     }
     func clearOriginalDraft(_ original: String) {
-        guard !runtimeRetired, draft == original else { return }
+        guard !runtimeRetired else { return }
         if let store = draftStore {
             let current = store.loadDraftResult()
-            guard current.result.succeeded, current.value == original else { return }
+            guard current.result.succeeded else {
+                recordLocalWrite(current.result, record: .draft)
+                return
+            }
+            guard current.value == original else { return }
         }
-        draft = ""
+        let cleared = draftStore?.save("") ?? .ok
+        guard cleared.succeeded else {
+            recordLocalWrite(cleared, record: .draft)
+            error = "消息已保存，但输入框原文未能从本地草稿中清理；重启时仍可恢复。"
+            return
+        }
+        recordSuccessfulLocalWrite(record: .draft)
+        if draft == original { draft = "" }
     }
-
     @Published var streamID: String?
     @Published var sessionModel: String?
     @Published var sessionProvider: String?
     @Published private(set) var requestedReasoningEffort: String?
-    private var reasoningPreferenceKey: String {
-        ReasoningEffortPolicy.preferenceKey(scope: displayScope, sessionID: sessionID)
-    }
+    private var reasoningPreferenceKey: String { ReasoningEffortPolicy.preferenceKey(scope: displayScope, sessionID: sessionID) }
     func chooseReasoningEffort(_ effort: String?) {
         guard api.supportsReasoningEffort, ReasoningEffortPolicy.allowed(effort) else { return }
         requestedReasoningEffort = effort
-        if let effort { UserDefaults.standard.set(effort, forKey: reasoningPreferenceKey) }
-        else { UserDefaults.standard.removeObject(forKey: reasoningPreferenceKey) }
+        if let effort { UserDefaults.standard.set(effort, forKey: reasoningPreferenceKey) } else { UserDefaults.standard.removeObject(forKey: reasoningPreferenceKey) }
     }
     @Published var reasoning: String = ""
     let sessionID: String
-    let api:NativeChatService
+    let api: NativeChatService
     private(set) var runtimeRetired = false
     var recoveryOnly = false
     var serverQueueDeliveryID: String?
@@ -244,7 +224,6 @@ final class NativeChatModel: ObservableObject {
     let outboxAttachmentDelivery = MessageOutbox.AttachmentDelivery()
     @Published var settledLocalAttachmentIDs: [UUID] = []
     var recoveryPresentationVisible = true
-
     func setRecoveryPresentationVisible(_ visible: Bool) {
         guard recoveryPresentationVisible != visible else { return }
         recoveryPresentationVisible = visible
@@ -254,28 +233,23 @@ final class NativeChatModel: ObservableObject {
     var lastCheckpointWrite: TimeInterval = -.infinity
     private var checkpointEncodingTask: Task<Data?, Never>?
     private var checkpointEncodingTicket: UUID?
-
     func cancelCheckpointEncoding() {
         checkpointEncodingTicket = nil
         checkpointEncodingTask?.cancel()
         checkpointEncodingTask = nil
     }
-
     func persistRecoveryCheckpoint(force: Bool = false) {
         if force { cancelCheckpointEncoding() }
-        guard !runtimeRetired, checkpointEncodingTask == nil,
-              let store = draftStore, let receipt = activeTurnRecovery,
-              receipt.terminalStatus == nil, pendingSend == nil,
-              streamID == receipt.runID, let cursor = lastEventID else { return }
+        guard !runtimeRetired, checkpointEncodingTask == nil, let store = draftStore, let receipt = activeTurnRecovery, receipt.terminalStatus == nil, pendingSend == nil,
+            streamID == receipt.runID, let cursor = lastEventID
+        else { return }
         let historyEnd = confirmedHistoryEnd
         let now = ProcessInfo.processInfo.systemUptime
         guard force || now - lastCheckpointWrite >= 2 else { return }
-        guard buffer.canPersistCheckpoint(
-            at: cursor, maxBytes: LocalDataFileStore.maxCheckpointBytes) else { return }
+        guard buffer.canPersistCheckpoint(at: cursor, maxBytes: LocalDataFileStore.maxCheckpointBytes) else { return }
         lastCheckpointWrite = now
-        let checkpoint = RunRecoveryCheckpoint(version: 1, scope: displayScope,
-            sessionID: sessionID, receipt: receipt, historyEnd: historyEnd,
-            olderOffset: olderOffset, cursor: cursor, projection: buffer,
+        let checkpoint = RunRecoveryCheckpoint(
+            version: 1, scope: displayScope, sessionID: sessionID, receipt: receipt, historyEnd: historyEnd, olderOffset: olderOffset, cursor: cursor, projection: buffer,
             approvals: pendingApprovals, clarifies: pendingClarifies)
         if force {
             guard let encoded = try? JSONEncoder().encode(checkpoint) else { return }
@@ -295,24 +269,19 @@ final class NativeChatModel: ObservableObject {
             guard let self, self.checkpointEncodingTicket == ticket else { return }
             self.checkpointEncodingTask = nil
             self.checkpointEncodingTicket = nil
-            guard !self.runtimeRetired, !self.suspended,
-                  self.revision == generation, self.activeTurnRecovery == receipt,
-                  self.pendingSend == nil, self.streamID == receipt.runID,
-                  self.lastEventID != nil, !self.buffer.terminal,
-                  let encoded else { return }
+            guard !self.runtimeRetired, !self.suspended, self.revision == generation, self.activeTurnRecovery == receipt, self.pendingSend == nil, self.streamID == receipt.runID,
+                self.lastEventID != nil, !self.buffer.terminal, let encoded
+            else { return }
             _ = store.saveCheckpoint(encoded)
         }
     }
-
     func restoreRecoveryCheckpoint(from snapshot: ChatSnapshot) {
         guard !recoveryCheckpointRead, snapshot.activeRunEvidence != .unknown else { return }
         recoveryCheckpointRead = true
-        guard lastEventID == nil, let store = draftStore, let receipt = activeTurnRecovery,
-              receipt.terminalStatus == nil, pendingSend == nil,
-              let data = store.loadCheckpoint().value,
-              let saved = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: data),
-              let projection = saved.resumeProjection(scope: displayScope, sessionID: sessionID,
-                  receipt: receipt, snapshot: snapshot) else { return }
+        guard lastEventID == nil, let store = draftStore, let receipt = activeTurnRecovery, receipt.terminalStatus == nil, pendingSend == nil,
+            let data = store.loadCheckpoint().value, let saved = try? JSONDecoder().decode(RunRecoveryCheckpoint.self, from: data),
+            let projection = saved.resumeProjection(scope: displayScope, sessionID: sessionID, receipt: receipt, snapshot: snapshot)
+        else { return }
         buffer = projection
         lastEventID = saved.cursor
         olderOffset = saved.olderOffset
@@ -327,33 +296,26 @@ final class NativeChatModel: ObservableObject {
         case .active, .unknown: return nil
         }
     }
-
     #if !canImport(SwiftUI)
-    func saveFinalizedOutcome(runID: String, outcome: RunTerminalStatus, history: ChatSnapshot) -> Bool {
-        let record = RunFinalizedRecord(scope: displayScope, sessionID: sessionID, runID: runID,
-            outcome: outcome, historyEnd: history.rawMessageEndIndex, headID: history.messages.last?.id)
-        guard let data = try? JSONEncoder().encode(record) else {
-            recordLocalWrite(.failed(.encoding), record: .runOutcome)
-            return false
+        func saveFinalizedOutcome(runID: String, outcome: RunTerminalStatus, history: ChatSnapshot) -> Bool {
+            let record = RunFinalizedRecord(
+                scope: displayScope, sessionID: sessionID, runID: runID, outcome: outcome, historyEnd: history.rawMessageEndIndex, headID: history.messages.last?.id)
+            guard let data = try? JSONEncoder().encode(record) else {
+                recordLocalWrite(.failed(.encoding), record: .runOutcome)
+                return false
+            }
+            let result = draftStore?.saveRunOutcome(data) ?? .ok
+            guard result.succeeded else {
+                recordLocalWrite(result, record: .runOutcome)
+                return false
+            }
+            recordSuccessfulLocalWrite(record: .runOutcome)
+            lastFinalizedRecord = record
+            return true
         }
-        let result = draftStore?.saveRunOutcome(data) ?? .ok
-        guard result.succeeded else {
-            recordLocalWrite(result, record: .runOutcome)
-            return false
-        }
-        recordSuccessfulLocalWrite(record: .runOutcome)
-        lastFinalizedRecord = record
-        return true
-    }
     #endif
-    var recoveryOwnerKey: RecoveryScheduler.OwnerKey {
-        .init(scope: displayScope.isEmpty ? String(describing: ObjectIdentifier(api)) : displayScope,
-              session: sessionID)
-    }
-    private var recoveryInstance: String {
-        recoveryInstanceID ?? (displayScope.isEmpty ? String(describing: ObjectIdentifier(api)) : displayScope)
-    }
-
+    var recoveryOwnerKey: RecoveryScheduler.OwnerKey { .init(scope: displayScope.isEmpty ? String(describing: ObjectIdentifier(api)) : displayScope, session: sessionID) }
+    private var recoveryInstance: String { recoveryInstanceID ?? (displayScope.isEmpty ? String(describing: ObjectIdentifier(api)) : displayScope) }
     func readDeliveryEvidenceHead() async throws -> ChatSnapshot {
         if api.separatesRunAndHistory {
             let run = try await recoveryRunEvidence()
@@ -362,11 +324,8 @@ final class NativeChatModel: ObservableObject {
             let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
             return try ChatSnapshot(page: page, run: run)
         }
-        return try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
-            try await api.history(sessionID: sessionID, before: nil)
-        }
+        return try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) { try await api.history(sessionID: sessionID, before: nil) }
     }
-
     func recoveryRunEvidence() async throws -> SessionRunEvidence {
         try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
             try Task.checkCancellation()
@@ -375,10 +334,7 @@ final class NativeChatModel: ObservableObject {
                 if let outcome = receipt.terminalStatus {
                     api.restoreVerifiedRunTerminal(sessionID: sessionID, runID: receipt.runID, outcome: outcome)
                 } else {
-                    if queuedTurns.contains(where: {
-                        $0.id == receipt.queuedTurnID && $0.acceptedRunID == receipt.runID &&
-                        $0.submissionKey == receipt.submissionKey
-                    }) {
+                    if queuedTurns.contains(where: { $0.id == receipt.queuedTurnID && $0.acceptedRunID == receipt.runID && $0.submissionKey == receipt.submissionKey }) {
                         _ = api.adoptServerQueuedRunIdentity(sessionID: sessionID, runID: receipt.runID)
                     } else {
                         api.restoreAcceptedRunIdentity(sessionID: sessionID, runID: receipt.runID)
@@ -388,37 +344,30 @@ final class NativeChatModel: ObservableObject {
             return try await api.fetchSessionRunEvidence(sessionID: sessionID)
         }
     }
-
     func recoveryProbe(sessionID: String, runID: String) async throws -> ActiveRunProbe {
-        try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) {
-            try await api.probeActiveRun(sessionID: sessionID, runID: runID)
-        }
+        try await RecoveryScheduler.shared.perform(instance: recoveryInstance, session: sessionID) { try await api.probeActiveRun(sessionID: sessionID, runID: runID) }
     }
     var runtimeLogToken: RuntimeLogToken?
     #if canImport(UIKit)
-    private var runtimeObservation: AnyCancellable?
-    private var runtimeObservationScheduled = false
-
-    func observeRuntime(_ action: @escaping @MainActor () -> Void) {
-        runtimeObservation = objectWillChange.sink { [weak self] in
-            guard let self, !self.runtimeRetired, !self.runtimeObservationScheduled else { return }
-            self.runtimeObservationScheduled = true
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.runtimeObservationScheduled = false
-                guard !self.runtimeRetired else { return }
-                action()
+        private var runtimeObservation: AnyCancellable?
+        private var runtimeObservationScheduled = false
+        func observeRuntime(_ action: @escaping @MainActor () -> Void) {
+            runtimeObservation = objectWillChange.sink { [weak self] in
+                guard let self, !self.runtimeRetired, !self.runtimeObservationScheduled else { return }
+                self.runtimeObservationScheduled = true
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.runtimeObservationScheduled = false
+                    guard !self.runtimeRetired else { return }
+                    action()
+                }
             }
         }
-    }
     #endif
-
     var hasUnsettledRuntime: Bool {
-        streamTask != nil || running || submitting || reconciling || syncing || loading ||
-            uncertain || pendingSend != nil || activeTurnRecovery != nil ||
-            sendingWhileRunning || approving || clarifying
+        streamTask != nil || running || submitting || reconciling || syncing || loading || uncertain || pendingSend != nil || activeTurnRecovery != nil || sendingWhileRunning
+            || approving || clarifying
     }
-
     func retireRuntime() {
         guard !runtimeRetired else { return }
         runtimeRetired = true
@@ -429,38 +378,34 @@ final class NativeChatModel: ObservableObject {
         capacityRetryTicket = nil
         cancelCheckpointEncoding()
         #if canImport(UIKit)
-        runtimeObservation?.cancel()
-        runtimeObservation = nil
+            runtimeObservation?.cancel()
+            runtimeObservation = nil
         #endif
         onAuthenticationRequired = nil
-        onApprovalArrived = nil; onApprovalResolved = nil
-        onClarifyArrived = nil; onClarifyResolved = nil
+        onApprovalArrived = nil
+        onApprovalResolved = nil
+        onClarifyArrived = nil
+        onClarifyResolved = nil
         disconnect()
     }
-
     static func runtimeErrorCategory(_ error: Error) -> String {
         if let urlError = error as? URLError { return "url:\(urlError.code.rawValue)" }
         if error is CancellationError { return "cancelled" }
-        if let presented = error as? HermesErrorPresentationProviding {
-            return presented.diagnosticCategory
-        }
+        if let presented = error as? HermesErrorPresentationProviding { return presented.diagnosticCategory }
         return String(describing: type(of: error))
     }
-
     func recordRuntimeLog(_ level: RuntimeLogRecorder.Level, _ tag: String, _ message: String) {
         guard !runtimeRetired else { return }
         let recorder = RuntimeLogRecorder.shared
-        if let current = recorder.currentToken(),
-           current.scope.sessionID == sessionID,
-           current.scope.instanceID + "|" + current.scope.accountScope == displayScope {
+        if let current = recorder.currentToken(), current.scope.sessionID == sessionID, current.scope.instanceID + "|" + current.scope.accountScope == displayScope {
             runtimeLogToken = current
         }
         guard let token = runtimeLogToken else { return }
         recorder.record(level, tag, message, token: token)
     }
     var onAuthenticationRequired: (() -> Void)?
-    let draftStore:ChatDraftStore?
-    let historyStore:ChatHistoryStore?
+    let draftStore: ChatDraftStore?
+    let historyStore: ChatHistoryStore?
     var conversationStore = ConversationStore()
     var historyReadAttempted: Bool {
         get { conversationStore.hasAttemptedCacheRead }
@@ -491,18 +436,16 @@ final class NativeChatModel: ObservableObject {
     @Published var unavailableRunStatusID: String?
     @Published var activeRecoveryUnreadable = false
     var authenticationReported = false
-    var streamTask: Task<Void,Never>?
-    var activeRunProbeTask: Task<Void,Never>?
+    var streamTask: Task<Void, Never>?
+    var activeRunProbeTask: Task<Void, Never>?
     var activeRunProbeRunID: String?
     var activeRunProbeTicket: UUID?
-
     func cancelActiveRunProbe() {
         activeRunProbeTask?.cancel()
         activeRunProbeTask = nil
         activeRunProbeRunID = nil
         activeRunProbeTicket = nil
     }
-
     var automaticReconciliationTask: Task<Void, Never>?
     var automaticReconciliationTicket: UUID?
     var automaticReconciliationWaiting = false
@@ -513,34 +456,21 @@ final class NativeChatModel: ObservableObject {
     var exhaustedUnavailableRunID: String?
     let automaticUnavailableProbeLimit = 6
     var automaticDeepRecoveryRetryNanoseconds: UInt64 = 30_000_000_000
-
     func automaticReconciliationDelay(attempt: Int, failures: Int) -> UInt64 {
-        let steady = recoveryPresentationVisible
-            ? automaticReconciliationSteadyNanoseconds
-            : automaticReconciliationOffscreenNanoseconds
-        let normal = unavailableRunStatusID != nil
-            ? max(steady, automaticReconciliationUnavailableNanoseconds)
-            : steady
+        let steady = recoveryPresentationVisible ? automaticReconciliationSteadyNanoseconds : automaticReconciliationOffscreenNanoseconds
+        let normal = unavailableRunStatusID != nil ? max(steady, automaticReconciliationUnavailableNanoseconds) : steady
         if failures > 0, !automaticReconciliationDelaysNanoseconds.isEmpty {
-            return max(normal, automaticReconciliationDelaysNanoseconds[
-                min(failures - 1, automaticReconciliationDelaysNanoseconds.count - 1)])
+            return max(normal, automaticReconciliationDelaysNanoseconds[min(failures - 1, automaticReconciliationDelaysNanoseconds.count - 1)])
         }
-        if attempt == 0, unavailableRunStatusID == nil, recoveryPresentationVisible {
-            return min(normal, automaticReconciliationDelaysNanoseconds.first ?? normal)
-        }
+        if attempt == 0, unavailableRunStatusID == nil, recoveryPresentationVisible { return min(normal, automaticReconciliationDelaysNanoseconds.first ?? normal) }
         return normal
     }
     var reapedTransportRunID: String?
     var hidesRoutineRecoveryNotice: Bool {
-        automaticRecoveryQuiet && unavailableRunStatusID == nil && !pendingAbsent && !authenticationRequired &&
-            !recoveryRecordsUnreadable &&
-            localPersistenceIssue == nil && !queuePersistenceFailed && !runRecoveryNoticeShown &&
-            (error == nil || historyLoadFailurePending)
+        automaticRecoveryQuiet && unavailableRunStatusID == nil && !pendingAbsent && !authenticationRequired && !recoveryRecordsUnreadable && localPersistenceIssue == nil
+            && !queuePersistenceFailed && !runRecoveryNoticeShown && (error == nil || historyLoadFailurePending)
     }
-    var automaticReconciliationDelaysNanoseconds: [UInt64] = [
-        1_000_000_000, 2_000_000_000, 4_000_000_000,
-        8_000_000_000, 15_000_000_000, 30_000_000_000, 60_000_000_000
-    ]
+    var automaticReconciliationDelaysNanoseconds: [UInt64] = [1_000_000_000, 2_000_000_000, 4_000_000_000, 8_000_000_000, 15_000_000_000, 30_000_000_000, 60_000_000_000]
     var historyLoadFailurePending = false
     var stopStatusPollTask: Task<Void, Never>?
     var stopStatusPollTicket: UUID?
@@ -548,9 +478,7 @@ final class NativeChatModel: ObservableObject {
     var stopStatusProbeFailures = 0
     var stopAcknowledged = false
     var stopRejectedStatusCode: Int?
-    var stopStatusPollDelaysNanoseconds: [UInt64] = [
-        1_000_000_000, 1_000_000_000, 1_000_000_000
-    ]
+    var stopStatusPollDelaysNanoseconds: [UInt64] = [1_000_000_000, 1_000_000_000, 1_000_000_000]
     var stopStatusPollSteadyNanoseconds: UInt64 = 1_000_000_000
     var stopStatusPollOffscreenNanoseconds: UInt64 = 10_000_000_000
     var buffer: ChatTranscript {
@@ -558,52 +486,36 @@ final class NativeChatModel: ObservableObject {
         set { conversationStore.accumulator = newValue }
         _modify { yield &conversationStore.accumulator }
     }
-    var publishTask:Task<Void,Never>?
+    var publishTask: Task<Void, Never>?
     var loadingOlder = false
     var lastEventID: String? {
         get { buffer.lastEventID }
         set { buffer.lastEventID = newValue }
     }
-    var revision:UInt = 0
+    var revision: UInt = 0
     var resumeRequested = false
-
-    func runContext(for runID: String, generation: UInt) -> ChatRunContext {
-        ChatRunContext(instanceScope: displayScope, sessionID: sessionID,
-                       runID: runID, revision: generation)
-    }
-
+    func runContext(for runID: String, generation: UInt) -> ChatRunContext { ChatRunContext(instanceScope: displayScope, sessionID: sessionID, runID: runID, revision: generation) }
     func accepts(_ context: ChatRunContext) -> Bool {
-        context.matches(instanceScope: displayScope, sessionID: sessionID,
-                        runID: streamID, revision: revision, suspended: suspended)
+        context.matches(instanceScope: displayScope, sessionID: sessionID, runID: streamID, revision: revision, suspended: suspended)
     }
     @Published var sendMode: ChatSendMode = .queue
     @Published var messageOutbox = MessageOutbox()
     var outboxPresentation: OutboxPresentation { OutboxPresentation(messageOutbox) }
-    var conversationPresentation: ConversationPresentation { ConversationPresentation(&conversationStore) }
     @Published private(set) var latestAdmittedMessageID: String?
     func noteAdmittedMessage(_ turn: ChatQueuedTurn) {
-        latestSubmissionFocus = ChatTurnFocusProof(localID: turn.localMessageID,
-            historyEnd: turn.historyEnd, knownIDs: turn.knownIDs,
-            text: turn.text, attachmentPaths: Set(turn.attachments.map(\.path)))
+        latestSubmissionFocus = ChatTurnFocusProof(
+            localID: turn.localMessageID, historyEnd: turn.historyEnd, knownIDs: turn.knownIDs, text: turn.text, attachmentPaths: Set(turn.attachments.map(\.path)))
         latestAdmittedMessageID = turn.localMessageID
     }
-    var queuedTurns: [ChatQueuedTurn] {
-        outboxPresentation.entries
-    }
+    var queuedTurns: [ChatQueuedTurn] { outboxPresentation.entries }
     var stageCleanupFailed: Bool { outboxPresentation.stageCleanupFailed }
     var outboxStorageNeedsAttention: Bool { outboxPresentation.storageNeedsAttention }
     var outboxStorageIssueText: String {
-        if outboxPresentation.stageCleanupFailed {
-            return "消息已保存；本地附件暂存尚未清理，原始数据仍保留。"
-        }
-        if outboxPresentation.attachmentOwnershipUnverified {
-            return "本地恢复记录未完整读取，附件归属仍待验证。"
-        }
+        if outboxPresentation.stageCleanupFailed { return "消息已保存；本地附件暂存尚未清理，原始数据仍保留。" }
+        if outboxPresentation.attachmentOwnershipUnverified { return "本地恢复记录未完整读取，附件归属仍待验证。" }
         return "消息已保存；本地恢复记录需要重新验证。"
     }
-
-    @discardableResult
-    func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
+    @discardableResult func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
         guard !queueRecoveryUnreadable else { return false }
         let result = messageOutbox.acknowledgeDelivered(pending, in: draftStore)
         guard result.succeeded else {
@@ -611,44 +523,41 @@ final class NativeChatModel: ObservableObject {
             return false
         }
         recordSuccessfulLocalWrite(record: .queuedTurns)
-        if stageCleanupFailed {
-            error = "已确认消息送达；本地附件暂存尚未清理，请重新验证队列写入。"
-        }
+        if stageCleanupFailed { error = "已确认消息送达；本地附件暂存尚未清理，请重新验证队列写入。" }
         clearRecoveryPauseAfterQueueProof()
         return true
     }
-
     var queueEditingTurnID: String? {
         get { outboxPresentation.editingTurnID }
         set { messageOutbox.editingTurnID = newValue }
     }
+    private var hasFreshKeyedAdmission: Bool {
+        api.carriesRunSubmissionIdentity
+            && queuedTurns.contains {
+                $0.isUnsubmittedAdmission
+                    && $0.submissionKey.map(RunSubmissionIdentity.valid) == true
+            }
+    }
     var queueAutomaticDispatchPaused: Bool {
-        pendingControlsAreIncomplete ||
-            messageOutbox.automaticDispatchPaused(
-                pausePersistenceFailed: localRecordIssues[.queuePause] != nil,
-                deferringRunRecovery: canDeferOlderRunToServerFIFO)
+        pendingControlsAreIncomplete || queueUserPaused
+            || localRecordIssues[.queuePause] != nil || queueRecoveryPaused
     }
     var queueUserPaused: Bool {
         get { outboxPresentation.userPaused }
         set { messageOutbox.userPaused = newValue }
     }
     var queueRecoveryPaused: Bool {
-        get { pendingControlsAreIncomplete || outboxPresentation.recoveryPaused }
+        get {
+            if pendingControlsAreIncomplete { return true }
+            guard outboxPresentation.recoveryPaused else { return false }
+            guard hasFreshKeyedAdmission else { return true }
+            return recoveryRecordsUnreadable
+                || outboxStorageHealth != .ok
+        }
         set { messageOutbox.recoveryPaused = newValue }
     }
-
-    func pauseQueueForRecovery() {
-        queueRecoveryPaused = true
-    }
-
-    func pauseQueueForRunRecovery() {
-        if api.carriesRunSubmissionIdentity && api.separatesRunAndHistory {
-            requestOutboxDispatch()
-        } else {
-            pauseQueueForRecovery()
-        }
-    }
-
+    func pauseQueueForRecovery() { queueRecoveryPaused = true }
+    func pauseQueueForRunRecovery() { if api.carriesRunSubmissionIdentity && api.separatesRunAndHistory { requestOutboxDispatch() } else { pauseQueueForRecovery() } }
     func resumeQueueAfterRecovery() {
         guard !recoveryOnly else { return }
         queueRecoveryPaused = false
@@ -665,19 +574,11 @@ final class NativeChatModel: ObservableObject {
     @Published private(set) var localRecordIssues: [LocalDataRecord: LocalDataIssue] = [:]
     var localPersistenceIssues: [LocalDataKind: LocalDataIssue] {
         var result: [LocalDataKind: LocalDataIssue] = [:]
-        for record in LocalDataRecord.allCases {
-            if let issue = localRecordIssues[record], result[record.kind] == nil {
-                result[record.kind] = issue
-            }
-        }
+        for record in LocalDataRecord.allCases { if let issue = localRecordIssues[record], result[record.kind] == nil { result[record.kind] = issue } }
         return result
     }
-    var localPersistenceIssue: LocalDataIssue? {
-        LocalDataRecord.allCases.compactMap { localRecordIssues[$0] }.first
-    }
-    var queuePersistenceFailed: Bool {
-        queueRecoveryUnreadable || queueSaveFailed || localPersistenceIssues[.queue] != nil
-    }
+    var localPersistenceIssue: LocalDataIssue? { LocalDataRecord.allCases.compactMap { localRecordIssues[$0] }.first }
+    var queuePersistenceFailed: Bool { queueRecoveryUnreadable || queueSaveFailed || localPersistenceIssues[.queue] != nil }
     @Published var sendingWhileRunning = false
     static let cachedWarmupMessages = 60
     static let maxLoadedMessages = 2000
@@ -685,104 +586,70 @@ final class NativeChatModel: ObservableObject {
     static let attachmentOnlyText = ChatAttachmentPlaceholder.systemText
     @Published var pendingRecoveryUnreadable = false
     @Published private(set) var queueRecoveryUnreadable = false
-    var recoveryRecordsUnreadable: Bool {
-        pendingRecoveryUnreadable || activeRecoveryUnreadable || queueRecoveryUnreadable
-    }
-
-    @discardableResult
-    func restoreUnreadableRecoveryRecords() -> Bool {
+    var recoveryRecordsUnreadable: Bool { pendingRecoveryUnreadable || activeRecoveryUnreadable || queueRecoveryUnreadable }
+    @discardableResult func restoreUnreadableRecoveryRecords() -> Bool {
         guard recoveryRecordsUnreadable else { return true }
-        guard !runtimeRetired, !submitting, !loading, !syncing, !running,
-              !reconciling, let store = draftStore else { return false }
+        guard !runtimeRetired, !submitting, !loading, !syncing, !running, !reconciling, let store = draftStore else { return false }
         let restored = messageOutbox.restoreUnreadableRecords(
-            from: store, pendingUnreadable: pendingRecoveryUnreadable,
-            acceptedUnreadable: activeRecoveryUnreadable,
-            queueUnreadable: queueRecoveryUnreadable)
+            from: store, pendingUnreadable: pendingRecoveryUnreadable, acceptedUnreadable: activeRecoveryUnreadable, queueUnreadable: queueRecoveryUnreadable)
         pendingRecoveryUnreadable = restored.pendingStillUnreadable
         activeRecoveryUnreadable = restored.acceptedStillUnreadable
         queueRecoveryUnreadable = restored.queueStillUnreadable
         reconcileAttachmentStagesIfRecoveryReadable()
         let outboxState = messageOutbox.settleUnreadableRecovery(
-            pendingUnreadable: pendingRecoveryUnreadable,
-            acceptedUnreadable: activeRecoveryUnreadable,
-            queueUnreadable: queueRecoveryUnreadable)
+            pendingUnreadable: pendingRecoveryUnreadable, acceptedUnreadable: activeRecoveryUnreadable, queueUnreadable: queueRecoveryUnreadable)
         if activeRecoveryUnreadable || outboxState.hasAcceptedReceipt {
             observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
-        } else if !pendingRecoveryUnreadable && !outboxState.hasPendingSend &&
-                    !outboxState.hasUncertainTurn {
+        } else if !pendingRecoveryUnreadable && !outboxState.hasPendingSend && !outboxState.hasUncertainTurn {
             historyFresh = false
         }
-        if !recoveryRecordsUnreadable {
-            notice = "已恢复本地记录，正在等待联网同步，不会自动重发。"
-        }
+        if !recoveryRecordsUnreadable { notice = "已恢复本地记录，正在等待联网同步，不会自动重发。" }
         return !recoveryRecordsUnreadable
     }
-
     func reconcileAttachmentStagesIfRecoveryReadable() {
         guard !recoveryRecordsUnreadable, let store = draftStore else { return }
         guard store.supportsProtectedOutboxAttachments else { return }
         _ = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
     }
-
     func restoreKeyedQueuedPendingIfNeeded() {
-        guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable,
-              pendingSend == nil, activeTurnRecovery == nil,
-              let turn = queuedTurns.first, turn.delivery == .uncertain, turn.steerRunID == nil,
-              let pending = PendingSend(queuedTurn: turn),
-              let key = pending.submissionKey,
-              RunSubmissionIdentity.valid(key) else { return }
+        guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable, pendingSend == nil, activeTurnRecovery == nil, let turn = queuedTurns.first,
+            turn.delivery == .uncertain, turn.steerRunID == nil, let pending = PendingSend(queuedTurn: turn), let key = pending.submissionKey, RunSubmissionIdentity.valid(key)
+        else { return }
         _ = preparePendingSubmission(pending)
         submissionDisposition = .awaitingDecision
         pauseQueueForRunRecovery()
     }
-
     func abandonUnreadablePending() {
         guard !submitting, !syncing, !loading else { return }
         let result = draftStore?.savePending(nil) ?? .ok
-        guard result.succeeded else { recordLocalWrite(result, record: .pendingSend); return }
+        guard result.succeeded else {
+            recordLocalWrite(result, record: .pendingSend)
+            return
+        }
         pendingRecoveryUnreadable = false
         if pendingSend == nil { recordSuccessfulLocalWrite(record: .pendingSend) }
         reconcileAttachmentStagesIfRecoveryReadable()
         submissionDisposition = .awaitingDecision
         notice = "已放弃损坏的本地记录，请同步消息后再发送。"
     }
-
-    var pendingSend: PendingSend? {
-        outboxPresentation.pendingSend
-    }
-
+    var pendingSend: PendingSend? { outboxPresentation.pendingSend }
     #if !canImport(SwiftUI)
-    func restoreAcceptedReceiptForTesting(_ receipt: ActiveTurnRecovery) {
-        messageOutbox.restoreAccepted(receipt)
-    }
-
-    func restorePendingSendForTesting(_ pending: PendingSend) {
-        messageOutbox.restorePending(pending)
-    }
+        func restoreAcceptedReceiptForTesting(_ receipt: ActiveTurnRecovery) { messageOutbox.restoreAccepted(receipt) }
+        func restorePendingSendForTesting(_ pending: PendingSend) { messageOutbox.restorePending(pending) }
     #endif
-
-    @discardableResult
-    func preparePendingSubmission(_ pending: PendingSend) -> LocalStoreWriteResult {
-        guard !runtimeRetired, !pendingRecoveryUnreadable else {
-            return .failed(pendingRecoveryUnreadable ? .corruptFile : .diskWrite)
-        }
+    @discardableResult func preparePendingSubmission(_ pending: PendingSend) -> LocalStoreWriteResult {
+        guard !runtimeRetired, !pendingRecoveryUnreadable else { return .failed(pendingRecoveryUnreadable ? .corruptFile : .diskWrite) }
         let result = messageOutbox.preparePending(pending, in: draftStore)
-        if result.succeeded { recordSuccessfulLocalWrite(record: .pendingSend) }
-        else { recordLocalWrite(result, record: .pendingSend) }
+        if result.succeeded { recordSuccessfulLocalWrite(record: .pendingSend) } else { recordLocalWrite(result, record: .pendingSend) }
         return result
     }
-
     func replaceAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> LocalStoreWriteResult {
         let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
-        if result.succeeded { recordSuccessfulLocalWrite(record: .activeRun) }
-        else { recordLocalWrite(result, record: .activeRun) }
+        if result.succeeded { recordSuccessfulLocalWrite(record: .activeRun) } else { recordLocalWrite(result, record: .activeRun) }
         return result
     }
-
-    @discardableResult
-    func clearPendingSend(expectedID: String) -> Bool {
-        guard !runtimeRetired, !pendingRecoveryUnreadable,
-              pendingSend?.id == expectedID else { return false }
+    @discardableResult func clearPendingSend(expectedID: String) -> Bool {
+        guard !runtimeRetired, !pendingRecoveryUnreadable, pendingSend?.id == expectedID else { return false }
         let result = messageOutbox.clearPending(expectedID: expectedID, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .pendingSend)
@@ -794,15 +661,12 @@ final class NativeChatModel: ObservableObject {
         clearRecoveryPauseAfterQueueProof()
         return true
     }
-
-    @discardableResult
-    func settleAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> Bool {
+    @discardableResult func settleAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> Bool {
         guard !runtimeRetired, activeTurnRecovery == receipt else { return false }
         let settlement = messageOutbox.settleAccepted(receipt, in: draftStore)
         guard settlement.result.succeeded else {
             if let failedRecord = settlement.failedRecord { recordLocalWrite(settlement.result, record: failedRecord) }
-            messageOutbox.setStorageDegraded(reason: settlement.result.failure?.rawValue ?? "diskWrite",
-                                             pauseForRecovery: true)
+            messageOutbox.setStorageDegraded(reason: settlement.result.failure?.rawValue ?? "diskWrite", pauseForRecovery: true)
             return false
         }
         outboxAttachmentDelivery.retainReceipts(for: queuedTurns)
@@ -812,18 +676,13 @@ final class NativeChatModel: ObservableObject {
         pendingAbsent = false
         return true
     }
-
-    @discardableResult
-    func rememberAcceptedTurn(runID: String, text: String,
-                              attachments: [ChatAttachmentPayload],
-                              knownIDs: Set<String>,
-                              pendingSend: PendingSend,
-                              command: ChatSlashCommand.Match?) -> Bool {
+    @discardableResult func rememberAcceptedTurn(
+        runID: String, text: String, attachments: [ChatAttachmentPayload], knownIDs: Set<String>, pendingSend: PendingSend, command: ChatSlashCommand.Match?
+    ) -> Bool {
         guard !runtimeRetired else { return false }
         let boundary = pendingSend.historyEnd
-        let receipt = messageOutbox.acceptedReceipt(runID: runID, historyEnd: boundary,
-            knownIDs: knownIDs, text: text, attachments: attachments,
-            pendingSend: pendingSend, command: command)
+        let receipt = messageOutbox.acceptedReceipt(
+            runID: runID, historyEnd: boundary, knownIDs: knownIDs, text: text, attachments: attachments, pendingSend: pendingSend, command: command)
         let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
@@ -832,10 +691,7 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .activeRun)
         return true
     }
-
-    @discardableResult
-    func rememberTerminalStatus(runID: String, outcome: RunTerminalStatus,
-                                explicitlyEmptyReply: Bool = false) -> Bool {
+    @discardableResult func rememberTerminalStatus(runID: String, outcome: RunTerminalStatus, explicitlyEmptyReply: Bool = false) -> Bool {
         guard !runtimeRetired else { return false }
         guard var receipt = activeTurnRecovery else { return true }
         guard receipt.runID == runID else { return false }
@@ -853,28 +709,18 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .activeRun)
         return true
     }
-
     private func restoreArchivedRunReplies() {
         guard let store = draftStore else { return }
         let restored = conversationStore.restoreArchives(from: store, scope: displayScope, sessionID: sessionID)
-        if !restored.succeeded {
-            recordLocalWrite(restored, record: .runArchive)
-        } else {
-            recordSuccessfulLocalWrite(record: .runArchive)
-        }
+        if !restored.succeeded { recordLocalWrite(restored, record: .runArchive) } else { recordSuccessfulLocalWrite(record: .runArchive) }
         if !archivedRunReplies.isEmpty { flush() }
     }
-
     func retireSynchronizedArchives(in snapshot: ChatSnapshot) {
-        guard snapshot.sessionID == sessionID, !runtimeRetired, let store = draftStore,
-              !archivedRunReplies.isEmpty else { return }
-        let result = conversationStore.retireRepresentedArchives(in: snapshot,
-            excludingRunID: activeTurnRecovery?.runID, from: store)
+        guard snapshot.sessionID == sessionID, !runtimeRetired, let store = draftStore, !archivedRunReplies.isEmpty else { return }
+        let result = conversationStore.retireRepresentedArchives(in: snapshot, excludingRunID: activeTurnRecovery?.runID, from: store)
         if !result.succeeded { recordLocalWrite(result, record: .runArchive) }
     }
-
-    @discardableResult
-    func clearAcceptedTurnRecovery() -> Bool {
+    @discardableResult func clearAcceptedTurnRecovery() -> Bool {
         guard !runtimeRetired else { return false }
         guard let receipt = activeTurnRecovery else { return true }
         guard settleAcceptedReceipt(receipt) else {
@@ -893,55 +739,37 @@ final class NativeChatModel: ObservableObject {
         _ = draftStore?.saveCheckpoint(nil)
         return true
     }
-
     var canConfirmEndedRunLocally: Bool {
         guard canBeginExplicitRecovery else { return false }
-        guard let runID = activeTurnRecovery?.runID ?? unavailableRunStatusID,
-              streamID == nil || streamID == runID else { return false }
+        guard let runID = activeTurnRecovery?.runID ?? unavailableRunStatusID, streamID == nil || streamID == runID else { return false }
         if let pending = pendingSend {
-            guard let receipt = activeTurnRecovery,
-                  receipt.pendingSendID == pending.id,
-                  receipt.submissionKey == pending.submissionKey else { return false }
+            guard let receipt = activeTurnRecovery, receipt.pendingSendID == pending.id, receipt.submissionKey == pending.submissionKey else { return false }
         }
         return activeTurnRecovery?.terminalStatus != nil || unavailableRunStatusID == runID
     }
-
     private var canBeginExplicitRecovery: Bool {
-        !runtimeRetired && !recoveryOnly && !suspended && !authenticationRequired &&
-            !submitting && !loading && !syncing && !running && !reconciling &&
-            !loadingOlder && !stopping && !recoveryRecordsUnreadable &&
-            pendingApprovals.isEmpty && pendingClarifies.isEmpty
+        !runtimeRetired && !recoveryOnly && !suspended && !authenticationRequired && !submitting && !loading && !syncing && !running && !reconciling && !loadingOlder && !stopping
+            && !recoveryRecordsUnreadable && pendingApprovals.isEmpty && pendingClarifies.isEmpty
     }
-
     var pendingDeliveryIsVerified: Bool {
-        guard activeTurnRecovery == nil, let pending = pendingSend,
-              pending.submissionKey != nil, let head = latestRecoverySnapshot,
-              head.sessionID == sessionID, !head.readOnly,
-              head.activeRunEvidence == .absent, unavailableRunStatusID == nil else { return false }
+        guard activeTurnRecovery == nil, let pending = pendingSend, pending.submissionKey != nil, let head = latestRecoverySnapshot, head.sessionID == sessionID, !head.readOnly,
+            head.activeRunEvidence == .absent, unavailableRunStatusID == nil
+        else { return false }
         if pending.deliveryEvidence(in: [head]) == .delivered { return true }
         return pendingHistoryWalk.map {
-            $0.ownerID == pending.id && $0.boundary == pending.historyEnd &&
-                $0.knownIDs == pending.knownIDs && $0.text == pending.text &&
-                $0.attachmentPaths == Set(pending.attachments.map(\.path)) &&
-                $0.matchesHead(head) && $0.provesPendingDelivery
+            $0.ownerID == pending.id && $0.boundary == pending.historyEnd && $0.knownIDs == pending.knownIDs && $0.text == pending.text
+                && $0.attachmentPaths == Set(pending.attachments.map(\.path)) && $0.matchesHead(head) && $0.provesPendingDelivery
         } == true
     }
-
     var pendingEndConfirmation: PendingSend.EndConfirmation? {
-        guard canBeginExplicitRecovery, streamID == nil, activeTurnRecovery == nil,
-              unavailableRunStatusID == nil, let pending = pendingSend,
-              let head = latestRecoverySnapshot, head.sessionID == sessionID,
-              !buffer.messages.contains(where: { $0.id.hasPrefix("streaming:") }) else { return nil }
-        if pendingDeliveryIsVerified {
-            return PendingSend.EndConfirmation(pending: pending, candidate: nil)
-        }
-        guard api.separatesRunAndHistory,
-              let candidate = pending.replyCandidateForConfirmation(in: head) else { return nil }
+        guard canBeginExplicitRecovery, streamID == nil, activeTurnRecovery == nil, unavailableRunStatusID == nil, let pending = pendingSend, let head = latestRecoverySnapshot,
+            head.sessionID == sessionID, !buffer.messages.contains(where: { $0.id.hasPrefix("streaming:") })
+        else { return nil }
+        if pendingDeliveryIsVerified { return PendingSend.EndConfirmation(pending: pending, candidate: nil) }
+        guard api.separatesRunAndHistory, let candidate = pending.replyCandidateForConfirmation(in: head) else { return nil }
         return PendingSend.EndConfirmation(pending: pending, candidate: candidate)
     }
-
     var canConfirmPendingEndedLocally: Bool { pendingEndConfirmation != nil }
-
     private func beginExplicitRecovery() -> UInt? {
         guard canBeginExplicitRecovery else { return nil }
         revision &+= 1
@@ -961,7 +789,6 @@ final class NativeChatModel: ObservableObject {
         }
         return revision
     }
-
     private func finishExplicitRecovery(generation: UInt) {
         if revision == generation {
             reconciling = false
@@ -969,29 +796,21 @@ final class NativeChatModel: ObservableObject {
         }
         if uncertain { scheduleAutomaticReconciliation() }
     }
-
-    func confirmDeliveredPendingEndedLocally(
-        expected: PendingSend.EndConfirmation? = nil
-    ) async -> Bool {
-        guard let confirmation = pendingEndConfirmation,
-              expected == nil || expected == confirmation,
-              let head = latestRecoverySnapshot,
-              let generation = beginExplicitRecovery() else { return false }
+    func confirmDeliveredPendingEndedLocally(expected: PendingSend.EndConfirmation? = nil) async -> Bool {
+        guard let confirmation = pendingEndConfirmation, expected == nil || expected == confirmation, let head = latestRecoverySnapshot, let generation = beginExplicitRecovery()
+        else { return false }
         let pending = confirmation.pending
         defer { finishExplicitRecovery(generation: generation) }
         do {
             let fresh = try await readDeliveryEvidenceHead()
-            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
-                  pendingSend == pending, activeTurnRecovery == nil,
-                  fresh.sessionID == sessionID, !fresh.readOnly,
-                  fresh.activeRunEvidence == .absent, fresh.olderOffset == head.olderOffset,
-                  fresh.rawMessageEndIndex == head.rawMessageEndIndex,
-                  fresh.messages == head.messages, fresh.tools == head.tools else {
+            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled, pendingSend == pending, activeTurnRecovery == nil, fresh.sessionID == sessionID,
+                !fresh.readOnly, fresh.activeRunEvidence == .absent, fresh.olderOffset == head.olderOffset, fresh.rawMessageEndIndex == head.rawMessageEndIndex,
+                fresh.messages == head.messages, fresh.tools == head.tools
+            else {
                 notice = "历史或任务状态已变化，未解除发送限制。"
                 return false
             }
-            guard acknowledgeDeliveredQueuedTurn(matching: pending),
-                  clearPendingSend(expectedID: pending.id) else { return false }
+            guard acknowledgeDeliveredQueuedTurn(matching: pending), clearPendingSend(expectedID: pending.id) else { return false }
             settleAcceptedAttachments(pending.attachments.map(\.path))
             if pending.queuedTurnID == nil { clearOriginalDraft(pending.composerText) }
             buffer.terminal = false
@@ -1003,50 +822,38 @@ final class NativeChatModel: ObservableObject {
             notice = "已按你的确认恢复原会话。原消息未重发，队列保持暂停。"
             return !uncertain
         } catch {
-            if revision == generation && !runtimeRetired && !suspended {
-                if !handleAuthenticationFailure(error) {
-                    historyFresh = false
-                }
-            }
+            if revision == generation && !runtimeRetired && !suspended { if !handleAuthenticationFailure(error) { historyFresh = false } }
             return false
         }
     }
-
     func confirmEndedRunLocally() async -> Bool {
-        guard canConfirmEndedRunLocally,
-              let runID = activeTurnRecovery?.runID ?? unavailableRunStatusID else { return false }
+        guard canConfirmEndedRunLocally, let runID = activeTurnRecovery?.runID ?? unavailableRunStatusID else { return false }
         let receipt = activeTurnRecovery
         guard let generation = beginExplicitRecovery() else { return false }
         defer { finishExplicitRecovery(generation: generation) }
         do {
             if api.separatesRunAndHistory, let receipt, draftStore != nil {
-                if let outcome = receipt.terminalStatus {
-                    return finalizeArchivedRun(runID: runID, outcome: outcome)
-                }
-                guard try await api.releaseMissingRunAfterUserConfirmation(sessionID: sessionID, runID: runID),
-                      generation == revision, !runtimeRetired, !suspended,
-                      !Task.isCancelled, activeTurnRecovery == receipt else {
+                if let outcome = receipt.terminalStatus { return finalizeArchivedRun(runID: runID, outcome: outcome) }
+                guard try await api.releaseMissingRunAfterUserConfirmation(sessionID: sessionID, runID: runID), generation == revision, !runtimeRetired, !suspended,
+                    !Task.isCancelled, activeTurnRecovery == receipt
+                else {
                     notice = "服务端可能仍在处理上一条消息，新消息可以先保存。"
                     return false
                 }
                 return finalizeArchivedRun(runID: runID, outcome: nil, userConfirmedEnded: true)
             }
             let history = try await readDeliveryEvidenceHead()
-            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
-                  activeTurnRecovery == receipt, history.sessionID == sessionID,
-                  !history.readOnly, history.activeStreamID == nil,
-                  history.activeRunEvidence == .absent || history.unavailableRunID == runID else { return false }
+            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled, activeTurnRecovery == receipt, history.sessionID == sessionID, !history.readOnly,
+                history.activeStreamID == nil, history.activeRunEvidence == .absent || history.unavailableRunID == runID
+            else { return false }
             let streamed = buffer.messages.filter { $0.role == "assistant" && $0.id.hasPrefix("streaming:") }
             let freshAnswers = history.messages.filter { row in
-                guard row.role == "assistant", let boundary = receipt?.historyEnd,
-                      let index = row.sourceIndex, index >= boundary else { return false }
+                guard row.role == "assistant", let boundary = receipt?.historyEnd, let index = row.sourceIndex, index >= boundary else { return false }
                 return receipt?.knownIDs.contains(row.id) == false
             }
             var answerCursor = freshAnswers.startIndex
             let allStreamedSaved = streamed.allSatisfy { row in
-                guard let index = freshAnswers[answerCursor...].firstIndex(where: {
-                    $0.content == row.content && $0.attachmentPaths == row.attachmentPaths
-                }) else { return false }
+                guard let index = freshAnswers[answerCursor...].firstIndex(where: { $0.content == row.content && $0.attachmentPaths == row.attachmentPaths }) else { return false }
                 answerCursor = freshAnswers.index(after: index)
                 return true
             }
@@ -1060,16 +867,12 @@ final class NativeChatModel: ObservableObject {
                     return false
                 }
             }
-            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
-                  activeTurnRecovery == receipt else { return false }
+            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled, activeTurnRecovery == receipt else { return false }
             let fresh = try await readDeliveryEvidenceHead()
-            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled,
-                  activeTurnRecovery == receipt, fresh.sessionID == sessionID,
-                  !fresh.readOnly, fresh.activeRunEvidence == .absent,
-                  fresh.activeStreamID == nil,
-                  fresh.olderOffset == history.olderOffset,
-                  fresh.rawMessageEndIndex == history.rawMessageEndIndex,
-                  fresh.messages == history.messages, fresh.tools == history.tools else {
+            guard revision == generation, !runtimeRetired, !suspended, !Task.isCancelled, activeTurnRecovery == receipt, fresh.sessionID == sessionID, !fresh.readOnly,
+                fresh.activeRunEvidence == .absent, fresh.activeStreamID == nil, fresh.olderOffset == history.olderOffset, fresh.rawMessageEndIndex == history.rawMessageEndIndex,
+                fresh.messages == history.messages, fresh.tools == history.tools
+            else {
                 notice = "历史或任务状态发生变化，已保留恢复记录。请重新确认。"
                 return false
             }
@@ -1105,11 +908,13 @@ final class NativeChatModel: ObservableObject {
             return false
         }
     }
-
     func abandonUnreadableActiveRecovery() {
         guard !submitting, !loading, !syncing, !running, !reconciling else { return }
         let result = draftStore?.saveActiveRun(nil) ?? .ok
-        guard result.succeeded else { recordLocalWrite(result, record: .activeRun); return }
+        guard result.succeeded else {
+            recordLocalWrite(result, record: .activeRun)
+            return
+        }
         activeRecoveryUnreadable = false
         recordSuccessfulLocalWrite(record: .activeRun)
         reconcileAttachmentStagesIfRecoveryReadable()
@@ -1117,8 +922,6 @@ final class NativeChatModel: ObservableObject {
         observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
         notice = "已放弃损坏的任务记录，请同步消息；不会自动重发或继续队列。"
     }
-
-
     struct PlaceholderCandidate {
         let localID: String
         let historyEnd: Int?
@@ -1127,31 +930,38 @@ final class NativeChatModel: ObservableObject {
         let attachmentPaths: Set<String>
     }
     var placeholderCandidates: [PlaceholderCandidate] = []
-
     private var networkMutationSafe: Bool {
         let mayDeferOlderRun = canDeferOlderRunToServerFIFO
-        let keyedGatewayAdmission = api.carriesRunSubmissionIdentity &&
-            api.separatesRunAndHistory
-        return !readOnly && !runtimeRetired && !suspended && !authenticationRequired &&
-            (conversationStore.executionAuthorityVerified || keyedGatewayAdmission) &&
-            !messageOutbox.blocksLocalNetworkMutation &&
-            !recoveryRecordsUnreadable &&
-            (mayDeferOlderRun || !messageOutbox.hasUnresolvedDelivery) &&
-            (mayDeferOlderRun || !observedRun.isUnknown) &&
-            (mayDeferOlderRun ||
-                !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil })) &&
-            (mayDeferOlderRun || activeTurnRecovery == nil || running)
+        let keyedGatewayAdmission = api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
+        return !readOnly && !runtimeRetired && !suspended && !authenticationRequired && (conversationStore.executionAuthorityVerified || keyedGatewayAdmission)
+            && !messageOutbox.blocksLocalNetworkMutation && !recoveryRecordsUnreadable
+            && (mayDeferOlderRun || keyedGatewayAdmission || !messageOutbox.hasUnresolvedDelivery)
+            && (mayDeferOlderRun || keyedGatewayAdmission || !observedRun.isUnknown)
+            && (mayDeferOlderRun || keyedGatewayAdmission || !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }))
+            && (mayDeferOlderRun || keyedGatewayAdmission || activeTurnRecovery == nil || running)
     }
-
-    var canDeferOlderRunToServerFIFO: Bool {
-        api.carriesRunSubmissionIdentity && api.separatesRunAndHistory &&
-            serverFIFOAdmissionVerified && !pendingControlsAreIncomplete
+    /// A fresh keyed message owns its own Run, idempotency key and request.
+    /// Older Run/receipt state and attachment-stage cleanup cannot make an
+    /// unrelated text message unsendable. Disk, authentication and transport
+    /// readiness remain hard requirements.
+    func canSubmitFreshKeyedMessage(_ turn: ChatQueuedTurn) -> Bool {
+        guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory else {
+            return false
+        }
+        guard !readOnly, !runtimeRetired, !suspended, !authenticationRequired,
+              !recoveryRecordsUnreadable, outboxStorageHealth == .ok,
+              !sendingWhileRunning else {
+            return false
+        }
+        if turn.stagedAttachments.isEmpty { return true }
+        return !messageOutbox.stageCleanupBlocksNetworkMutation
+            && !messageOutbox.attachmentOwnershipUnverified
     }
-
+    var canDeferOlderRunToServerFIFO: Bool { api.carriesRunSubmissionIdentity && api.separatesRunAndHistory && serverFIFOAdmissionVerified && !pendingControlsAreIncomplete }
     func refreshServerFIFOAuthority() {
-        guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory,
-              !serverFIFOAdmissionVerified, serverFIFOAuthorityTask == nil,
-              !runtimeRetired, !suspended else { return }
+        guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory, !serverFIFOAdmissionVerified, serverFIFOAuthorityTask == nil, !runtimeRetired, !suspended else {
+            return
+        }
         serverFIFOAuthorityTask = Task { [weak self] in
             guard let self else { return }
             let verified = await self.api.verifiesServerFIFOAdmission()
@@ -1162,95 +972,50 @@ final class NativeChatModel: ObservableObject {
             self.requestOutboxDispatch()
         }
     }
-
-    var canSend: Bool {
-        !recoveryOnly && networkMutationSafe && !observedRun.isActive &&
-            !reconciling && pendingSend == nil && !sendingWhileRunning && dispatchIdle
-    }
-
-    var canAcceptMessage: Bool {
-        !runtimeRetired && !recoveryOnly && !draftRecoveryUnreadable && !queueRecoveryUnreadable
-    }
-
+    var canSend: Bool { !recoveryOnly && networkMutationSafe && !observedRun.isActive && !reconciling && pendingSend == nil && !sendingWhileRunning && dispatchIdle }
+    var canAcceptMessage: Bool { !runtimeRetired && !recoveryOnly && !draftRecoveryUnreadable && !queueRecoveryUnreadable }
     var canSendWhileRunning: Bool {
-        guard !recoveryOnly, networkMutationSafe, !reconciling,
-              pendingSend == nil, !sendingWhileRunning else { return false }
+        guard !recoveryOnly, networkMutationSafe, !reconciling, pendingSend == nil, !sendingWhileRunning else { return false }
         if case .streaming = streamActivity { return true }
         return false
     }
-
     var canResendPending: Bool {
-        guard !runtimeRetired, !recoveryOnly, !loading, !syncing, !reconciling,
-              !submitting, !stopping, dispatchIdle, let pending = pendingSend else {
-            return false
-        }
-        if pendingAbsent {
-            return networkMutationSafe && !observedRun.isActive
-        }
-        guard outboxStorageHealth == .ok, !messageOutbox.attachmentOwnershipUnverified,
-              !recoveryRecordsUnreadable, localPersistenceIssue == nil,
-              !messageOutbox.stageCleanupBlocksNetworkMutation else {
-            return false
-        }
+        guard !runtimeRetired, !recoveryOnly, !loading, !syncing, !reconciling, !submitting, !stopping, dispatchIdle, let pending = pendingSend else { return false }
+        if pendingAbsent { return networkMutationSafe && !observedRun.isActive }
+        guard outboxStorageHealth == .ok, !messageOutbox.attachmentOwnershipUnverified, !recoveryRecordsUnreadable, localPersistenceIssue == nil,
+            !messageOutbox.stageCleanupBlocksNetworkMutation
+        else { return false }
         return exactKeyedReplayTurn(for: pending) != nil
     }
-
     func exactKeyedReplayTurn(for pending: PendingSend) -> ChatQueuedTurn? {
-        guard activeTurnRecovery == nil, streamID == nil, !observedRun.isActive,
-              !running, let id = pending.queuedTurnID,
-              let key = pending.submissionKey, RunSubmissionIdentity.valid(key),
-              let row = queuedTurns.first(where: { $0.id == id }),
-              row.delivery == .uncertain,
-              row.steerRunID == nil, row.acceptedRunID == nil,
-              row.stagedAttachments.isEmpty,
-              row.localMessageID == pending.id,
-              row.submittedAt == pending.createdAt,
-              row.submissionKey == key,
-              row.text == pending.text,
-              row.attachments == pending.attachments,
-              row.composerText == pending.composerText,
-              row.origin == pending.origin,
-              row.admittedReasoningEffort == pending.reasoningEffort else {
-            return nil
-        }
+        guard activeTurnRecovery == nil, streamID == nil, !observedRun.isActive, !running, let id = pending.queuedTurnID, let key = pending.submissionKey,
+            RunSubmissionIdentity.valid(key), let row = queuedTurns.first(where: { $0.id == id }), row.delivery == .uncertain, row.steerRunID == nil, row.acceptedRunID == nil,
+            row.stagedAttachments.isEmpty, row.localMessageID == pending.id, row.submittedAt == pending.createdAt, row.submissionKey == key, row.text == pending.text,
+            row.attachments == pending.attachments, row.composerText == pending.composerText, row.origin == pending.origin, row.admittedReasoningEffort == pending.reasoningEffort
+        else { return nil }
         return row
     }
-
     var hasPendingSend: Bool { pendingSend != nil }
-
     func setConfirmedModel(_ model: String, provider: String?) {
-        if sessionModel != model || sessionProvider != provider {
-            chooseReasoningEffort(nil)
-        }
+        if sessionModel != model || sessionProvider != provider { chooseReasoningEffort(nil) }
         sessionModel = model
         sessionProvider = provider
     }
-
     var presentationState: SessionPresentationState {
-        let persistence = localPersistenceIssue != nil || queuePersistenceFailed ||
-            outboxStorageNeedsAttention
-        let requiresAction = authenticationRequired || pendingAbsent || unavailableRunStatusID != nil ||
-            !pendingApprovals.isEmpty || !pendingClarifies.isEmpty ||
-            recoveryRecordsUnreadable ||
-            persistence || runRecoveryNoticeShown ||
-            (hasPendingSend && !submitting && activeTurnRecovery == nil)
+        let persistence = localPersistenceIssue != nil || queuePersistenceFailed || outboxStorageNeedsAttention
+        let requiresAction =
+            authenticationRequired || pendingAbsent || unavailableRunStatusID != nil || !pendingApprovals.isEmpty || !pendingClarifies.isEmpty || recoveryRecordsUnreadable
+            || persistence || runRecoveryNoticeShown || (hasPendingSend && !submitting && activeTurnRecovery == nil)
         let currentActivity = activity
-        let verification = uncertain || (hasPendingSend && !submitting) ||
-            currentActivity == .needsVerification || recoveryRecordsUnreadable ||
-            runRecoveryNoticeShown
+        let verification = uncertain || (hasPendingSend && !submitting) || currentActivity == .needsVerification || recoveryRecordsUnreadable || runRecoveryNoticeShown
         let recovery = hidesRoutineRecoveryNotice
-        return SessionPresentationState(activity: currentActivity,
-            transcriptAvailable: !transcript.messages.isEmpty,
-            routineRecovery: recovery, requiresAction: requiresAction,
-            verificationPending: verification, errorPresent: error != nil,
-            warningPresent: error != nil || verification || persistence,
-            notice: notice, noticeText: presentationNoticeText, reasoning: reasoning)
+        return SessionPresentationState(
+            activity: currentActivity, transcriptAvailable: !transcript.messages.isEmpty, routineRecovery: recovery, requiresAction: requiresAction,
+            verificationPending: verification, errorPresent: error != nil, warningPresent: error != nil || verification || persistence, notice: notice,
+            noticeText: presentationNoticeText, reasoning: reasoning)
     }
-
     private var presentationNoticeText: String {
-        if queuePersistenceFailed, localPersistenceIssue == nil {
-            return "消息队列未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
-        }
+        if queuePersistenceFailed, localPersistenceIssue == nil { return "消息队列未能可靠保存；当前内容仍在内存中。点详情查看处理方式。" }
         if let issue = localPersistenceIssue {
             let name: String
             switch issue.kind {
@@ -1261,23 +1026,14 @@ final class NativeChatModel: ObservableObject {
             }
             return "\(name)未能可靠保存；当前内容仍在内存中。点详情查看处理方式。"
         }
-        if outboxStorageNeedsAttention {
-            return outboxStorageIssueText + " 点详情查看处理方式。"
-        }
-        if runRecoveryNoticeShown,
-           error == nil, cachedHistoryDate == nil,
-           !hasPendingSend, !uncertain {
-            return "这次回复的恢复信息未能完整保存；不会重复发送，重启 App 后可能需要重新同步。"
-        }
+        if outboxStorageNeedsAttention { return outboxStorageIssueText + " 点详情查看处理方式。" }
+        if runRecoveryNoticeShown, error == nil, cachedHistoryDate == nil, !hasPendingSend, !uncertain { return "这次回复的恢复信息未能完整保存；不会重复发送，重启 App 后可能需要重新同步。" }
         if authenticationRequired { return activity.title }
-        if cachedHistoryDate != nil, error != nil {
-            return "同步失败 · 已显示本地历史"
-        }
+        if cachedHistoryDate != nil, error != nil { return "同步失败 · 已显示本地历史" }
         if hasPendingSend { return notice ?? "暂未确认送达 · 已保留文字和附件" }
         if uncertain { return notice ?? "回复状态尚未确认，不会重复发送" }
         return error ?? activity.title
     }
-
     var activity: ChatActivity {
         if authenticationRequired { return .needsLogin }
         if stopping { return .stopping }
@@ -1288,10 +1044,7 @@ final class NativeChatModel: ObservableObject {
         if reconnecting { return .reconnecting }
         if reconciling { return .verifying }
         if syncing { return .syncing }
-        if uncertain || recoveryRecordsUnreadable ||
-            pendingSend != nil || (activeTurnRecovery != nil && !running) {
-            return .needsVerification
-        }
+        if uncertain || recoveryRecordsUnreadable || pendingSend != nil || (activeTurnRecovery != nil && !running) { return .needsVerification }
         if readOnly { return .readOnly }
         if case .streaming(let connected) = streamActivity {
             if !connected { return .connecting }
@@ -1306,51 +1059,47 @@ final class NativeChatModel: ObservableObject {
         if error != nil { return .failed }
         return .ready
     }
-
     let displayScope: String
-
-    init(sessionID:String,api:NativeChatService,draftStore:ChatDraftStore? = nil,
-         historyStore:ChatHistoryStore? = nil, displayScope:String = "") {
+    init(sessionID: String, api: NativeChatService, draftStore: ChatDraftStore? = nil, historyStore: ChatHistoryStore? = nil, displayScope: String = "") {
         self.sessionID = sessionID
         self.api = api
+        self.serverFIFOAdmissionVerified =
+            api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
         self.draftStore = draftStore
         self.historyStore = historyStore
         self.displayScope = displayScope
         if api.supportsReasoningEffort {
             requestedReasoningEffort = ReasoningEffortPolicy.validated(
-                UserDefaults.standard.string(forKey:
-                    ReasoningEffortPolicy.preferenceKey(scope: displayScope, sessionID: sessionID)))
+                UserDefaults.standard.string(forKey: ReasoningEffortPolicy.preferenceKey(scope: displayScope, sessionID: sessionID)))
         }
         let loadedDraft = draftStore?.loadDraftResult()
         self.draft = loadedDraft?.value ?? ""
         if let issue = loadedDraft?.result.failure {
             draftRecoveryUnreadable = true
             localRecordIssues[.draft] = LocalDataIssue(kind: .draft, failure: issue, observedAt: Date())
-            recordRuntimeLog(.warning, "local-store",
-                "persistence degraded kind=draft reason=\(issue.rawValue)")
+            recordRuntimeLog(.warning, "local-store", "persistence degraded kind=draft reason=\(issue.rawValue)")
         }
         restoreArchivedRunReplies()
-        let restored = messageOutbox.restoreDurably(
-            from: draftStore, userPaused: draftStore?.loadQueueUserPaused() ?? false)
+        let restored = messageOutbox.restoreDurably(from: draftStore, userPaused: draftStore?.loadQueueUserPaused() ?? false)
         if let pending = restored.restoredPending {
-            let acceptedOwnsPending = messageOutbox.acceptedReceipt.map { receipt in
-                receipt.submissionKey == pending.submissionKey &&
-                    (receipt.pendingSendID == pending.id ||
-                     (pending.queuedTurnID != nil &&
-                      receipt.queuedTurnID == pending.queuedTurnID))
-            } ?? false
+            let acceptedOwnsPending =
+                messageOutbox.acceptedReceipt.map { receipt in
+                    receipt.submissionKey == pending.submissionKey
+                        && (receipt.pendingSendID == pending.id || (pending.queuedTurnID != nil && receipt.queuedTurnID == pending.queuedTurnID))
+                } ?? false
             if pending.hiddenFromTranscript != true && !acceptedOwnsPending {
-                buffer.messages = [ChatMessage(id: pending.id, role: "user", content: pending.text,
-                    timestamp: pending.createdAt, sourceIndex: nil,
-                    attachmentPaths: pending.attachments.map(\.path), delivery: .unconfirmed)]
+                buffer.messages = [
+                    ChatMessage(
+                        id: pending.id, role: "user", content: pending.text, timestamp: pending.createdAt, sourceIndex: nil, attachmentPaths: pending.attachments.map(\.path),
+                        delivery: .unconfirmed)
+                ]
                 transcript = buffer
             }
             notice = "上次消息尚未确认送达，不会自动重发。"
         }
         if restored.pendingUnreadable {
             pendingRecoveryUnreadable = true
-            localRecordIssues[.pendingSend] = LocalDataIssue(
-                kind: .queue, failure: restored.result.failure ?? .corruptFile, observedAt: Date())
+            localRecordIssues[.pendingSend] = LocalDataIssue(kind: .queue, failure: restored.result.failure ?? .corruptFile, observedAt: Date())
         }
         if let receipt = restored.restoredAccepted {
             if let outcome = receipt.terminalStatus {
@@ -1358,15 +1107,12 @@ final class NativeChatModel: ObservableObject {
             } else {
                 observedRun.observe(.unknown(runID: receipt.runID))
             }
-            if restored.restoredPending == nil {
-                notice = "正在恢复上次回复，不会重复发送消息。"
-            }
+            if restored.restoredPending == nil { notice = "正在恢复上次回复，不会重复发送消息。" }
         }
         if restored.acceptedUnreadable {
             activeRecoveryUnreadable = true
             observedRun.observe(.unknown(runID: activeTurnRecovery?.runID))
-            localRecordIssues[.activeRun] = LocalDataIssue(
-                kind: .runRecovery, failure: restored.result.failure ?? .corruptFile, observedAt: Date())
+            localRecordIssues[.activeRun] = LocalDataIssue(kind: .runRecovery, failure: restored.result.failure ?? .corruptFile, observedAt: Date())
         }
         if !restored.result.succeeded && !restored.pendingUnreadable && !restored.acceptedUnreadable {
             queueRecoveryUnreadable = true
@@ -1374,10 +1120,9 @@ final class NativeChatModel: ObservableObject {
             pauseQueueForRecovery()
             recordLocalWrite(restored.result, kind: .queue)
         }
-        if pendingSend == nil, activeTurnRecovery == nil,
-           let data = draftStore?.loadRunOutcome().value,
-           let record = try? JSONDecoder().decode(RunFinalizedRecord.self, from: data),
-           record.scope == displayScope, record.sessionID == sessionID {
+        if pendingSend == nil, activeTurnRecovery == nil, let data = draftStore?.loadRunOutcome().value,
+            let record = try? JSONDecoder().decode(RunFinalizedRecord.self, from: data), record.scope == displayScope, record.sessionID == sessionID
+        {
             lastFinalizedRecord = record
         }
         if let store = draftStore, store.supportsProtectedOutboxAttachments {
@@ -1386,45 +1131,26 @@ final class NativeChatModel: ObservableObject {
                 pauseQueueForRecovery()
             } else {
                 let result = messageOutbox.reconcileAttachmentStages(sessionID: sessionID, to: store)
-                if !result.succeeded && messageOutbox.stageCleanupBlocksNetworkMutation {
-                    pauseQueueForRecovery()
-                }
+                if !result.succeeded && messageOutbox.stageCleanupBlocksNetworkMutation { pauseQueueForRecovery() }
             }
         }
     }
-
-    func recordLocalWrite(_ result: LocalStoreWriteResult?,
-                          kind: LocalDataKind, observedAt: Date = Date()) {
+    func recordLocalWrite(_ result: LocalStoreWriteResult?, kind: LocalDataKind, observedAt: Date = Date()) {
         recordLocalWrite(result, record: .primary(for: kind), observedAt: observedAt)
     }
-
-    func recordLocalWrite(_ result: LocalStoreWriteResult?, record: LocalDataRecord,
-                          observedAt: Date = Date()) {
+    func recordLocalWrite(_ result: LocalStoreWriteResult?, record: LocalDataRecord, observedAt: Date = Date()) {
         guard let failure = result?.failure else { return }
         recordLocalIssue(record, failure: failure, observedAt: observedAt)
         if record == .queuedTurns { queueSaveFailed = true }
-        recordRuntimeLog(.warning, "local-store",
-            "persistence degraded record=\(record.rawValue) reason=\(failure.rawValue)")
+        recordRuntimeLog(.warning, "local-store", "persistence degraded record=\(record.rawValue) reason=\(failure.rawValue)")
     }
-
-    func recordLocalIssue(_ record: LocalDataRecord, failure: LocalStoreWriteFailure,
-                          observedAt: Date = Date()) {
-        localRecordIssues[record] = LocalDataIssue(
-            kind: record.kind, failure: failure, observedAt: observedAt)
+    func recordLocalIssue(_ record: LocalDataRecord, failure: LocalStoreWriteFailure, observedAt: Date = Date()) {
+        localRecordIssues[record] = LocalDataIssue(kind: record.kind, failure: failure, observedAt: observedAt)
     }
-
     func recordVerifiedLocalRetry(_ result: LocalStoreWriteResult, kind: LocalDataKind) {
-        if result.succeeded {
-            recordSuccessfulLocalWrite(kind: kind)
-        } else {
-            recordLocalWrite(result, kind: kind)
-        }
+        if result.succeeded { recordSuccessfulLocalWrite(kind: kind) } else { recordLocalWrite(result, kind: kind) }
     }
-
-    func recordSuccessfulLocalWrite(kind: LocalDataKind) {
-        recordSuccessfulLocalWrite(record: .primary(for: kind))
-    }
-
+    func recordSuccessfulLocalWrite(kind: LocalDataKind) { recordSuccessfulLocalWrite(record: .primary(for: kind)) }
     func recordSuccessfulLocalWrite(record: LocalDataRecord) {
         if record == .draft && draftRecoveryUnreadable { return }
         if record == .queuedTurns && queueRecoveryUnreadable { return }
@@ -1433,7 +1159,6 @@ final class NativeChatModel: ObservableObject {
         if localRecordIssues[record] != nil { localRecordIssues.removeValue(forKey: record) }
         if record == .queuedTurns { queueSaveFailed = false }
     }
-
     func restoreUnreadableDraft() -> LocalStoreWriteResult {
         guard draftRecoveryUnreadable, !runtimeRetired, let draftStore else { return .failed(.corruptFile) }
         let loaded = draftStore.loadDraftResult()
@@ -1446,7 +1171,6 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .draft)
         return .ok
     }
-
     func abandonUnreadableDraft() -> LocalStoreWriteResult {
         guard draftRecoveryUnreadable, !runtimeRetired, let draftStore else { return .failed(.corruptFile) }
         let result = draftStore.save("")
@@ -1459,9 +1183,7 @@ final class NativeChatModel: ObservableObject {
         recordSuccessfulLocalWrite(record: .draft)
         return .ok
     }
-
-    @discardableResult
-    func retryLocalMigration() -> LocalStoreWriteResult {
+    @discardableResult func retryLocalMigration() -> LocalStoreWriteResult {
         guard !recoveryRecordsUnreadable else { return .failed(.corruptFile) }
         guard let draftStore else { return .ok }
         let results = draftStore.retryMigration()
@@ -1469,31 +1191,20 @@ final class NativeChatModel: ObservableObject {
         if !results.queue.succeeded { recordLocalWrite(results.queue, kind: .queue) }
         return results.draft.succeeded ? results.queue : results.draft
     }
-
-    @discardableResult
-    func validateLocalData() -> LocalStoreWriteResult {
-        guard restoreUnreadableRecoveryRecords() else {
-            return .failed(.corruptFile)
-        }
+    @discardableResult func validateLocalData() -> LocalStoreWriteResult {
+        guard restoreUnreadableRecoveryRecords() else { return .failed(.corruptFile) }
         guard let draftStore else { return .ok }
         let migration = draftStore.retryMigration()
         let checks: [(LocalDataRecord, LocalStoreWriteResult)] = [
-            (.draft, migration.draft), (.queuedTurns, migration.queue),
-            (.pendingSend, draftStore.loadPending().result),
-            (.activeRun, draftStore.loadActiveRun().result),
-            (.attachmentDraft, draftStore.loadAttachmentDraft().result),
-            (.runOutcome, draftStore.loadRunOutcome().result)
+            (.draft, migration.draft), (.queuedTurns, migration.queue), (.pendingSend, draftStore.loadPending().result), (.activeRun, draftStore.loadActiveRun().result),
+            (.attachmentDraft, draftStore.loadAttachmentDraft().result), (.runOutcome, draftStore.loadRunOutcome().result),
         ]
-        for (record, result) in checks where !result.succeeded {
-            recordLocalWrite(result, record: record)
-        }
+        for (record, result) in checks where !result.succeeded { recordLocalWrite(result, record: record) }
         let result = checks.first(where: { !$0.1.succeeded })?.1 ?? .ok
         return result
     }
 }
-
-@MainActor
-final class ConversationRuntimeRegistry {
+@MainActor final class ConversationRuntimeRegistry {
     struct Key: Hashable {
         let instanceID: String
         let accountScope: String
@@ -1507,7 +1218,6 @@ final class ConversationRuntimeRegistry {
     }
     private var access: UInt64 = 0
     private var entries: [Key: Entry] = [:]
-
     func claim(_ key: Key, presentation: UUID, make: () -> NativeChatModel) -> NativeChatModel {
         access &+= 1
         if var entry = entries[key] {
@@ -1523,11 +1233,9 @@ final class ConversationRuntimeRegistry {
             return entry.model
         }
         let model = make()
-        entries[key] = Entry(model: model, presentation: presentation,
-            lastPresentation: presentation, access: access)
+        entries[key] = Entry(model: model, presentation: presentation, lastPresentation: presentation, access: access)
         return model
     }
-
     func restoreForRecovery(_ key: Key, make: () -> NativeChatModel) -> NativeChatModel? {
         guard entries[key] == nil else { return nil }
         access &+= 1
@@ -1535,88 +1243,49 @@ final class ConversationRuntimeRegistry {
         model.recoveryOnly = true
         model.setRecoveryPresentationVisible(false)
         model.pauseQueueForRecovery()
-        entries[key] = Entry(model: model, presentation: nil,
-            lastPresentation: UUID(), access: access)
+        entries[key] = Entry(model: model, presentation: nil, lastPresentation: UUID(), access: access)
         return model
     }
-
-    func owns(_ key: Key, presentation: UUID) -> Bool {
-        entries[key]?.presentation == presentation
-    }
-
+    func owns(_ key: Key, presentation: UUID) -> Bool { entries[key]?.presentation == presentation }
     func contains(_ key: Key) -> Bool { entries[key] != nil }
     func contains(_ key: Key, model: NativeChatModel) -> Bool { entries[key]?.model === model }
-    func mayWriteDraft(_ key: Key, presentation: UUID) -> Bool {
-        entries[key]?.lastPresentation == presentation
-    }
-
+    func mayWriteDraft(_ key: Key, presentation: UUID) -> Bool { entries[key]?.lastPresentation == presentation }
     func reattach(_ key: Key, presentation: UUID, model: NativeChatModel) -> Bool {
-        guard var entry = entries[key], entry.model === model,
-              entry.lastPresentation == presentation else { return false }
+        guard var entry = entries[key], entry.model === model, entry.lastPresentation == presentation else { return false }
         entry.presentation = presentation
         entries[key] = entry
         model.setRecoveryPresentationVisible(true)
         return true
     }
-
-    var all: [(Key, NativeChatModel)] {
-        entries.map { ($0.key, $0.value.model) }
-    }
-
+    var all: [(Key, NativeChatModel)] { entries.map { ($0.key, $0.value.model) } }
     func detach(_ key: Key, presentation: UUID) {
         guard var entry = entries[key], entry.presentation == presentation else { return }
         entry.presentation = nil
         entries[key] = entry
         entry.model.setRecoveryPresentationVisible(false)
     }
-
-    var detached: [(Key, NativeChatModel)] {
-        entries.compactMap { key, entry in
-            entry.presentation == nil ? (key, entry.model) : nil
-        }
-    }
-
-    func pruneDetached(excluding current: Key?, limit: Int = 4,
-                       onHandoff: (Key, NativeChatModel) -> Void = { _, _ in }) {
-        let eligible = entries.filter { key, entry in
-            key != current && entry.presentation == nil
-        }
-        for (key, entry) in eligible where !entry.model.hasUnsettledRuntime {
-            retire(key)
-        }
-        let remaining = entries.filter { key, entry in
-            key != current && entry.presentation == nil
-        }
+    var detached: [(Key, NativeChatModel)] { entries.compactMap { key, entry in entry.presentation == nil ? (key, entry.model) : nil } }
+    func pruneDetached(excluding current: Key?, limit: Int = 4, onHandoff: (Key, NativeChatModel) -> Void = { _, _ in }) {
+        let eligible = entries.filter { key, entry in key != current && entry.presentation == nil }
+        for (key, entry) in eligible where !entry.model.hasUnsettledRuntime { retire(key) }
+        let remaining = entries.filter { key, entry in key != current && entry.presentation == nil }
         let excess = max(0, remaining.count - limit)
         let evictable = remaining.filter { _, entry in
             let model = entry.model
-            return !model.submitting && !model.sendingWhileRunning && !model.approving &&
-                !model.clarifying && !model.stopping && model.localPersistenceIssue == nil &&
-                !model.queuePersistenceFailed && !model.runRecoveryNoticeShown &&
-                (model.activeTurnRecovery != nil || model.pendingSend != nil)
+            return !model.submitting && !model.sendingWhileRunning && !model.approving && !model.clarifying && !model.stopping && model.localPersistenceIssue == nil
+                && !model.queuePersistenceFailed && !model.runRecoveryNoticeShown && (model.activeTurnRecovery != nil || model.pendingSend != nil)
         }.sorted { $0.value.access < $1.value.access }
         for (key, entry) in evictable.prefix(excess) {
             onHandoff(key, entry.model)
             retire(key)
         }
     }
-
-    func suspendAll() {
-        for entry in entries.values { entry.model.disconnect() }
-    }
-
-    func retire(_ key: Key) {
-        entries.removeValue(forKey: key)?.model.retireRuntime()
-    }
-
+    func suspendAll() { for entry in entries.values { entry.model.disconnect() } }
+    func retire(_ key: Key) { entries.removeValue(forKey: key)?.model.retireRuntime() }
     func retireScope(instanceID: String, accountScope: String? = nil) {
-        let keys = entries.keys.filter { key in
-            key.instanceID == instanceID &&
-                (accountScope == nil || key.accountScope == accountScope)
-        }
+        let keys = entries.keys.filter { key in key.instanceID == instanceID && (accountScope == nil || key.accountScope == accountScope) }
         for key in keys { retire(key) }
     }
-
     func detachScope(instanceID: String, accountScope: String) {
         for key in Array(entries.keys) where key.instanceID == instanceID && key.accountScope == accountScope {
             guard var entry = entries[key] else { continue }
@@ -1625,14 +1294,12 @@ final class ConversationRuntimeRegistry {
             entry.model.setRecoveryPresentationVisible(false)
         }
     }
-
     func retireAll() {
         let old = Array(entries.values)
         entries.removeAll()
         for entry in old { entry.model.retireRuntime() }
     }
 }
-
 struct RunRecoveryCheckpoint: Codable, Sendable {
     let version: Int
     let scope: String
@@ -1644,62 +1311,48 @@ struct RunRecoveryCheckpoint: Codable, Sendable {
     let projection: ChatTranscript
     let approvals: [ChatPendingApproval]
     let clarifies: [ChatPendingClarify]
-
-    func resumeProjection(scope: String, sessionID: String,
-                          receipt: ActiveTurnRecovery, snapshot: ChatSnapshot) -> ChatTranscript? {
-        guard version == 1, self.scope == scope, self.sessionID == sessionID,
-              self.receipt == receipt, receipt.terminalStatus == nil,
-              snapshot.sessionID == sessionID, !snapshot.readOnly,
-              snapshot.activeRunEvidence == .active(receipt.runID),
-              projection.canResume(at: cursor), olderOffset >= 0 else { return nil }
+    func resumeProjection(scope: String, sessionID: String, receipt: ActiveTurnRecovery, snapshot: ChatSnapshot) -> ChatTranscript? {
+        guard version == 1, self.scope == scope, self.sessionID == sessionID, self.receipt == receipt, receipt.terminalStatus == nil, snapshot.sessionID == sessionID,
+            !snapshot.readOnly, snapshot.activeRunEvidence == .active(receipt.runID), projection.canResume(at: cursor), olderOffset >= 0
+        else { return nil }
         guard let historyEnd else {
             let base = projection.messages.filter { $0.sourceIndex != nil }
             guard snapshot.messages == base else { return nil }
-            let toolsByID = Dictionary(projection.tools.map { ($0.id, $0) },
-                                       uniquingKeysWith: { first, _ in first })
+            let toolsByID = Dictionary(projection.tools.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             guard snapshot.tools.allSatisfy({ toolsByID[$0.id] == $0 }) else { return nil }
             return projection
         }
-        guard historyEnd >= 0, historyEnd < Int.max,
-              snapshot.rawMessageEndIndex >= historyEnd,
-              snapshot.rawMessageEndIndex <= historyEnd + 1 else { return nil }
+        guard historyEnd >= 0, historyEnd < Int.max, snapshot.rawMessageEndIndex >= historyEnd, snapshot.rawMessageEndIndex <= historyEnd + 1 else { return nil }
         var result = projection
-        var messageIndexByID = Dictionary(
-            result.messages.enumerated().map { ($0.element.id, $0.offset) },
-            uniquingKeysWith: { first, _ in first })
+        var messageIndexByID = Dictionary(result.messages.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         for row in snapshot.messages {
             if let index = messageIndexByID[row.id] {
                 let existing = result.messages[index]
-                guard existing.role == row.role, existing.content == row.content,
-                      existing.sourceIndex == row.sourceIndex,
-                      existing.attachmentPaths == row.attachmentPaths else { return nil }
+                guard existing.role == row.role, existing.content == row.content, existing.sourceIndex == row.sourceIndex, existing.attachmentPaths == row.attachmentPaths else {
+                    return nil
+                }
             } else {
-                guard row.sourceIndex == historyEnd, row.role == "user",
-                      row.content == receipt.text, Set(row.attachmentPaths) == receipt.attachmentPaths,
-                      let index = result.messages.lastIndex(where: {
-                        $0.role == "user" && $0.sourceIndex == nil && $0.delivery == .accepted &&
-                        $0.content == receipt.text && Set($0.attachmentPaths) == receipt.attachmentPaths
-                      }) else { return nil }
+                guard row.sourceIndex == historyEnd, row.role == "user", row.content == receipt.text, Set(row.attachmentPaths) == receipt.attachmentPaths,
+                    let index = result.messages.lastIndex(where: {
+                        $0.role == "user" && $0.sourceIndex == nil && $0.delivery == .accepted && $0.content == receipt.text && Set($0.attachmentPaths) == receipt.attachmentPaths
+                    })
+                else { return nil }
                 let previousID = result.messages[index].id
                 result.messages[index] = row
                 messageIndexByID.removeValue(forKey: previousID)
                 messageIndexByID[row.id] = index
-                for toolIndex in result.tools.indices where result.tools[toolIndex].afterMessageID == previousID {
-                    result.tools[toolIndex].afterMessageID = row.id
-                }
+                for toolIndex in result.tools.indices where result.tools[toolIndex].afterMessageID == previousID { result.tools[toolIndex].afterMessageID = row.id }
             }
         }
-        let toolsByID = Dictionary(result.tools.map { ($0.id, $0) },
-                                   uniquingKeysWith: { first, _ in first })
+        let toolsByID = Dictionary(result.tools.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for tool in snapshot.tools {
-            guard let existing = toolsByID[tool.id],
-                  existing.done == tool.done, existing.isError == tool.isError,
-                  existing.result == tool.result, existing.args == tool.args else { return nil }
+            guard let existing = toolsByID[tool.id], existing.done == tool.done, existing.isError == tool.isError, existing.result == tool.result, existing.args == tool.args else {
+                return nil
+            }
         }
         return result
     }
 }
-
 struct RunFinalizedRecord: Codable, Equatable {
     let scope: String
     let sessionID: String

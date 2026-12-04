@@ -8,31 +8,25 @@ extension NativeChatView {
         ZStack {
             StableChatScrollView(
                 snapshot: ChatListSnapshot(
-                    items: items, itemsStamp: timeline.itemsStamp, states: cellStates, actionsEnabled: model.canSend && !app.sessionActionBusy, capabilities: objects.gateway.capabilities, status: model.presentationState, olderOffset: model.olderOffset,
+                    items: items, itemsStamp: timeline.itemsStamp, states: cellStates, actionsEnabled: model.canAcceptMessage && !app.sessionActionBusy, capabilities: objects.gateway.capabilities, status: model.presentationState, olderOffset: model.olderOffset,
                     loadingOlder: isLoadingOlder, canLoadOlder: model.canLoadOlderHistory && !isLoadingOlder, olderLimitReached: model.olderLimitReached, dynamicTypeSize: dynamicTypeSize, colorScheme: colorScheme, focusedRowID: activeFindRowID ?? attachmentHighlight,
                     findQuery: showFind ? findQuery : "", findOrdinal: activeFindRowID.flatMap { findOrdinal(for: $0) }, canResendPending: model.canResendPending, pendingMessageID: model.pendingSend?.id,
                     pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting), isGenerating: model.running, command: scrollCommand,
                 row: { item in
                     AnyView(
                         ChatRowCell(
-                            item: item, actionsEnabled: model.canSend && !app.sessionActionBusy, capabilities: objects.gateway.capabilities, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID, attachmentAuthorization: objects.gateway.attachmentPreviewAuthorization,
+                            item: item, actionsEnabled: model.canAcceptMessage && !app.sessionActionBusy, capabilities: objects.gateway.capabilities, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID, attachmentAuthorization: objects.gateway.attachmentPreviewAuthorization,
                             placeholderScope: displayScope, imageRatios: imageRatios, imageRatioScope: displayScope, onAction: forkAction, onCopyReply: { id in copy(ChatTimeline.replyText(endingAt: id, messages: model.transcript.messages), label: "已复制已加载的回复") },
                             onCopyProcess: { id in copy(ChatTimeline.replyProcessText(endingAt: id, messages: model.transcript.messages), label: "已复制整轮过程") }, onShareReply: { id in shareReply(endingAt: id) }, onQuote: { message in quote(message) },
                             onOpenReader: { message in
                                 guard ChatReaderPresentationPolicy.canPresent(isStreaming: item.isStreaming, text: ChatTimeline.replyText(endingAt: message.id, messages: model.transcript.messages)) else { return }
                                 let anchor = ChatTimeline.replyAnchor(for: message.id, messages: model.transcript.messages)
                                 showPanel(.reader(model.transcript.messages.first { $0.id == anchor } ?? message))
-                            }, onCopy: { text, label in copy(text, label: label) }, state: cellStateBinding(for: item.id), findQuery: showFind ? findQuery : "", activeFindOrdinal: findOrdinal(for: item.id), canResendPending: model.canResendPending,
-                            pendingMessageID: model.pendingSend?.id, pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting,
-                            onResendPending: { id in
-                                Task {
-                                    guard model.pendingSend?.id == id else { return }
-                                    _ = await model.resendPending()
-                                }
-                            },
-                            onDiscardPending: { id in
-                                guard model.pendingSend?.id == id else { return }
-                                model.discardPending()
+                            }, onCopy: { text, label in copy(text, label: label) }, state: cellStateBinding(for: item.id),
+                            findQuery: showFind ? findQuery : "", activeFindOrdinal: findOrdinal(for: item.id),
+                            failedPendingID: model.pendingAbsent ? model.pendingSend?.id : nil,
+                            onShowDeliveryDetails: { _ in
+                                showPanel(item.row.delivery == .queued ? .queue : .deliveryDetails)
                             }
                         ).overlay { if item.id == activeFindRowID || item.id == attachmentHighlight { RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.accent.opacity(0.6), lineWidth: 2).padding(.horizontal, 8).allowsHitTesting(false) } }.tint(AppTheme.accent).environment(
                             \.colorScheme, colorScheme))
@@ -149,7 +143,7 @@ extension NativeChatView {
         }.padding(.trailing, 14).padding(.bottom, 4).frame(maxWidth: .infinity, alignment: .trailing).frame(height: 48, alignment: .bottom).animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: scroll.hasUnreadContent).transition(.opacity)
     }
     private func forkAction(_ message: ChatMessage, regenerate: Bool) {
-        guard model.canSend, !app.sessionActionBusy else { return }
+        guard model.canAcceptMessage, !app.sessionActionBusy else { return }
         do {
             let plan = try regenerate ? MessageForkPlan.regenerate(messageID: message.id, messages: model.transcript.messages) : MessageForkPlan.edit(messageID: message.id, messages: model.transcript.messages)
             Task { await app.forkMessage(plan, from: sessionID) }

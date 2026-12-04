@@ -116,6 +116,10 @@ extension NativeChatView {
             }.task { await app.loadModels() }
         case .usage: ContextUsageView(usage: model.transcript.usage, contextStatus: model.transcript.contextStatus)
         case .queue: ChatQueueManager(model: model, onNewConversation: { dismissPanel(then: .newSession) }, editor: objects.queueEditor).presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        case .deliveryDetails:
+            NavigationStack {
+                OutboxDeliveryDetails(model: model, onNewConversation: { dismissPanel(then: .newSession) })
+            }.presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         case .navigation:
             ChatNavigationView(
                 nodes: ChatTimeline.navigationNodes(items: items, messages: model.transcript.messages, limit: 300), canLoadOlder: model.olderOffset > 0 && !model.loading && !model.running && !model.reconciling && model.cachedHistoryDate == nil && !model.olderLimitReached,
@@ -130,31 +134,6 @@ extension NativeChatView {
             ChatConversationInfo(
                 model: model, title: currentTitle, instance: app.active.name, modelLabel: modelLabel, baseURL: objects.gateway.attachmentBaseURL, sessionID: sessionID, scope: displayScope, authorization: objects.gateway.attachmentPreviewAuthorization, ratios: imageRatios,
                 canExportFullHistory: canFetchFullExport, onPanel: showPanel, onFind: { dismissPanel(then: .find) }, onExport: { dismissPanel(then: .export(fullHistory: $0)) })
-        }
-    }
-
-    var taskSummary: ChatTaskSummary {
-        let queue = ChatQueueStatus(turns: model.queuedTurns)
-        let presentation = model.presentationState
-        return ChatTaskSummary(
-            activity: presentation.title, progressing: presentation.showsProgress, queued: queue.waiting, submitting: queue.submitting, uncertain: queue.uncertain, accepted: queue.accepted, needsVerification: presentation.needsVerification, hasError: presentation.hasError,
-            storageIssue: model.localPersistenceIssue != nil || model.queuePersistenceFailed || model.outboxStorageNeedsAttention)
-    }
-
-    @ViewBuilder var taskSummaryBar: some View {
-        let summary = taskSummary
-        if summary.needsActionBar && !showsNoticeBar && model.pendingApproval == nil {
-            Button {
-                showPanel(summary.kind == .queued ? .queue : .task)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: summary.kind == .attention ? "exclamationmark.circle" : "waveform").foregroundStyle(summary.kind == .attention ? AppTheme.warning : AppTheme.accent)
-                    Text(summary.title).font(.caption.weight(.medium)).lineLimit(2)
-                    if let detail = summary.detail { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.up").font(.caption2)
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).padding(.horizontal, AppTheme.pageInset).accessibilityElement(children: .combine).accessibilityHint(summary.kind == .queued ? "打开消息队列" : "查看当前会话状态")
         }
     }
 }

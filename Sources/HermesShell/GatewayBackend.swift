@@ -15,24 +15,30 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private let runStore: GatewayRunStore
     private let historyReader = GatewayHistoryReader()
     private let requests: GatewayRequests
+    private let gatewayDataPath: String
 
     var supportsReasoningEffort: Bool { true }
     var carriesRunSubmissionIdentity: Bool { true }
-
-    private let gatewayDataPath: String
+    var attachmentBaseURL: URL { gatewayBaseURL }
+    var attachmentAuthorization: AttachmentAuthorization { .bearer(apiKey) }
+    var attachmentPreviewAuthorization: AttachmentAuthorization { attachmentAuthorization }
+    var capabilities: BackendCapabilities { .gateway }
+    var runRecoveryUnavailable: Bool { runStore.persistenceFailed }
+    var separatesRunAndHistory: Bool { true }
+    static let runsChanged = Notification.Name("Hermes.gatewayRunsChanged")
 
     private var failedRunProbes: [String: Int] = [:]
     private var notFoundProbes: [String: Int] = [:]
     private var nextRunProbeAt: [String: TimeInterval] = [:]
+    private var runProbeTask: Task<Void, Never>?
     private static let maxFailedRunProbes = 5
-    private var cachedRunRecoveryCapabilities: RunRecoveryCapabilities?
-    private var cachedRunRecoveryCapabilitiesAt: TimeInterval?
-    private static let runRecoveryCapabilityCacheLifetime: TimeInterval = 300
+    private static let liveRunStatuses: Set<String> = [
+        "queued", "started", "running", "waiting_for_approval",
+        "waiting_for_clarification", "stopping",
+    ]
 
     private enum RunStatusLookup {
-        case document(RunStatusDocument)
-        case notFound
-        case unavailable
+        case document(RunStatusDocument), notFound, unavailable
     }
 
     private struct RunStatusDocument {
@@ -53,19 +59,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         }
 
         var terminalOutcome: RunTerminalStatus? { RunTerminalStatus(rawValue: status) }
-
-        var terminalOutput: String? {
-            guard let output = root["output"] as? String, !output.isEmpty else { return nil }
-            return output
-        }
-
         var pendingControls: GatewayPendingControlSnapshot? {
             GatewayDecode.pendingControlSnapshot(from: root)
         }
-
+        var terminalOutput: String? {
+            (root["output"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
         var isCanonicalUnknown: Bool {
-            guard let admissionID,
-                  !admissionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            guard let admissionID, !admissionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let executionGeneration, executionGeneration >= 0 else { return false }
             return true
         }
@@ -76,14 +77,12 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
          runStore: GatewayRunStore? = nil) {
         self.gatewayBaseURL = gatewayBaseURL
         self.apiKey = apiKey
-        self.requests = GatewayRequests(baseURL: gatewayBaseURL, apiKey: apiKey)
+        requests = GatewayRequests(baseURL: gatewayBaseURL, apiKey: apiKey)
         self.transport = transport ?? GatewayURLTransport()
         self.runStore = runStore ?? GatewayRunStore(scope: recoveryScope,
             protectedOutputRoot: LocalDataFileStore.defaultRoot)
         self.gatewayDataPath = gatewayDataPath.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-
-    // MARK: - 传输
 
     private func perform(_ request: URLRequest) async throws -> Data {
         try await successfulResponse(request).data
@@ -92,22 +91,21 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private func successfulResponse(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
         let (data, http) = try await transport.data(for: request)
         guard (200...299).contains(http.statusCode) else {
-            let message = Self.errorMessage(from: data)
-                ?? String(data: data, encoding: .utf8) ?? ""
-            throw APIError.http(http.statusCode, message)
+            throw APIError.http(http.statusCode, Self.errorMessage(from: data)
+                ?? String(data: data, encoding: .utf8) ?? "")
         }
         return (data, http.statusCode)
     }
 
     private static func errorMessage(from data: Data) -> String? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
         if let error = root["error"] as? [String: Any] {
             return (error["message"] as? String) ?? (error["code"] as? String)
         }
         return root["error"] as? String
     }
-
-    // MARK: - 认证
 
     func authStatus() async throws -> AuthStatus {
         var request = try requests.sessions(limit: 1)
@@ -115,9 +113,12 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         do {
             let (_, http) = try await transport.data(for: request)
             switch http.statusCode {
-            case 200...299: return AuthStatus(authEnabled: true, loggedIn: true, passwordAuthEnabled: false)
-            case 401, 403: return AuthStatus(authEnabled: true, loggedIn: false, passwordAuthEnabled: false)
-            default: throw APIError.http(http.statusCode, "网关连通性检查失败")
+            case 200...299:
+                return AuthStatus(authEnabled: true, loggedIn: true, passwordAuthEnabled: false)
+            case 401, 403:
+                return AuthStatus(authEnabled: true, loggedIn: false, passwordAuthEnabled: false)
+            default:
+                throw APIError.http(http.statusCode, "网关连通性检查失败")
             }
         } catch let error as URLError where error.code == .userAuthenticationRequired {
             return AuthStatus(authEnabled: true, loggedIn: false, passwordAuthEnabled: false)
@@ -129,10 +130,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         return false
     }
 
-    var attachmentBaseURL: URL { gatewayBaseURL }
-    var attachmentAuthorization: AttachmentAuthorization { .bearer(apiKey) }
-    var attachmentPreviewAuthorization: AttachmentAuthorization { attachmentAuthorization }
-
     func uploadAttachment(_ request: URLRequest,
                           onProgress: (@Sendable (AttachmentTransferProgress) -> Void)? = nil) async throws -> Data {
         guard let endpoint = request.url,
@@ -140,7 +137,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
               endpoint.scheme?.lowercased() == scheme,
               endpoint.host?.lowercased() == gatewayBaseURL.host?.lowercased(),
               (endpoint.port ?? (scheme == "https" ? 443 : 80))
-                  == (gatewayBaseURL.port ?? (scheme == "https" ? 443 : 80)),
+                == (gatewayBaseURL.port ?? (scheme == "https" ? 443 : 80)),
               endpoint.path == gatewayBaseURL.appendingPathComponent("v1/files").path,
               endpoint.user == nil, endpoint.password == nil,
               endpoint.query == nil, endpoint.fragment == nil,
@@ -152,42 +149,33 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         authorized.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         let (data, http) = try await transport.uploadData(for: authorized, onProgress: onProgress)
         guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 404 {
-                throw APIError.http(501, "当前网关不支持上传附件。")
-            }
+            if http.statusCode == 404 { throw APIError.http(501, "当前网关不支持上传附件。") }
             throw APIError.http(http.statusCode, Self.errorMessage(from: data) ?? "附件上传失败")
         }
         return data
     }
 
-    func uploadOutboxAttachment(sessionID: String, name: String, mime: String, bytes: Data) async throws -> ChatAttachmentPayload {
+    func uploadOutboxAttachment(sessionID: String, name: String, mime: String,
+                                bytes: Data) async throws -> ChatAttachmentPayload {
         let multipart = try await Task.detached(priority: .userInitiated) {
             try AttachmentMultipart(sessionID: sessionID, filename: name, mime: mime, data: bytes)
         }.value
         try Task.checkCancellation()
         let request = try multipart.request(baseURL: gatewayBaseURL, authorization: attachmentAuthorization)
-        return try ChatAttachmentPayload(uploaded: UploadedAttachment(data: await uploadAttachment(request, onProgress: nil)))
+        return try ChatAttachmentPayload(uploaded: UploadedAttachment(
+            data: await uploadAttachment(request, onProgress: nil)))
     }
-
-    var capabilities: BackendCapabilities { .gateway }
-
-    var runRecoveryUnavailable: Bool { runStore.persistenceFailed }
-
-    // MARK: - 会话
 
     func sessions() async throws -> [SessionSummary] {
         let decoded = try await GatewaySessionReader.all(requests: requests, load: perform)
         let knownRuns = runStore.runIDs(for: decoded.map(\.sessionId))
         scheduleRunProbes(knownRuns: knownRuns)
         return decoded.map { row in
-            var copy = row
-            copy.isStreaming = knownRuns[row.sessionId] != nil
-            return copy
+            var row = row
+            row.isStreaming = knownRuns[row.sessionId] != nil
+            return row
         }
     }
-
-    static let runsChanged = Notification.Name("Hermes.gatewayRunsChanged")
-    private var runProbeTask: Task<Void, Never>?
 
     private func scheduleRunProbes(knownRuns: [String: String]) {
         guard runProbeTask == nil, !knownRuns.isEmpty else { return }
@@ -214,78 +202,62 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             }
         }
     }
+
     func createSession(title: String?, model: String?) async throws -> String {
-        let data = try await perform(try requests.createSession(title: title, model: model))
-        return try decodeSessionID(data)
+        try decodeSessionID(await perform(requests.createSession(title: title, model: model)))
     }
 
     func renameSession(sessionID: String, title: String) async throws {
-        _ = try await perform(try requests.patchSession(sessionID: sessionID, title: title,
-                                                       pinned: nil, archived: nil))
+        _ = try await perform(requests.patchSession(
+            sessionID: sessionID, title: title, pinned: nil, archived: nil))
     }
 
     func setSessionPinned(sessionID: String, pinned: Bool) async throws {
-        _ = try await perform(try requests.patchSession(sessionID: sessionID, title: nil,
-                                                       pinned: pinned, archived: nil))
+        _ = try await perform(requests.patchSession(
+            sessionID: sessionID, title: nil, pinned: pinned, archived: nil))
     }
 
     func setSessionArchived(sessionID: String, archived: Bool) async throws {
-        if archived { throw APIError.http(501, "当前网关不提供归档列表，暂不能在 App 内归档；请在支持归档管理的终端操作。") }
-        _ = try await perform(try requests.patchSession(sessionID: sessionID, title: nil,
-                                                       pinned: nil, archived: archived))
+        if archived {
+            throw APIError.http(501, "当前网关不提供归档列表，暂不能在 App 内归档；请在支持归档管理的终端操作。")
+        }
+        _ = try await perform(requests.patchSession(
+            sessionID: sessionID, title: nil, pinned: nil, archived: archived))
     }
 
     func deleteSession(sessionID: String) async throws {
-        _ = try await perform(try requests.deleteSession(sessionID: sessionID))
-        runStore.discardTerminal(sessionID: sessionID)
-        if let runID = runStore.runID(for: sessionID) {
-            runStore.finish(runID: runID)
-            clearFailedRunProbes(runID: runID)
-        }
+        _ = try await perform(requests.deleteSession(sessionID: sessionID))
+        runStore.forgetSession(sessionID: sessionID)
     }
 
     func forkSession(sessionID: String, keepCount: Int?) async throws -> String {
         guard keepCount == nil else {
             throw APIError.http(501, "当前网关只支持复制完整会话，不能从指定消息处分支。未创建分支，也未发送消息。")
         }
-        let data = try await perform(try requests.fork(sessionID: sessionID, keepCount: nil))
-        return try decodeSessionID(data)
+        return try decodeSessionID(await perform(requests.fork(sessionID: sessionID, keepCount: nil)))
     }
 
     private func decodeSessionID(_ data: Data) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let session = root["session"] as? [String: Any],
-              let id = session["id"] as? String, !id.isEmpty else {
-            throw APIError.badResponse
-        }
+              let id = session["id"] as? String, !id.isEmpty else { throw APIError.badResponse }
         return id
     }
 
     func setSessionModel(sessionID: String, model: String, provider: String?) async throws {
-        _ = try await perform(try requests.setModel(sessionID: sessionID, model: model, provider: provider))
+        _ = try await perform(requests.setModel(
+            sessionID: sessionID, model: model, provider: provider))
     }
-
-    // MARK: - 聊天轮次
 
     func readHistoryPage(sessionID: String, before: Int?) async throws -> ChatSnapshot {
         let window = try await historyReader.read(sessionID: sessionID, before: before,
-                                                   requests: requests, load: perform)
+                                                  requests: requests, load: perform)
         return try GatewayDecode.snapshot(window.data, offset: window.offset,
-                                          activeRunID: nil, requestedSessionID: sessionID,
-                                          runStatusUnknown: true)
+            requestedSessionID: sessionID, runStatusUnknown: true)
     }
 
-    var separatesRunAndHistory: Bool { true }
-
     func verifiesServerFIFOAdmission() async -> Bool {
-        do {
-            guard let capabilities = try await admissionRunRecoveryCapabilities() else { return false }
-            return capabilities.unknownResolutionSupported &&
-                capabilities.idempotencySupported &&
-                capabilities.durableStatusRetentionSeconds != nil
-        } catch {
-            return false
-        }
+        carriesRunSubmissionIdentity && separatesRunAndHistory
     }
 
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
@@ -293,11 +265,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         let page = try await readHistoryPage(sessionID: sessionID, before: before)
         return try ChatSnapshot(page: page, run: run)
     }
-
-    private static let liveRunStatuses: Set<String> = [
-        "queued", "started", "running", "waiting_for_approval",
-        "waiting_for_clarification", "stopping"
-    ]
 
     private func lookupRunStatus(sessionID: String, runID: String) async throws -> RunStatusLookup {
         let data: Data
@@ -323,49 +290,49 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private func applyRunStatus(_ document: RunStatusDocument, sessionID: String, runID: String,
                                 adoptingLiveRun: Bool,
                                 includeControls: Bool) -> (ActiveRunProbe, SessionRunEvidence) {
-        let status = document.status
-        switch status {
-        case "unknown" where document.isCanonicalUnknown:
+        if document.status == "unknown", document.isCanonicalUnknown {
             clearFailedRunProbes(runID: runID)
-            return (.unknown, Self.unknownEvidence(sessionID, runID: runID, status: status))
-        case _ where Self.liveRunStatuses.contains(status):
+            return (.unknown, Self.evidence(sessionID, .unknown,
+                runID: runID, status: document.status))
+        }
+        if Self.liveRunStatuses.contains(document.status) {
             clearFailedRunProbes(runID: runID)
             if adoptingLiveRun {
                 if runStore.runID(for: sessionID) == nil {
                     runStore.remember(runID: runID, sessionID: sessionID)
                 } else if runStore.runID(for: sessionID) != runID {
-                    return (.unknown, Self.unknownEvidence(sessionID, runID: runID, status: status))
+                    return (.unknown, Self.evidence(sessionID, .unknown,
+                        runID: runID, status: document.status))
                 }
             }
             let controls = includeControls
                 ? document.pendingControls ?? (
-                    status == "waiting_for_approval" || status == "waiting_for_clarification"
-                        ? GatewayPendingControlSnapshot(frames: [], hasIncompleteControl: true)
-                        : nil)
+                    document.status == "waiting_for_approval" ||
+                    document.status == "waiting_for_clarification"
+                        ? GatewayPendingControlSnapshot(frames: [], hasIncompleteControl: true) : nil)
                 : nil
             return (adoptingLiveRun ? .alive : .unresolved,
-                    Self.activeEvidence(sessionID, runID: runID, controls: controls, status: status))
-        case "completed", "failed", "cancelled", "interrupted":
+                Self.evidence(sessionID, .active(runID), controls: controls, status: document.status))
+        }
+        if ["completed", "failed", "cancelled", "interrupted"].contains(document.status) {
             clearFailedRunProbes(runID: runID)
             guard let terminal = document.terminalOutcome,
-                  runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
-                                          output: document.terminalOutput) else {
-                return (.unknown, Self.unknownEvidence(sessionID, runID: runID))
+                  runStore.recordTerminal(runID: runID, sessionID: sessionID,
+                                          outcome: terminal, output: document.terminalOutput) else {
+                return (.unknown, Self.evidence(sessionID, .unknown, runID: runID))
             }
-            return (.terminal(terminal), Self.absentEvidence(sessionID, status: status))
-        default:
-            _ = recordProbeFailure(runID: runID)
-            return (.unknown, Self.unknownEvidence(sessionID, runID: runID))
+            return (.terminal(terminal), Self.evidence(sessionID, .absent, status: document.status))
         }
+        _ = recordProbeFailure(runID: runID)
+        return (.unknown, Self.evidence(sessionID, .unknown, runID: runID))
     }
 
     private func verifyUnresolvedRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
-        guard case .document(let document) = try await lookupRunStatus(sessionID: sessionID, runID: runID) else {
-            return .unresolved
-        }
+        guard case .document(let document) = try await lookupRunStatus(
+            sessionID: sessionID, runID: runID) else { return .unresolved }
         if let terminal = document.terminalOutcome {
             return runStore.recordTerminal(runID: runID, sessionID: sessionID, outcome: terminal,
-                                           output: document.terminalOutput) ? .terminal(terminal) : .unknown
+                output: document.terminalOutput) ? .terminal(terminal) : .unknown
         }
         if Self.liveRunStatuses.contains(document.status) {
             clearFailedRunProbes(runID: runID)
@@ -412,9 +379,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func settleHistoryContent(sessionID: String, runID: String,
                               proof: HistoryContentSettlement) -> Bool {
-        guard runStore.settleHistoryContent(sessionID: sessionID, runID: runID, proof: proof) else {
-            return false
-        }
+        guard runStore.settleHistoryContent(
+            sessionID: sessionID, runID: runID, proof: proof) else { return false }
         clearFailedRunProbes(runID: runID)
         return true
     }
@@ -427,15 +393,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             guard let document = RunStatusDocument(data: data, runID: runID, sessionID: sessionID),
                   document.terminalOutcome != nil,
                   runStore.releaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
-            clearFailedRunProbes(runID: runID)
-            return true
         } catch let error as APIError {
-            guard case .http(let code, _) = error, code == 404 else { throw error }
+            guard case .http(404, _) = error else { throw error }
             try Task.checkCancellation()
             guard runStore.releaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
-            clearFailedRunProbes(runID: runID)
-            return true
         }
+        clearFailedRunProbes(runID: runID)
+        return true
     }
 
     func restoreVerifiedRunTerminal(sessionID: String, runID: String, outcome: RunTerminalStatus) {
@@ -449,24 +413,19 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     func runTerminalOutput(sessionID: String, runID: String) -> String? {
         runStore.terminalOutput(sessionID: sessionID, runID: runID)
     }
-
     func retireTerminalOutput(sessionID: String, runID: String) {
         runStore.retireTerminalOutput(sessionID: sessionID, runID: runID)
     }
-
     func verifiedTerminalOutcome(sessionID: String, runID: String) -> RunTerminalStatus? {
         runStore.terminalOutcome(sessionID: sessionID, runID: runID)
     }
-
     func settledTerminalRunID(sessionID: String) -> String? {
         runStore.settledRunID(sessionID: sessionID)
     }
 
     func probeActiveRun(sessionID: String, runID: String) async throws -> ActiveRunProbe {
         if runStore.wasUserReleased(sessionID: sessionID, runID: runID) ||
-            runStore.wasHistorySettled(sessionID: sessionID, runID: runID) {
-            return .unknown
-        }
+            runStore.wasHistorySettled(sessionID: sessionID, runID: runID) { return .unknown }
         if let terminal = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
             return .terminal(terminal)
         }
@@ -475,12 +434,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 return .unresolved
             }
             let result = try await verifyUnresolvedRun(sessionID: sessionID, runID: runID)
-            if case .terminal = result { clearFailedRunProbes(runID: runID) }
-            else { nextRunProbeAt[runID] = Date().timeIntervalSince1970 + 20 }
+            if case .terminal = result {
+                clearFailedRunProbes(runID: runID)
+            } else {
+                nextRunProbeAt[runID] = Date().timeIntervalSince1970 + 20
+            }
             return result
         }
-        let now = Date().timeIntervalSince1970
-        if let retryAt = nextRunProbeAt[runID], now < retryAt {
+        if let retryAt = nextRunProbeAt[runID], Date().timeIntervalSince1970 < retryAt {
             return .unknown
         }
         let document: RunStatusDocument
@@ -493,37 +454,21 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             document = value
         }
         guard !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
-              !runStore.wasHistorySettled(sessionID: sessionID, runID: runID) else {
-            return .unknown
-        }
-        if runStore.unresolvedRunID(for: sessionID) == runID {
-            return .unresolved
-        }
+              !runStore.wasHistorySettled(sessionID: sessionID, runID: runID) else { return .unknown }
+        if runStore.unresolvedRunID(for: sessionID) == runID { return .unresolved }
         if let settled = runStore.terminalOutcome(sessionID: sessionID, runID: runID) {
             return .terminal(settled)
         }
         return applyRunStatus(document, sessionID: sessionID, runID: runID,
-                              adoptingLiveRun: true, includeControls: false).0
+            adoptingLiveRun: true, includeControls: false).0
     }
 
     func runRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
-        try await loadRunRecoveryCapabilities(useCache: false)
+        try await loadRunRecoveryCapabilities()
     }
 
-    private func admissionRunRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
-        try await loadRunRecoveryCapabilities(useCache: true)
-    }
-
-    private func loadRunRecoveryCapabilities(useCache: Bool) async throws -> RunRecoveryCapabilities? {
-        let now = ProcessInfo.processInfo.systemUptime
-        if useCache, let cachedRunRecoveryCapabilitiesAt,
-           now - cachedRunRecoveryCapabilitiesAt < Self.runRecoveryCapabilityCacheLifetime {
-            return cachedRunRecoveryCapabilities
-        }
-        struct Endpoint: Decodable {
-            let method: String
-            let path: String
-        }
+    private func loadRunRecoveryCapabilities() async throws -> RunRecoveryCapabilities? {
+        struct Endpoint: Decodable { let method: String; let path: String }
         struct Idempotency: Decodable {
             let supported: Bool
             let durable: Bool
@@ -539,22 +484,17 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 run_unknown_resolution = try? fields.decode(Bool.self, forKey: .run_unknown_resolution)
             }
         }
-        struct Document: Decodable {
-            let features: Features
-            let endpoints: [String: Endpoint]
-        }
+        struct Document: Decodable { let features: Features; let endpoints: [String: Endpoint] }
         do {
             let data = try await perform(requests.advertisedCapabilities())
             try Task.checkCancellation()
-            guard let doc = try? JSONDecoder().decode(Document.self, from: data) else {
-                cachedRunRecoveryCapabilities = nil
-                cachedRunRecoveryCapabilitiesAt = now
+            guard let document = try? JSONDecoder().decode(Document.self, from: data) else {
                 return nil
             }
             func route(_ name: String, _ method: String, _ path: String) -> Bool {
-                doc.endpoints[name]?.method == method && doc.endpoints[name]?.path == path
+                document.endpoints[name]?.method == method && document.endpoints[name]?.path == path
             }
-            let feature = doc.features.runs_idempotency
+            let feature = document.features.runs_idempotency
             let supported = feature?.supported == true &&
                 route("runs", "POST", "/v1/runs") &&
                 route("run_status", "GET", "/v1/runs/{run_id}")
@@ -562,131 +502,125 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                 (feature?.retention_seconds ?? 0) > 0 ? feature?.retention_seconds : nil
             let capabilities = RunRecoveryCapabilities(idempotencySupported: supported,
                 durableStatusRetentionSeconds: retention,
-                unknownResolutionSupported: doc.features.run_unknown_resolution == true &&
+                unknownResolutionSupported: document.features.run_unknown_resolution == true &&
                     route("run_unknown_resolution", "POST", "/v1/runs/{run_id}/resolve-unknown"))
-            cachedRunRecoveryCapabilities = capabilities
-            cachedRunRecoveryCapabilitiesAt = now
             return capabilities
         } catch let error as APIError {
-            if case .http(let code, _) = error, code == 404 || code == 501 {
-                cachedRunRecoveryCapabilities = nil
-                cachedRunRecoveryCapabilitiesAt = now
-                return nil
+            let unsupported: Bool
+            if case .http(let code, _) = error {
+                unsupported = code == 404 || code == 501
+            } else {
+                unsupported = false
             }
-            cachedRunRecoveryCapabilitiesAt = nil
-            cachedRunRecoveryCapabilities = nil
-            throw error
-        } catch {
-            cachedRunRecoveryCapabilitiesAt = nil
-            cachedRunRecoveryCapabilities = nil
+            if unsupported { return nil }
             throw error
         }
     }
 
     func unknownRunResolutionOffer(sessionID: String, runID: String) async throws -> UnknownRunResolutionOffer? {
-        guard runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else { return nil }
+        guard runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else {
+            return nil
+        }
         do {
             guard try await runRecoveryCapabilities()?.unknownResolutionSupported == true,
-                  runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else { return nil }
+                  runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else {
+                return nil
+            }
             try Task.checkCancellation()
             let statusData = try await perform(requests.runStatus(runID: runID))
             try Task.checkCancellation()
             guard let document = RunStatusDocument(data: statusData, runID: runID, sessionID: sessionID),
-                  document.status == "unknown",
-                  let admission = document.admissionID,
+                  document.status == "unknown", let admission = document.admissionID,
                   !admission.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let generation = document.executionGeneration, generation >= 0,
-                  runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else { return nil }
+                  runStore.ownsUnknownResolutionCandidate(sessionID: sessionID, runID: runID) else {
+                return nil
+            }
             return UnknownRunResolutionOffer(sessionID: sessionID, runID: runID,
                 admissionID: admission, executionGeneration: generation)
         } catch let error as APIError {
-            if case .http(let code, _) = error, code == 404 { return nil }
+            if case .http(404, _) = error { return nil }
             throw error
         }
     }
 
     func resolveUnknownRun(_ offer: UnknownRunResolutionOffer) async throws -> ActiveRunProbe {
-        guard try await unknownRunResolutionOffer(sessionID: offer.sessionID, runID: offer.runID) == offer,
-              runStore.ownsUnknownResolutionCandidate(sessionID: offer.sessionID, runID: offer.runID) else { return .unknown }
+        guard try await unknownRunResolutionOffer(
+            sessionID: offer.sessionID, runID: offer.runID) == offer,
+              runStore.ownsUnknownResolutionCandidate(
+                sessionID: offer.sessionID, runID: offer.runID) else { return .unknown }
         try Task.checkCancellation()
         _ = try await perform(requests.resolveUnknownRun(runID: offer.runID,
             admissionID: offer.admissionID, executionGeneration: offer.executionGeneration))
         try Task.checkCancellation()
         let data = try await perform(requests.runStatus(runID: offer.runID))
-        guard let document = RunStatusDocument(data: data, runID: offer.runID, sessionID: offer.sessionID),
+        guard let document = RunStatusDocument(
+            data: data, runID: offer.runID, sessionID: offer.sessionID),
               document.admissionID == offer.admissionID,
               let outcome = document.terminalOutcome,
-              runStore.ownsUnknownResolutionCandidate(sessionID: offer.sessionID, runID: offer.runID),
-              runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID, outcome: outcome,
-                                      output: document.terminalOutput) else { return .unknown }
+              runStore.ownsUnknownResolutionCandidate(
+                sessionID: offer.sessionID, runID: offer.runID),
+              runStore.recordTerminal(runID: offer.runID, sessionID: offer.sessionID,
+                  outcome: outcome, output: document.terminalOutput) else { return .unknown }
         clearFailedRunProbes(runID: offer.runID)
         return .terminal(outcome)
     }
 
     func fetchSessionRunEvidence(sessionID: String) async throws -> SessionRunEvidence {
         if runStore.settledHistoryRunID(sessionID: sessionID) != nil {
-            return Self.absentEvidence(sessionID, status: "history-settled")
+            return Self.evidence(sessionID, .absent, status: "history-settled")
         }
         guard let runID = runStore.runID(for: sessionID) else {
             guard let unresolvedID = runStore.unresolvedRunID(for: sessionID) else {
-                return Self.absentEvidence(sessionID)
+                return Self.evidence(sessionID, .absent)
             }
             if let terminal = runStore.terminalOutcome(sessionID: sessionID, runID: unresolvedID),
                runStore.recordTerminal(runID: unresolvedID, sessionID: sessionID, outcome: terminal) {
-                return Self.absentEvidence(sessionID)
+                return Self.evidence(sessionID, .absent)
             }
             if let retryAt = nextRunProbeAt[unresolvedID], Date().timeIntervalSince1970 < retryAt {
-                return Self.unknownEvidence(sessionID, runID: unresolvedID)
+                return Self.evidence(sessionID, .unknown, runID: unresolvedID)
             }
             let proof = try await verifyUnresolvedRun(sessionID: sessionID, runID: unresolvedID)
             if case .terminal = proof, runStore.runID(for: sessionID) == nil,
                runStore.unresolvedRunID(for: sessionID) == nil {
                 clearFailedRunProbes(runID: unresolvedID)
-                return Self.absentEvidence(sessionID)
+                return Self.evidence(sessionID, .absent)
             }
             if proof == .alive {
-                return Self.activeEvidence(sessionID, runID: unresolvedID, status: "running")
+                return Self.evidence(sessionID, .active(unresolvedID), status: "running")
             }
             nextRunProbeAt[unresolvedID] = Date().timeIntervalSince1970 + 20
-            return Self.unknownEvidence(sessionID, runID: runStore.unresolvedRunID(for: sessionID))
+            return Self.evidence(sessionID, .unknown,
+                runID: runStore.unresolvedRunID(for: sessionID))
         }
-        if let retryAt = nextRunProbeAt[runID],
-           Date().timeIntervalSince1970 < retryAt {
-            return Self.unknownEvidence(sessionID, runID: runID)
+        if let retryAt = nextRunProbeAt[runID], Date().timeIntervalSince1970 < retryAt {
+            return Self.evidence(sessionID, .unknown, runID: runID)
         }
         let document: RunStatusDocument
         switch try await lookupRunStatus(sessionID: sessionID, runID: runID) {
         case .notFound:
             _ = recordRunNotFound(runID: runID, sessionID: sessionID)
-            return Self.unknownEvidence(sessionID, runID: runID)
+            return Self.evidence(sessionID, .unknown, runID: runID)
         case .unavailable:
             _ = recordProbeFailure(runID: runID)
-            return Self.unknownEvidence(sessionID, runID: runID)
+            return Self.evidence(sessionID, .unknown, runID: runID)
         case .document(let value):
             document = value
         }
         guard runStore.runID(for: sessionID) == runID else {
-            return Self.unknownEvidence(sessionID, runID: runID)
+            return Self.evidence(sessionID, .unknown, runID: runID)
         }
         return applyRunStatus(document, sessionID: sessionID, runID: runID,
-                              adoptingLiveRun: false, includeControls: true).1
+            adoptingLiveRun: false, includeControls: true).1
     }
 
-    private static func absentEvidence(_ sessionID: String, status: String? = nil) -> SessionRunEvidence {
-        SessionRunEvidence(sessionID: sessionID, evidence: .absent, pendingControls: nil, serverStatus: status)
-    }
-
-    private static func unknownEvidence(_ sessionID: String, runID: String? = nil,
-                                        status: String? = nil) -> SessionRunEvidence {
-        SessionRunEvidence(sessionID: sessionID, evidence: .unknown, pendingControls: nil,
-                           unavailableRunID: runID, serverStatus: status)
-    }
-
-    private static func activeEvidence(_ sessionID: String, runID: String,
-                                       controls: GatewayPendingControlSnapshot? = nil,
-                                       status: String? = nil) -> SessionRunEvidence {
-        SessionRunEvidence(sessionID: sessionID, evidence: .active(runID),
-                           pendingControls: controls, serverStatus: status)
+    private static func evidence(_ sessionID: String, _ kind: ActiveRunEvidence,
+                                 runID: String? = nil,
+                                 controls: GatewayPendingControlSnapshot? = nil,
+                                 status: String? = nil) -> SessionRunEvidence {
+        SessionRunEvidence(sessionID: sessionID, evidence: kind, pendingControls: controls,
+            unavailableRunID: kind == .unknown ? runID : nil, serverStatus: status)
     }
 
     private func clearFailedRunProbes(runID: String) {
@@ -709,8 +643,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         failedRunProbes[runID] = failures
         if failures >= Self.maxFailedRunProbes {
             let exponent = min(5, failures - Self.maxFailedRunProbes)
-            nextRunProbeAt[runID] = Date().timeIntervalSince1970
-                + Double(min(60, 2 << exponent))
+            nextRunProbeAt[runID] = Date().timeIntervalSince1970 + Double(min(60, 2 << exponent))
         }
         return .unknown
     }
@@ -729,18 +662,20 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                          attachments: [ChatAttachmentPayload],
                          reasoningEffort: String?) async throws -> String {
         try await startNativeTurn(sessionID: sessionID, text: text, attachments: attachments,
-                                  reasoningEffort: reasoningEffort, submissionKey: RunSubmissionIdentity.make())
+            reasoningEffort: reasoningEffort, submissionKey: RunSubmissionIdentity.make())
     }
 
     func startNativeTurn(sessionID: String, text: String,
                          attachments: [ChatAttachmentPayload], reasoningEffort: String?,
                          submissionKey: String?) async throws -> String {
-        let body = inputText(text: text, attachments: attachments)
-        let response = try await successfulResponse(try requests.startRun(
-            sessionID: sessionID, text: body, model: nil, provider: nil,
-            reasoningEffort: reasoningEffort, submissionKey: submissionKey ?? RunSubmissionIdentity.make()))
+        let key = submissionKey ?? RunSubmissionIdentity.make()
+        let response = try await successfulResponse(requests.startRun(
+            sessionID: sessionID, text: inputText(text: text, attachments: attachments),
+            model: nil, provider: nil, reasoningEffort: reasoningEffort,
+            submissionKey: key))
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
-        indexAcceptedRun(receipt.runID, sessionID: sessionID)
+        indexAcceptedRun(receipt.runID, sessionID: sessionID,
+                         submissionKey: key)
         return receipt.runID
     }
 
@@ -750,8 +685,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt {
         guard let result = try await submitAdmittedRequest(sessionID: sessionID, text: text,
             attachments: attachments, reasoningEffort: reasoningEffort,
-            submissionKey: submissionKey, requireFIFO: false, replayingSince: replayingSince,
-            isCurrent: isCurrent) else {
+            submissionKey: submissionKey, requireFIFO: false,
+            replayingSince: replayingSince, isCurrent: isCurrent) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
         return result
@@ -772,27 +707,17 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         guard let key = submissionKey, RunSubmissionIdentity.valid(key) else {
             throw NativeChatServiceError.submissionIdentityUnsupported
         }
-        let before: RunRecoveryCapabilities?
         if let replayingSince {
             guard attachments.allSatisfy({
                 !$0.path.contains(GatewayAttachmentPaths.webuiMarker)
             }) else { throw NativeChatServiceError.replayUnavailable }
-            before = try await runRecoveryCapabilities()
+            let capabilities = try await runRecoveryCapabilities()
             let age = Date().timeIntervalSince1970 - replayingSince
-            guard let before, before.idempotencySupported,
-                  let retention = before.durableStatusRetentionSeconds,
+            guard let capabilities, capabilities.idempotencySupported,
+                  let retention = capabilities.durableStatusRetentionSeconds,
                   age >= 0, age + 300 < Double(retention) else {
                 throw NativeChatServiceError.replayUnavailable
             }
-        } else if requireFIFO {
-            before = try? await admissionRunRecoveryCapabilities()
-        } else {
-            before = nil
-        }
-        if requireFIFO {
-            guard let before, before.unknownResolutionSupported,
-                  before.idempotencySupported,
-                  before.durableStatusRetentionSeconds != nil else { return nil }
         }
         guard isCurrent(), !Task.isCancelled else {
             if requireFIFO { return nil }
@@ -816,32 +741,31 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             }
             let elapsed = ProcessInfo.processInfo.systemUptime - started
             guard elapsed >= 0, elapsed + 300 < Double(retention),
-                  isCurrent(), !Task.isCancelled else {
-                throw originalFailure
-            }
+                  isCurrent(), !Task.isCancelled else { throw originalFailure }
             response = try await successfulResponse(request)
         }
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
         if !requireFIFO {
-            indexAcceptedRun(receipt.runID, sessionID: sessionID)
+            indexAcceptedRun(receipt.runID, sessionID: sessionID,
+                             submissionKey: key)
         }
         return receipt
     }
 
     func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
         guard !runID.isEmpty, !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
-              runStore.runID(for: sessionID).map({ $0 == runID }) ?? true,
-              runStore.unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else { return false }
+              runStore.sessionID(owning: runID).map({ $0 == sessionID }) ?? true else {
+            return false
+        }
         if runStore.runID(for: sessionID) == runID ||
             runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
-        runStore.remember(runID: runID, sessionID: sessionID)
+        runStore.rememberQueued(runID: runID, sessionID: sessionID)
         return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
     }
 
     func definitivelyRefusedSubmission(after error: Error) -> Bool {
         guard case APIError.http(let status, _) = error else { return false }
-        return status == 400 || status == 401 || status == 403 || status == 404 ||
-            status == 409 || status == 413 || status == 422 || status == 429
+        return [400, 401, 403, 404, 409, 413, 422, 429].contains(status)
     }
 
     private func decodeAcceptedRun(_ response: (data: Data, statusCode: Int),
@@ -872,36 +796,34 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private static func canReplayIdempotentSubmission(after error: Error) -> Bool {
         if error is CancellationError { return false }
         if let urlError = error as? URLError {
-            switch urlError.code {
-            case .timedOut, .networkConnectionLost, .notConnectedToInternet,
-                 .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
-                 .secureConnectionFailed, .cannotLoadFromNetwork:
-                return true
-            default:
-                return false
-            }
+            return [.timedOut, .networkConnectionLost, .notConnectedToInternet,
+                    .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+                    .secureConnectionFailed, .cannotLoadFromNetwork].contains(urlError.code)
         }
         guard let apiError = error as? APIError else { return false }
         switch apiError {
-        case .badResponse:
-            return true
-        case .http(let status, _):
-            return status == 408 || status == 425 || status == 429 || (500...599).contains(status)
+        case .badResponse: return true
+        case .http(let status, _): return status == 408 || status == 425 || status == 429 ||
+            (500...599).contains(status)
         }
     }
 
-    private func indexAcceptedRun(_ runID: String, sessionID: String) {
-        runStore.restoreAcceptedRunIdentity(sessionID: sessionID, runID: runID)
+    private func indexAcceptedRun(_ runID: String, sessionID: String,
+                                  submissionKey: String? = nil) {
+        runStore.restoreAcceptedRunIdentity(
+            sessionID: sessionID,
+            runID: runID,
+            submissionKey: submissionKey
+        )
         clearFailedRunProbes(runID: runID)
     }
 
     private func inputText(text: String, attachments: [ChatAttachmentPayload]) -> String {
         guard !attachments.isEmpty else { return text }
-        let lines = attachments.map { attachment -> String in
-            let path = GatewayAttachmentPaths.rewrite(attachment.path, gatewayDataPath: gatewayDataPath)
-            return "[file: \(attachment.name) (\(path))]"
-        }
-            .joined(separator: "\n")
+        let lines = attachments.map {
+            let path = GatewayAttachmentPaths.rewrite($0.path, gatewayDataPath: gatewayDataPath)
+            return "[file: \($0.name) (\(path))]"
+        }.joined(separator: "\n")
         let head = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return head.isEmpty ? lines : "\(head)\n\n\(lines)"
     }
@@ -909,7 +831,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     func stopNativeTurn(streamID: String) async throws {
         defer { clearFailedRunProbes(runID: streamID) }
         do {
-            _ = try await perform(try requests.stopRun(runID: streamID))
+            _ = try await perform(requests.stopRun(runID: streamID))
         } catch let error as APIError {
             if case .http(let code, _) = error, code == 404 || code == 409 {
                 throw ChatStopHTTPError.rejected(code)
@@ -919,11 +841,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func steerNativeTurn(sessionID: String, text: String) async throws -> String? {
-        guard let runID = runStore.runID(for: sessionID), !runID.isEmpty else {
-            return "not_running"
-        }
+        guard let runID = runStore.runID(for: sessionID), !runID.isEmpty else { return "not_running" }
         do {
-            _ = try await perform(try requests.steerRun(runID: runID, text: text))
+            _ = try await perform(requests.steerRun(runID: runID, text: text))
             return nil
         } catch let error as APIError {
             if case .http(409, _) = error { return "not_running" }
@@ -934,15 +854,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     func steerAdmittedNativeTurn(sessionID: String, runID: String,
                                  text: String) async throws -> AdmittedSteerResult {
         guard runStore.runID(for: sessionID) == runID else { return .refused }
-        let request = try requests.steerRun(runID: runID, text: text)
-        let (data, response) = try await transport.data(for: request)
+        let (data, response) = try await transport.data(
+            for: requests.steerRun(runID: runID, text: text))
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if response.statusCode == 409,
            let detail = root?["error"] as? [String: Any],
            let code = detail["code"] as? String,
-           ["run_not_accepting_steer", "steer_not_accepted"].contains(code) {
-            return .refused
-        }
+           ["run_not_accepting_steer", "steer_not_accepted"].contains(code) { return .refused }
         guard (200...299).contains(response.statusCode) else {
             throw APIError.http(response.statusCode, "补充指令提交失败")
         }
@@ -953,16 +871,14 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func approveNativeTurn(runID: String, choice: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {
-        try await submitRunControl(try requests.approveRun(
-            runID: runID, choice: choice, requestID: requestID,
-            executionGeneration: executionGeneration))
+        try await submitRunControl(requests.approveRun(runID: runID, choice: choice,
+            requestID: requestID, executionGeneration: executionGeneration))
     }
 
     func clarifyNativeTurn(runID: String, answer: String, requestID: String,
                            executionGeneration: Int) async throws -> String? {
-        try await submitRunControl(try requests.clarifyRun(
-            runID: runID, answer: answer, requestID: requestID,
-            executionGeneration: executionGeneration))
+        try await submitRunControl(requests.clarifyRun(runID: runID, answer: answer,
+            requestID: requestID, executionGeneration: executionGeneration))
     }
 
     private func submitRunControl(_ request: URLRequest) async throws -> String? {
@@ -980,31 +896,29 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func streamNativeTurn(streamID: String, lastEventID: String?,
                           onFrame: (SSEFrame) async throws -> Bool) async throws {
-        let request = try requests.runEvents(runID: streamID, lastEventID: lastEventID)
-        let terminalRawNames: Set<String> = [
-            "run.completed", "run.cancelled", "run.interrupted", "run.failed"
-        ]
+        let terminalNames: Set<String> = ["run.completed", "run.cancelled",
+            "run.interrupted", "run.failed"]
         let ownerSessionID = runStore.sessionID(owning: streamID)
-        try await transport.events(for: request) { frame in
+        try await transport.events(for: requests.runEvents(
+            runID: streamID, lastEventID: lastEventID)) { frame in
             let decoded = GatewayEventMap.transportFrame(frame)
             if let runID = decoded.runID, runID != streamID { return false }
             if let sessionID = decoded.sessionID {
                 guard let ownerSessionID, sessionID == ownerSessionID else { return false }
             }
-            let rawName = decoded.rawName
-            let mapped = decoded.mapped
-            for item in mapped {
-                if terminalRawNames.contains(rawName),
+            for item in decoded.mapped {
+                if terminalNames.contains(decoded.rawName),
                    let outcome = RunTerminalEvidence.outcome(of: item),
                    let sessionID = self.runStore.sessionID(owning: streamID),
                    sessionID == ownerSessionID,
-                   self.runStore.recordTerminal(runID: streamID, sessionID: sessionID, outcome: outcome,
-                                               output: decoded.terminalOutput) {
+                   self.runStore.recordTerminal(runID: streamID, sessionID: sessionID,
+                       outcome: outcome, output: decoded.terminalOutput) {
                     self.clearFailedRunProbes(runID: streamID)
                 }
                 if try await onFrame(item) { return true }
             }
-            if mapped.isEmpty, terminalRawNames.contains(rawName) || rawName == "error" {
+            if decoded.mapped.isEmpty,
+               terminalNames.contains(decoded.rawName) || decoded.rawName == "error" {
                 let synthetic = SSEFrame(event: "apperror",
                     data: #"{"message":"Invalid terminal event; status requires verification"}"#,
                     id: nil)
@@ -1014,8 +928,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         }
     }
 
-    // MARK: - Gateway model catalog
-
     func availableModels() async throws -> ModelCatalog {
         let data = try await perform(requests.modelOptions())
         guard GatewayModelCatalog.hasUsableModels(data) else {
@@ -1024,12 +936,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         return try GatewayModelCatalog.options(data)
     }
 
-    // MARK: - 搜索与归档（本地实现）
-
-
     func searchSessions(query: String) async throws -> SessionSearchResponse {
-        let all = try await sessions()
-        let rows = GatewaySessionFilter.search(all, query: query)
+        let rows = GatewaySessionFilter.search(try await sessions(), query: query)
         let hits = rows.map {
             SessionSearchHit(session: $0, matchType: "local",
                              preview: GatewaySessionFilter.snippet(for: $0, query: query))

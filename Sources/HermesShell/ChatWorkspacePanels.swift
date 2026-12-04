@@ -2,7 +2,7 @@ import Combine
 import SwiftUI
 
 enum ChatPanel: Identifiable {
-    case models, usage, queue, navigation, task, info
+    case models, usage, queue, deliveryDetails, navigation, task, info
     case attachments(Int)
     case reader(ChatMessage)
     case share(SharedTemporaryFile)
@@ -11,6 +11,7 @@ enum ChatPanel: Identifiable {
         case .models: return "models"
         case .usage: return "usage"
         case .queue: return "queue"
+        case .deliveryDetails: return "delivery-details"
         case .navigation: return "navigation"
         case .task: return "task"
         case .info: return "info"

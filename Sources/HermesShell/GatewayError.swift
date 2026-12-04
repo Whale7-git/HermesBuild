@@ -4,15 +4,11 @@ enum APIError: LocalizedError, HTTPStatusProviding {
     case badResponse
     case http(Int, String)
 
-    var httpStatusHint: Int? {
-        if case let .http(code, _) = self { return code }
-        return nil
-    }
+    var httpStatusHint: Int? { if case let .http(code, _) = self { code } else { nil } }
 
     var errorDescription: String? {
         switch self {
-        case .badResponse:
-            return "服务器响应异常"
+        case .badResponse: return "服务器响应异常"
         case let .http(code, _):
             switch code {
             case 401: return "登录已失效，请重新登录"
@@ -30,9 +26,7 @@ enum APIError: LocalizedError, HTTPStatusProviding {
 }
 
 extension APIError: HermesErrorPresentationProviding {
-    var userFacingMessage: String {
-        errorDescription ?? HermesErrorPresentation.serverFailure
-    }
+    var userFacingMessage: String { errorDescription ?? HermesErrorPresentation.serverFailure }
 
     var diagnosticCategory: String {
         switch self {

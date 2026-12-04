@@ -6,9 +6,7 @@ enum AttachmentCatalog {
         let role: String
         let timestamp: Double?
         let paths: [String]
-        var rowID: String { "m-" + id }
-    }
-
+        var rowID: String { "m-" + id }}
     static func entries(_ messages: [ChatMessage]) -> [Entry] {
         var seenMessages = Set<String>()
         return messages.reversed().compactMap { message in
@@ -16,9 +14,7 @@ enum AttachmentCatalog {
             var seenPaths = Set<String>()
             let paths = message.attachmentPaths.filter { !$0.isEmpty && seenPaths.insert($0).inserted }
             guard !paths.isEmpty else { return nil }
-            return Entry(id: message.id, role: message.role, timestamp: message.timestamp, paths: paths)
-        }
-    }
+            return Entry(id: message.id, role: message.role, timestamp: message.timestamp, paths: paths)}}
 }
 
 enum AttachmentGridPlan {
@@ -30,12 +26,6 @@ enum AttachmentMediaIndex {
     struct Candidate: Identifiable, Equatable {
         let rowID: String
         let path: String
-        var id: String { "\(rowID.utf8.count):\(rowID)\(path)" }
-    }
-
-    static func candidates(_ catalog: [AttachmentCatalog.Entry]) -> [Candidate] {
-        catalog.flatMap { entry in
-            entry.paths.map { Candidate(rowID: entry.rowID, path: $0) }
-        }
-    }
+        var id: String { "\(rowID.utf8.count):\(rowID)\(path)" }}
+    static func candidates(_ catalog: [AttachmentCatalog.Entry]) -> [Candidate] { catalog.flatMap { entry in entry.paths.map { Candidate(rowID: entry.rowID, path: $0) } } }
 }

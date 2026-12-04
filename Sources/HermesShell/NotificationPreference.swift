@@ -16,7 +16,6 @@ enum NotificationPreference {
     static var finished: Bool { flag(.finished, fallback: true) }
     static var recovery: Bool { flag(.recovery, fallback: true) }
     static var sound: Bool { flag(.sound, fallback: false) }
-    static var settings: TaskNotificationPlanner.Settings {
-        TaskNotificationPlanner.Settings(approvalEnabled: approval, clarifyEnabled: approval, finishedEnabled: finished, recoveryEnabled: recovery)
-    }
+    static var settings: TaskNotificationPlanner.Settings { TaskNotificationPlanner.Settings(
+        approvalEnabled: approval, clarifyEnabled: approval, finishedEnabled: finished, recoveryEnabled: recovery) }
 }

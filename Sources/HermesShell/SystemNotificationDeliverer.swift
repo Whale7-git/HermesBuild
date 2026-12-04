@@ -32,8 +32,7 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
         }
 
         let content = UNMutableNotificationContent()
-        content.title = Self.title(for: notification.kind)
-        content.body = Self.body(for: notification)
+        (content.title, content.body) = Self.copy(for: notification)
         if sound { content.sound = .default }
         content.userInfo = [
             Self.sessionIDKey: notification.sessionID,
@@ -50,8 +49,7 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
     func remove(identifier: String) async {
         guard !identifier.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
-        center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        center.removePendingNotificationRequests(withIdentifiers: [identifier]); center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
     static let sessionIDKey = "sessionID", instanceIDKey = "instanceID"
@@ -59,13 +57,9 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
     func authorizationStatus() async -> TaskNotificationAuthorization {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
-        switch settings.authorizationStatus {
-        case .notDetermined: return .notDetermined
-        case .denied: return .denied
-        case .authorized: return .authorized
-        case .provisional, .ephemeral: return .provisional
-        @unknown default: return .notDetermined
-        }
+        if settings.authorizationStatus == .provisional || settings.authorizationStatus == .ephemeral { return .provisional }
+        return settings.authorizationStatus == .denied ? .denied
+            : settings.authorizationStatus == .authorized ? .authorized : .notDetermined
     }
 
     func requestAuthorization() async -> TaskNotificationAuthorization {
@@ -91,25 +85,16 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
     // MARK: - 文案
 
-    private static func title(for kind: TaskNotification.Kind) -> String {
-        switch kind {
-        case .approvalPending: return "需要你确认"
-        case .clarifyPending: return "需要你补充信息"
-        case .runFinished: return "处理完成"
-        case .recoveryIssue: return "后台恢复需处理"
-        }
-    }
-
-    private static func body(for notification: TaskNotification) -> String {
+    private static func copy(for notification: TaskNotification) -> (title: String, body: String) {
         switch notification.kind {
         case .approvalPending:
-            return notification.sessionTitle + "：回复停在审批步骤"
+            return ("需要你确认", notification.sessionTitle + "：回复停在审批步骤")
         case .clarifyPending:
-            return notification.sessionTitle + "：回复在等你补充信息"
+            return ("需要你补充信息", notification.sessionTitle + "：回复在等你补充信息")
         case .runFinished:
-            return notification.sessionTitle + "：本轮已结束"
+            return ("处理完成", notification.sessionTitle + "：本轮已结束")
         case .recoveryIssue:
-            return notification.sessionTitle + "：检查恢复记录后继续"
+            return ("后台恢复需处理", notification.sessionTitle + "：检查恢复记录后继续")
         }
     }
 }

@@ -2,21 +2,9 @@ import SwiftUI
 import UIKit
 
 extension NativeChatView {
-    private var composerStatusMessage: String? {
-        if preparingAttachmentSend && !attachments.batch.items.isEmpty { return "正在保存消息与附件…" }
-        if model.draftRecoveryUnreadable { return "暂时无法读取草稿，请在本地数据中重试。" }
-        if model.queueRecoveryUnreadable { return "暂时无法保存新消息，请重新读取本地记录。" }
-        if model.authenticationRequired { return "新消息可先保存。重新连接后即可发送。" }
-        if model.stopping { return "正在停止回复，新消息可排队。" }
-        if model.activeTurnRecovery?.terminalStatus != nil && model.uncertain { return "回复已结束，正在补齐历史消息。" }
-        if model.unavailableRunStatusID != nil { return "上一条回复暂时失去连接，新消息可先保存。" }
-        if model.pendingDeliveryIsVerified { return "上一条已送达，正在等待回复状态。新消息可先保存。" }
-        if model.uncertain || model.recoveryRecordsUnreadable {
-            if model.syncing || model.loading || model.reconciling { return "正在同步消息，新消息可排队。" }
-            if model.canDeferOlderRunToServerFIFO { return "上一条结果仍待同步；新消息会按服务端顺序继续发送。" }
-            return "正在确认上一条消息，新消息会先保存在本机。"
-        }
-        if model.cachedHistoryDate != nil { return model.syncing ? "正在同步最新消息…" : "正在显示本地历史，新消息将在联网后发送。" }
+    private var composerBlockerMessage: String? {
+        if model.draftRecoveryUnreadable { return "草稿暂时无法读取，请在“发送与本地数据”中重试。" }
+        if model.queueRecoveryUnreadable { return "本地发送记录暂时无法读取，请在“发送与本地数据”中重试。" }
         return nil
     }
 
@@ -69,9 +57,9 @@ extension NativeChatView {
                         guard pendingHomeAttachmentIntent?.id == intent.id, app.currentSessionID == sessionID else { return }
                         pendingHomeAttachmentIntent = nil
                     }
-                ).padding(.top, 8)), readOnlyMessage: composerStatusMessage,
-            quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing && model.error == nil && !model.uncertain && !model.hasPendingSend && !model.authenticationRequired && !model.runRecoveryNoticeShown && model.localPersistenceIssue == nil
-                && !model.queuePersistenceFailed && !model.outboxStorageNeedsAttention, sendMode: Binding(get: { model.sendMode }, set: { model.sendMode = $0 }), contextPressure: ChatContextPressure(usage: model.transcript.usage),
+                ).padding(.top, 8)), readOnlyMessage: composerBlockerMessage,
+            quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing,
+            sendMode: Binding(get: { model.sendMode }, set: { model.sendMode = $0 }), contextPressure: ChatContextPressure(usage: model.transcript.usage),
             onShowContextUsage: {
                 composerFocused = false
                 showPanel(.usage)
