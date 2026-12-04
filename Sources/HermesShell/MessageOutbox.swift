@@ -332,11 +332,6 @@ struct MessageOutbox: Equatable {
         next[index].submittedAt = nil
         next[index].submissionKey = RunSubmissionIdentity.make()
         next[index].keyedReplayAttempts = nil
-        next[index].steerRunID = nil
-        next[index].acceptedRunID = nil
-        next[index].terminalStatus = nil
-        next[index].terminalAllowsEmptyReply = nil
-        next[index].commandAllowsEmptyReply = nil
         return .replacement(next)
     }
 
@@ -415,8 +410,6 @@ struct MessageOutbox: Equatable {
         if let index = indexOfRecord(for: receipt) {
             next[index].state = .sent
             next[index].acceptedRunID = receipt.runID
-            next[index].submissionKey = next[index].submissionKey ?? receipt.submissionKey
-            next[index].submittedAt = next[index].submittedAt ?? receipt.submittedAt
             next[index].historyEnd = receipt.historyEnd ?? next[index].historyEnd
             next[index].knownIDs = receipt.knownIDs
             next[index].terminalStatus = receipt.terminalStatus
@@ -543,39 +536,6 @@ struct MessageOutbox: Equatable {
         acceptedReceipt = nil
         let active = store?.saveActiveRun(nil) ?? .ok
         if !active.succeeded { markStorageFailure(active, pauseForRecovery: false) }
-        return active
-    }
-
-    /// Retain an accepted Run as evidence on its own message row, then release
-    /// the legacy session-level receipt. A later message may use a different
-    /// idempotency key while this Run remains independently observable. The
-    /// original POST is never replayed.
-    mutating func archiveAcceptedReceiptAsMessage(
-        _ receipt: ActiveTurnRecovery,
-        in store: ChatDraftStore?
-    ) -> LocalStoreWriteResult {
-        guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
-        var next = entries
-        if let index = indexOfRecord(for: receipt) {
-            next[index].state = .sent
-            next[index].acceptedRunID = receipt.runID
-            next[index].submissionKey = next[index].submissionKey ?? receipt.submissionKey
-            next[index].submittedAt = next[index].submittedAt ?? receipt.submittedAt
-            next[index].historyEnd = receipt.historyEnd ?? next[index].historyEnd
-            next[index].knownIDs = receipt.knownIDs
-            next[index].terminalStatus = receipt.terminalStatus
-            next[index].terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
-            next[index].commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
-        } else {
-            next.append(record(for: receipt))
-        }
-        let result = commit(next, to: store)
-        guard result.succeeded else { return result }
-        acceptedReceipt = nil
-        let active = store?.saveActiveRun(nil) ?? .ok
-        if !active.succeeded {
-            markStorageFailure(active, pauseForRecovery: false)
-        }
         return active
     }
 
@@ -1063,8 +1023,6 @@ struct MessageOutbox: Equatable {
         if let index = indexOfRecord(for: receipt) {
             entries[index].state = .sent
             entries[index].acceptedRunID = receipt.runID
-            entries[index].submissionKey = entries[index].submissionKey ?? receipt.submissionKey
-            entries[index].submittedAt = entries[index].submittedAt ?? receipt.submittedAt
             entries[index].historyEnd = receipt.historyEnd ?? entries[index].historyEnd
             entries[index].knownIDs = receipt.knownIDs
             entries[index].terminalStatus = receipt.terminalStatus
