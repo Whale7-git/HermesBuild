@@ -238,6 +238,9 @@ final class NativeChatModel: ObservableObject {
     var serverQueueDeliveryID: String?
     @Published var serverFIFOAdmissionVerified = false
     var serverFIFOAuthorityTask: Task<Void, Never>?
+    var capacityRetryTask: Task<Void, Never>?
+    var capacityRetryTicket: UUID?
+    var capacityRetryAttempt = 0
     @Published var attachmentPreparationID: String?
     let outboxAttachmentDelivery = MessageOutbox.AttachmentDelivery()
     @Published var settledLocalAttachmentIDs: [UUID] = []
@@ -422,6 +425,9 @@ final class NativeChatModel: ObservableObject {
         runtimeRetired = true
         serverFIFOAuthorityTask?.cancel()
         serverFIFOAuthorityTask = nil
+        capacityRetryTask?.cancel()
+        capacityRetryTask = nil
+        capacityRetryTicket = nil
         cancelCheckpointEncoding()
         #if canImport(UIKit)
         runtimeObservation?.cancel()

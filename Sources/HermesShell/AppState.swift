@@ -950,7 +950,9 @@ final class AppState: ObservableObject {
                 ?? "该会话"
             return ArchiveUndoTarget(sessionID: id, title: title)
         }
-        let titles = Dictionary(uniqueKeysWithValues: targets.map { ($0.sessionID, $0.title) })
+        let titles = Dictionary(
+            targets.map { ($0.sessionID, $0.title) },
+            uniquingKeysWith: { first, _ in first })
         lastArchiveUndo = []
         return await performSessionBatch(
             ids: ids,

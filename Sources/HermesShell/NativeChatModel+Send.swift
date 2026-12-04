@@ -211,6 +211,25 @@ extension NativeChatModel {
         }
     }
 
+    private func scheduleCapacityRetry() {
+        capacityRetryTask?.cancel()
+        guard !runtimeRetired, !queueUserPaused,
+              queuedTurns.contains(where: { $0.isUnsubmittedAdmission }) else { return }
+        capacityRetryAttempt = min(capacityRetryAttempt + 1, 6)
+        let seconds = min(30, 1 << max(0, capacityRetryAttempt - 1))
+        let ticket = UUID()
+        capacityRetryTicket = ticket
+        capacityRetryTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: UInt64(seconds) * 1_000_000_000) }
+            catch { return }
+            guard let self, self.capacityRetryTicket == ticket,
+                  !self.runtimeRetired, !self.suspended, !self.queueUserPaused else { return }
+            self.capacityRetryTask = nil
+            self.capacityRetryTicket = nil
+            self.requestOutboxDispatch()
+        }
+    }
+
     private func queuedDispatchRequiresServerFIFO(_ candidate: ChatQueuedTurn) -> Bool {
         if pendingSend != nil || messageOutbox.hasUnresolvedDelivery ||
             observedRun.isUnknown ||
@@ -1253,6 +1272,10 @@ extension NativeChatModel {
                 received = AdmittedRunReceipt(runID: runID)
             }
             let active = received.runID
+            capacityRetryAttempt = 0
+            capacityRetryTask?.cancel()
+            capacityRetryTask = nil
+            capacityRetryTicket = nil
             if runtimeRetired {
                 recordRuntimeLog(.warning, "send",
                     "retired POST success retained for read-only reconciliation")
@@ -1306,6 +1329,15 @@ extension NativeChatModel {
                 if pendingCleared, let queuedTurnID {
                     queueReset = retryQueuedTurn(id: queuedTurnID, allowSubmitting: true)
                     if !queueReset { pauseQueueForRecovery() }
+                }
+                if pendingCleared && queueReset {
+                    submissionDisposition = .none
+                    pendingAbsent = false
+                    clearRecoveryPauseAfterQueueProof()
+                    if let status = (error as? HTTPStatusProviding)?.httpStatusHint,
+                       status == 409 || status == 429 {
+                        scheduleCapacityRetry()
+                    }
                 }
                 setDelivery(.unconfirmed, for: pending.id)
                 let message = HermesErrorPresentation.userMessage(for: error)
