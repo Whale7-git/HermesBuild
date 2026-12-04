@@ -574,10 +574,7 @@ struct MessageOutbox: Equatable {
     }
 
     func nextQueuedMessage() -> ChatQueuedTurn? {
-        entries
-            .filter { $0.state == .queued }
-            .sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
-            .first
+        entries.first(where: { $0.state == .queued })
     }
 
     func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {

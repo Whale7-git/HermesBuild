@@ -964,6 +964,12 @@ enum PendingReconcileResult: Equatable {
         if case .streaming = streamActivity { return true }
         return false
     }
+    var canEnqueueKeyedWhileRunRecoveryPending: Bool {
+        guard !recoveryOnly, networkMutationSafe, !reconciling, pendingSend == nil, !sendingWhileRunning,
+              canDeferOlderRunToServerFIFO, streamActivity == .reconnecting
+        else { return false }
+        return true
+    }
     var canResendPending: Bool {
         guard !runtimeRetired, !recoveryOnly, !loading, !syncing, !reconciling, !submitting, !stopping, dispatchIdle, let pending = pendingSend else { return false }
         if pendingAbsent { return networkMutationSafe && !observedRun.isActive }

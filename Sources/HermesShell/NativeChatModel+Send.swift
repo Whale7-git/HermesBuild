@@ -255,7 +255,9 @@ extension NativeChatModel {
                 guard api.carriesRunSubmissionIdentity && api.separatesRunAndHistory else {
                     return submittedAny
                 }
-                guard canSendWhileRunning else { return submittedAny }
+                guard canSendWhileRunning || canEnqueueKeyedWhileRunRecoveryPending else {
+                    return submittedAny
+                }
             } else {
                 if let receipt = activeTurnRecovery,
                    receipt.terminalStatus == nil,
@@ -1019,7 +1021,6 @@ extension NativeChatModel {
         queueUserPaused = paused
         recordSuccessfulLocalWrite(record: .queuePause)
         if !paused {
-            queueRecoveryPaused = false
             requestOutboxDispatch()
         }
         recordRuntimeLog(.info, "send", paused ? "queue auto-dispatch paused" : "queue auto-dispatch resumed")
