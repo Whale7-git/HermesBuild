@@ -143,7 +143,8 @@ extension NativeChatView {
             } label: {
                 ChromeIcon(symbol: "ellipsis")
             }.accessibilityLabel("更多操作")
-        }.buttonStyle(.plain).padding(.horizontal, 12).frame(minHeight: 56).background(AppTheme.canvas)
+        }.buttonStyle(.plain).accessibilityLabel("查看任务与消息队列")
+            .padding(.horizontal, 12).frame(minHeight: 56).background(AppTheme.canvas)
     }
 
     private func panelMenuButton(_ title: String, symbol: String, panel: ChatPanel) -> some View {

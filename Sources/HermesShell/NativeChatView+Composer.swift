@@ -58,6 +58,7 @@ extension NativeChatView {
                         pendingHomeAttachmentIntent = nil
                     }
                 ).padding(.top, 8)), readOnlyMessage: composerBlockerMessage,
+            quietReadOnlyNotice: model.cachedHistoryDate != nil && model.syncing,
             sendMode: Binding(get: { model.sendMode }, set: { model.sendMode = $0 }), contextPressure: ChatContextPressure(usage: model.transcript.usage),
             onShowContextUsage: {
                 composerFocused = false
