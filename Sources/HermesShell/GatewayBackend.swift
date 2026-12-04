@@ -230,11 +230,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func deleteSession(sessionID: String) async throws {
         _ = try await perform(requests.deleteSession(sessionID: sessionID))
-        runStore.discardTerminal(sessionID: sessionID)
-        if let runID = runStore.runID(for: sessionID) {
-            runStore.finish(runID: runID)
-            clearFailedRunProbes(runID: runID)
-        }
+        runStore.forgetSession(sessionID: sessionID)
     }
 
     func forkSession(sessionID: String, keepCount: Int?) async throws -> String {
@@ -700,7 +696,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             model: nil, provider: nil, reasoningEffort: reasoningEffort,
             submissionKey: submissionKey ?? RunSubmissionIdentity.make()))
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
-        indexAcceptedRun(receipt.runID, sessionID: sessionID)
+        indexAcceptedRun(receipt.runID, sessionID: sessionID,
+                         submissionKey: submissionKey)
         return receipt.runID
     }
 
@@ -780,19 +777,21 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             response = try await successfulResponse(request)
         }
         let receipt = try decodeAcceptedRun(response, sessionID: sessionID)
-        if !requireFIFO { indexAcceptedRun(receipt.runID, sessionID: sessionID) }
+        if !requireFIFO {
+            indexAcceptedRun(receipt.runID, sessionID: sessionID,
+                             submissionKey: key)
+        }
         return receipt
     }
 
     func adoptServerQueuedRunIdentity(sessionID: String, runID: String) -> Bool {
         guard !runID.isEmpty, !runStore.wasUserReleased(sessionID: sessionID, runID: runID),
-              runStore.runID(for: sessionID).map({ $0 == runID }) ?? true,
-              runStore.unresolvedRunID(for: sessionID).map({ $0 == runID }) ?? true else {
+              runStore.sessionID(owning: runID).map({ $0 == sessionID }) ?? true else {
             return false
         }
         if runStore.runID(for: sessionID) == runID ||
             runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
-        runStore.remember(runID: runID, sessionID: sessionID)
+        runStore.rememberQueued(runID: runID, sessionID: sessionID)
         return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
     }
 
@@ -841,8 +840,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         }
     }
 
-    private func indexAcceptedRun(_ runID: String, sessionID: String) {
-        runStore.restoreAcceptedRunIdentity(sessionID: sessionID, runID: runID)
+    private func indexAcceptedRun(_ runID: String, sessionID: String,
+                                  submissionKey: String? = nil) {
+        runStore.restoreAcceptedRunIdentity(
+            sessionID: sessionID,
+            runID: runID,
+            submissionKey: submissionKey
+        )
         clearFailedRunProbes(runID: runID)
     }
 

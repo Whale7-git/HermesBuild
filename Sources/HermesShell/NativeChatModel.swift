@@ -505,16 +505,31 @@ enum PendingReconcileResult: Equatable {
         get { outboxPresentation.editingTurnID }
         set { messageOutbox.editingTurnID = newValue }
     }
+    private var hasFreshKeyedAdmission: Bool {
+        api.carriesRunSubmissionIdentity
+            && queuedTurns.contains {
+                $0.isUnsubmittedAdmission
+                    && $0.submissionKey.map(RunSubmissionIdentity.valid) == true
+            }
+    }
     var queueAutomaticDispatchPaused: Bool {
-        pendingControlsAreIncomplete
-            || messageOutbox.automaticDispatchPaused(pausePersistenceFailed: localRecordIssues[.queuePause] != nil, deferringRunRecovery: canDeferOlderRunToServerFIFO)
+        pendingControlsAreIncomplete || queueUserPaused
+            || localRecordIssues[.queuePause] != nil || queueRecoveryPaused
     }
     var queueUserPaused: Bool {
         get { outboxPresentation.userPaused }
         set { messageOutbox.userPaused = newValue }
     }
     var queueRecoveryPaused: Bool {
-        get { pendingControlsAreIncomplete || outboxPresentation.recoveryPaused }
+        get {
+            if pendingControlsAreIncomplete { return true }
+            guard outboxPresentation.recoveryPaused else { return false }
+            guard hasFreshKeyedAdmission else { return true }
+            return recoveryRecordsUnreadable
+                || outboxStorageHealth != .ok
+                || messageOutbox.stageCleanupBlocksNetworkMutation
+                || messageOutbox.attachmentOwnershipUnverified
+        }
         set { messageOutbox.recoveryPaused = newValue }
     }
     func pauseQueueForRecovery() { queueRecoveryPaused = true }
@@ -895,9 +910,11 @@ enum PendingReconcileResult: Equatable {
         let mayDeferOlderRun = canDeferOlderRunToServerFIFO
         let keyedGatewayAdmission = api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
         return !readOnly && !runtimeRetired && !suspended && !authenticationRequired && (conversationStore.executionAuthorityVerified || keyedGatewayAdmission)
-            && !messageOutbox.blocksLocalNetworkMutation && !recoveryRecordsUnreadable && (mayDeferOlderRun || !messageOutbox.hasUnresolvedDelivery)
-            && (mayDeferOlderRun || !observedRun.isUnknown) && (mayDeferOlderRun || !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }))
-            && (mayDeferOlderRun || activeTurnRecovery == nil || running)
+            && !messageOutbox.blocksLocalNetworkMutation && !recoveryRecordsUnreadable
+            && (mayDeferOlderRun || keyedGatewayAdmission || !messageOutbox.hasUnresolvedDelivery)
+            && (mayDeferOlderRun || keyedGatewayAdmission || !observedRun.isUnknown)
+            && (mayDeferOlderRun || keyedGatewayAdmission || !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }))
+            && (mayDeferOlderRun || keyedGatewayAdmission || activeTurnRecovery == nil || running)
     }
     var canDeferOlderRunToServerFIFO: Bool { api.carriesRunSubmissionIdentity && api.separatesRunAndHistory && serverFIFOAdmissionVerified && !pendingControlsAreIncomplete }
     func refreshServerFIFOAuthority() {
