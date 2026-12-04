@@ -219,7 +219,10 @@ extension NativeChatModel {
     }
 
     func requestOutboxDispatch() {
-        guard !messageOutbox.dispatchInFlight else { return }
+        guard !messageOutbox.dispatchInFlight else {
+            messageOutbox.dispatchRequestedWhileInFlight = true
+            return
+        }
         if messageOutbox.nextQueuedMessage() == nil,
            !running,
            activeTurnRecovery == nil,
@@ -235,11 +238,18 @@ extension NativeChatModel {
         }
     }
 
+    @discardableResult
     private func drainOutbox(manual: Bool) async -> Bool {
         let editingLease = DispatchEditingLease(editing: queueEditingTurnID != nil)
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
-        defer { messageOutbox.dispatchInFlight = false }
+        defer {
+            messageOutbox.dispatchInFlight = false
+            if messageOutbox.dispatchRequestedWhileInFlight {
+                messageOutbox.dispatchRequestedWhileInFlight = false
+                requestOutboxDispatch()
+            }
+        }
 
         var submittedAny = false
         var passes = 0
@@ -254,30 +264,30 @@ extension NativeChatModel {
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
-            if !manual, queueAutomaticDispatchPaused { return submittedAny }
+            let freshKeyedCandidate = canSubmitFreshKeyedMessage(candidate)
+            if !manual,
+               queueUserPaused
+                   || localRecordIssues[.queuePause] != nil
+                   || (queueRecoveryPaused && !freshKeyedCandidate)
+            {
+                return submittedAny
+            }
             if running {
-                guard api.carriesRunSubmissionIdentity && api.separatesRunAndHistory else {
+                if freshKeyedCandidate {
+                    // The Gateway accepts a new keyed admission while an older
+                    // Run remains active. Its FIFO owns execution ordering.
+                } else if canSendWhileRunning {
+                    // Compatibility path for a backend without keyed FIFO.
+                } else {
                     return submittedAny
                 }
-                guard canSendWhileRunning else { return submittedAny }
             } else {
-                if let receipt = activeTurnRecovery,
-                   receipt.terminalStatus == nil,
-                   let queuedTurnID = receipt.queuedTurnID
-                       ?? queuedTurns.first(where: { $0.acceptedRunID == receipt.runID })?.id,
-                   messageOutbox.parkUnresolvedAcceptedRun(
-                       id: queuedTurnID,
-                       runID: receipt.runID,
-                       in: draftStore).succeeded
-                {
-                    submissionDisposition = .none
-                    observedRun = .none
-                    unavailableRunStatusID = nil
-                    reapedTransportRunID = nil
-                    notice = "上一条任务状态未确认，消息记录已保留；当前消息继续发送。"
-                }
-                parkStaleUnknownObservationForNewerMessage()
-                guard canSend else { return submittedAny }
+                guard canAcceptMessage else { return submittedAny }
+                // Keep the current Run and its recovery receipt intact until
+                // the server has accepted this independent keyed request.
+                // Moving old evidence before the POST would make a refused or
+                // ambiguous new request detach a reply that is still running.
+                guard freshKeyedCandidate || canSend else { return submittedAny }
             }
 
             var current = candidate
@@ -307,6 +317,17 @@ extension NativeChatModel {
             }
         }
         return submittedAny
+    }
+
+    func sendAcceptedMessageImmediately(turnID: String) async -> Bool {
+        guard queuedTurns.contains(where: { $0.id == turnID && $0.state == .queued })
+        else { return false }
+        let admitted = await drainOutbox(manual: true)
+        let stillQueued = queuedTurns.contains {
+            $0.id == turnID && $0.state == .queued
+        }
+        guard !stillQueued else { return false }
+        return admitted
     }
 
     private func parkStaleUnknownObservationForNewerMessage() {
@@ -368,6 +389,8 @@ extension NativeChatModel {
         _ queued: ChatQueuedTurn,
         slashCommand: ChatSlashCommand.Match?
     ) async -> Bool {
+        let submissionKey = queued.submissionKey
+        let startedWhileRunning = running
         guard !runtimeRetired, !recoveryOnly,
               let pending = PendingSend(queuedTurn: queued)
         else { return false }
@@ -418,7 +441,18 @@ extension NativeChatModel {
         let key = api.carriesRunSubmissionIdentity ? pending.submissionKey : nil
         do {
             let received: AdmittedRunReceipt
-            if running {
+            let keyedGatewayAdmission = api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
+            let isCurrent: @MainActor () -> Bool = { [weak self] in
+                guard let self else { return false }
+                return !self.runtimeRetired
+                    && !self.suspended
+                    && self.queuedTurns.contains {
+                        $0.id == queued.id
+                            && $0.state == .sending
+                            && $0.submissionKey == submissionKey
+                    }
+            }
+            if startedWhileRunning || (running && keyedGatewayAdmission) {
                 guard api.carriesRunSubmissionIdentity,
                       api.separatesRunAndHistory,
                       let key,
@@ -432,21 +466,21 @@ extension NativeChatModel {
                     attachments: pending.attachments,
                     reasoningEffort: pending.reasoningEffort,
                     submissionKey: key,
-                    isCurrent: { [weak self] in
-                        guard let self else { return false }
-                        return !self.runtimeRetired
-                            && !self.suspended
-                            && self.revision == generation
-                            && self.queuedTurns.contains(where: {
-                                $0.id == queued.id
-                                    && $0.state == .sending
-                                    && $0.submissionKey == pending.submissionKey
-                            })
-                    })
+                    isCurrent: isCurrent)
                 guard let runID, !runID.isEmpty else {
                     throw ChatCoreError.malformed("queued Run identity missing")
                 }
                 received = AdmittedRunReceipt(runID: runID)
+            } else if key == nil {
+                let runID = try await api.startNativeTurn(
+                    sessionID: sessionID,
+                    text: pending.text,
+                    attachments: pending.attachments,
+                    reasoningEffort: pending.reasoningEffort)
+                guard !runID.isEmpty else {
+                    throw ChatCoreError.malformed("queued Run identity missing")
+                }
+                received = AdmittedRunReceipt(runID: runID, sessionVerified: true)
             } else {
                 received = try await api.startAdmittedNativeTurn(
                     sessionID: sessionID,
@@ -455,17 +489,7 @@ extension NativeChatModel {
                     reasoningEffort: pending.reasoningEffort,
                     submissionKey: key,
                     replayingSince: nil,
-                    isCurrent: { [weak self] in
-                        guard let self else { return false }
-                        return !self.runtimeRetired
-                            && !self.suspended
-                            && self.revision == generation
-                            && self.queuedTurns.contains(where: {
-                                $0.id == queued.id
-                                    && $0.state == .sending
-                                    && $0.submissionKey == pending.submissionKey
-                            })
-                    })
+                    isCurrent: isCurrent)
             }
 
             capacityRetryAttempt = 0
@@ -473,9 +497,38 @@ extension NativeChatModel {
             capacityRetryTask = nil
             capacityRetryTicket = nil
             noteRunRecoveryState()
+            guard !Task.isCancelled, isCurrent() else {
+                markUnknownIfSending(id: queued.id, submissionKey: submissionKey)
+                return false
+            }
 
-            let hadActiveRun = activeTurnRecovery != nil
-            if hadActiveRun {
+            let previousActiveReceipt = activeTurnRecovery
+            if keyedGatewayAdmission {
+                // The sent row is now the durable source of truth for this
+                // POST. Persist it before any compatibility receipt is moved.
+                guard markSentWithoutReceipt(id: queued.id, runID: received.runID) else {
+                    submissionDisposition = .acceptedUnretired
+                    pauseQueueForRecovery()
+                    messageOutbox.failClosedAfterPersistenceFailure(id: queued.id)
+                    setDelivery(.outboxUncertain, for: pending.id)
+                    submitting = false
+                    notice = "服务端已接收消息，但本地发送状态未能保存。原消息已保留，请勿重发。"
+                    flush()
+                    return true
+                }
+                if let previous = previousActiveReceipt {
+                    let archived = messageOutbox.archiveAcceptedReceiptAsMessage(
+                        previous,
+                        in: draftStore)
+                    if archived.succeeded {
+                        recordSuccessfulLocalWrite(record: .activeRun)
+                    } else {
+                        recordLocalWrite(archived, record: .activeRun)
+                        submissionDisposition = .acceptedUnretired
+                        pauseQueueForRecovery()
+                    }
+                }
+            } else if previousActiveReceipt != nil {
                 if !markSentWithoutReceipt(id: queued.id, runID: received.runID) {
                     submissionDisposition = .acceptedUnretired
                     pauseQueueForRecovery()
@@ -501,7 +554,16 @@ extension NativeChatModel {
             settleAcceptedAttachments(pending.attachments.map(\.path))
             submitting = false
 
-            if !hadActiveRun {
+            if startedWhileRunning {
+                flush()
+            } else if activeTurnRecovery == nil {
+                // A verified receipt can attach directly, while a
+                // status-only Gateway response needs the durable FIFO head
+                // reconstructed before its Run can be streamed.
+                if !adoptServerFIFOHead() {
+                    resumeAcceptedSubmission(received)
+                }
+            } else if activeTurnRecovery?.runID == received.runID {
                 resumeAcceptedSubmission(received)
             } else {
                 flush()
@@ -511,11 +573,17 @@ extension NativeChatModel {
             let failure = error
             submitting = false
             if runtimeRetired {
-                markUnknown(id: queued.id)
+                markUnknownIfSending(id: queued.id, submissionKey: submissionKey)
                 return false
             }
-            guard generation == revision else {
-                markUnknown(id: queued.id)
+            // The model's revision also advances when an unrelated history
+            // refresh starts. The exact outbox row and submission key, not
+            // that presentation revision, own this POST's result.
+            guard queuedTurns.contains(where: {
+                $0.id == queued.id
+                    && $0.state == .sending
+                    && $0.submissionKey == pending.submissionKey
+            }) else {
                 return false
             }
             if api.definitivelyRefusedSubmission(after: failure) {
@@ -552,6 +620,17 @@ extension NativeChatModel {
 
     private func markUnknown(id: String) {
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
+        var next = queuedTurns
+        next[index].state = .unknown
+        _ = commitQueueMutation(next)
+    }
+
+    private func markUnknownIfSending(id: String, submissionKey: String?) {
+        guard let index = queuedTurns.firstIndex(where: {
+            $0.id == id
+                && $0.state == .sending
+                && $0.submissionKey == submissionKey
+        }) else { return }
         var next = queuedTurns
         next[index].state = .unknown
         _ = commitQueueMutation(next)
@@ -1127,8 +1206,7 @@ extension NativeChatModel {
                 await dispatchAdmittedSteer(id: turn.id, runID: runID)
                 return true
             }
-            _ = await flushQueuedIfNeeded(expectedTurnID: turn.id)
-            return true
+            return await sendAcceptedMessageImmediately(turnID: turn.id)
         }
 
         func steer(text: String, composerText: String) async -> Bool {

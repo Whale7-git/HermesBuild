@@ -572,7 +572,7 @@ enum PendingReconcileResult: Equatable {
         set { messageOutbox.recoveryPaused = newValue }
     }
     func pauseQueueForRecovery() { queueRecoveryPaused = true }
-    func pauseQueueForRunRecovery() { if api.carriesRunSubmissionIdentity && api.separatesRunAndHistory { requestOutboxDispatch() } else { pauseQueueForRecovery() } }
+    func pauseQueueForRunRecovery() { pauseQueueForRecovery() }
     func resumeQueueAfterRecovery() {
         guard !recoveryOnly else { return }
         queueRecoveryPaused = false
@@ -630,7 +630,7 @@ enum PendingReconcileResult: Equatable {
         guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable, pendingSend == nil, activeTurnRecovery == nil, let turn = queuedTurns.first,
             turn.delivery == .uncertain, turn.steerRunID == nil, let pending = PendingSend(queuedTurn: turn), let key = pending.submissionKey, RunSubmissionIdentity.valid(key)
         else { return }
-        _ = preparePendingSubmission(pending)
+        guard preparePendingSubmission(pending).succeeded else { return }
         submissionDisposition = .awaitingDecision
         pauseQueueForRunRecovery()
     }
@@ -955,6 +955,24 @@ enum PendingReconcileResult: Equatable {
             && (mayDeferOlderRun || keyedGatewayAdmission || !queuedTurns.contains(where: { $0.needsReconcile && $0.submissionKey != nil }))
             && (mayDeferOlderRun || keyedGatewayAdmission || activeTurnRecovery == nil || running)
     }
+    /// A fresh keyed message owns its own Run, idempotency key and request.
+    /// Older Run/receipt state and attachment-stage cleanup cannot make an
+    /// unrelated message unsendable. Disk, authentication and transport
+    /// readiness remain hard requirements, and the original POST remains
+    /// excluded from every replay path.
+    func canSubmitFreshKeyedMessage(_ turn: ChatQueuedTurn) -> Bool {
+        guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory else {
+            return false
+        }
+        guard !readOnly, !runtimeRetired, !suspended, !authenticationRequired,
+              !recoveryRecordsUnreadable, outboxStorageHealth == .ok,
+              !sendingWhileRunning else {
+            return false
+        }
+        if turn.stagedAttachments.isEmpty { return true }
+        return !messageOutbox.stageCleanupBlocksNetworkMutation
+            && !messageOutbox.attachmentOwnershipUnverified
+    }
     var canDeferOlderRunToServerFIFO: Bool { api.carriesRunSubmissionIdentity && api.separatesRunAndHistory && serverFIFOAdmissionVerified && !pendingControlsAreIncomplete }
     func refreshServerFIFOAuthority() {
         guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory, !serverFIFOAdmissionVerified, serverFIFOAuthorityTask == nil, !runtimeRetired, !suspended else {
@@ -970,7 +988,15 @@ enum PendingReconcileResult: Equatable {
             self.requestOutboxDispatch()
         }
     }
-    var canSend: Bool { !recoveryOnly && networkMutationSafe && !observedRun.isActive && !reconciling && pendingSend == nil && !sendingWhileRunning && dispatchIdle }
+    var canSend: Bool {
+        !recoveryOnly
+            && networkMutationSafe
+            && !observedRun.isActive
+            && !reconciling
+            && pendingSend == nil
+            && !sendingWhileRunning
+            && dispatchIdle
+    }
     var canAcceptMessage: Bool { !runtimeRetired && !recoveryOnly && !draftRecoveryUnreadable && !queueRecoveryUnreadable }
     var canSendWhileRunning: Bool {
         guard !recoveryOnly, networkMutationSafe, !reconciling, pendingSend == nil, !sendingWhileRunning else { return false }
