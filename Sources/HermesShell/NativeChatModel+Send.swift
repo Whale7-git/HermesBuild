@@ -451,7 +451,7 @@ extension NativeChatModel {
                             && $0.submissionKey == submissionKey
                     }
             }
-            if startedWhileRunning || (running && keyedGatewayAdmission) {
+            if startedWhileRunning {
                 guard api.carriesRunSubmissionIdentity,
                       api.separatesRunAndHistory,
                       let key,
@@ -559,8 +559,10 @@ extension NativeChatModel {
                 // A verified receipt can attach directly, while a
                 // status-only Gateway response needs the durable FIFO head
                 // reconstructed before its Run can be streamed.
-                if !adoptServerFIFOHead() {
+                if received.sessionVerified {
                     resumeAcceptedSubmission(received)
+                } else if !adoptServerFIFOHead() {
+                    flush()
                 }
             } else if activeTurnRecovery?.runID == received.runID {
                 resumeAcceptedSubmission(received)
