@@ -318,15 +318,30 @@ struct ChatMessageRow: View {
     @ViewBuilder
     private var replyActionButtons: some View {
         if showsCopy {
-            replyButton("复制", "square.on.square", "复制本轮已加载的回复",
-                        "复制当前已加载的回复；不自动加载历史内容", action: onCopyReply)
-            replyButton("引用", "quote.bubble", "引用回复",
-                        "将本条回复作为草稿引用，不立即发送", action: onQuote)
+            Button(action: onCopyReply) {
+                Label("复制", systemImage: "square.on.square")
+                    .frame(minHeight: AppTheme.minimumTouchSize)
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel("复制本轮已加载的回复")
+            .accessibilityHint("复制当前已加载的回复；不自动加载历史内容")
+            Button(action: onQuote) {
+                Label("引用", systemImage: "quote.bubble")
+                    .frame(minHeight: AppTheme.minimumTouchSize)
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel("引用回复")
+            .accessibilityHint("将本条回复作为草稿引用，不立即发送")
         }
         if ChatReadingShortcutPolicy.showInline(
             text: message.content, isStreaming: isStreaming, showsCopy: showsCopy) {
-            replyButton("阅读", "text.page", "专注阅读这条长回复",
-                        "在独立阅读界面查看回答和章节目录", action: onOpenReader)
+            Button(action: onOpenReader) {
+                Label("阅读", systemImage: "text.page")
+                    .frame(minHeight: AppTheme.minimumTouchSize)
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel("专注阅读这条长回复")
+            .accessibilityHint("在独立阅读界面查看回答和章节目录")
         }
         Menu {
             Button("专注阅读", systemImage: "text.page", action: onOpenReader)
@@ -352,17 +367,6 @@ struct ChatMessageRow: View {
             Image(systemName: "ellipsis").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("本条回复的更多操作").accessibilityHint("专注阅读、选择原文、复制本条或分享已加载的回复")
-    }
-    @ViewBuilder private func replyButton(_ title: String, _ symbol: String, _ label: String,
-                             _ hint: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            if dynamicTypeSize.isAccessibilitySize {
-                Label(title, systemImage: symbol).frame(minHeight: AppTheme.minimumTouchSize)
-            } else {
-                Image(systemName: symbol).frame(minWidth: AppTheme.minimumTouchSize, minHeight: AppTheme.minimumTouchSize)
-            }
-        }.contentShape(Rectangle())
-            .accessibilityLabel(label).accessibilityHint(hint)
     }
     private func copy() { onCopy(message.content) }
     private func copyMarkdown() { onCopy(TranscriptExporter.markdown(for: message)) }

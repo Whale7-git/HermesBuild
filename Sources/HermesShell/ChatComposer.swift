@@ -77,7 +77,8 @@ struct ChatComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let contextPressure { contextPressureNotice(contextPressure) }
-            if (readOnly || readOnlyMessage != nil) && !quietReadOnlyNotice { readOnlyNotice }
+            if readOnly && !quietReadOnlyNotice { readOnlyNotice }
+            else if !readOnly && readOnlyMessage != nil && !quietReadOnlyNotice { readOnlyNotice }
             inputCard
         }.background(AppTheme.canvas).animation(nil, value: text)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick).sensoryFeedback(.impact(weight: .light), trigger: stopTick)
