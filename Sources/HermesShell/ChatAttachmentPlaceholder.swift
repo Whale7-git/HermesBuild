@@ -16,6 +16,7 @@ enum ChatAttachmentPlaceholder {
     }
 }
 
+@MainActor
 final class ChatAttachmentPlaceholderStore {
     static let shared = ChatAttachmentPlaceholderStore()
 
@@ -36,7 +37,6 @@ final class ChatAttachmentPlaceholderStore {
 
     private let defaults: UserDefaults
     private let limits: Limits
-    private let lock = NSLock()
     private var confirmed: [String: [String: Bucket]] = [:]
     private var locals: [String: [String: Bucket]] = [:]
     private var loadedScopes: Set<String> = []
@@ -72,8 +72,6 @@ final class ChatAttachmentPlaceholderStore {
 
     func rememberLocal(scope: String, sessionID: String, id: String) {
         guard !scope.isEmpty, !sessionID.isEmpty, !id.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
         var table = locals[scope] ?? [:]
         var list = table[sessionID]?.ids ?? []
         if !list.contains(id) { list.append(id) }
@@ -84,8 +82,6 @@ final class ChatAttachmentPlaceholderStore {
     }
 
     func forgetLocal(scope: String, sessionID: String, id: String) {
-        lock.lock()
-        defer { lock.unlock() }
         guard var table = locals[scope], let bucket = table[sessionID] else { return }
         let list = bucket.ids.filter { $0 != id }
         if list.isEmpty { table.removeValue(forKey: sessionID) }
@@ -96,8 +92,6 @@ final class ChatAttachmentPlaceholderStore {
 
     func bind(scope: String, sessionID: String, localID: String, confirmedID: String) {
         guard !scope.isEmpty, !sessionID.isEmpty, !confirmedID.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
         if !localID.isEmpty, var table = locals[scope], let bucket = table[sessionID] {
             let list = bucket.ids.filter { $0 != localID }
             if list.isEmpty { table.removeValue(forKey: sessionID) }
@@ -116,8 +110,6 @@ final class ChatAttachmentPlaceholderStore {
 
     func markedIDs(scope: String, sessionID: String) -> Set<String> {
         guard !scope.isEmpty, !sessionID.isEmpty else { return [] }
-        lock.lock()
-        defer { lock.unlock() }
         let key = cacheKey(scope, sessionID)
         if let hit = marks[key] { return hit }
         var result = Set(loadConfirmedLocked(scope)[sessionID]?.ids ?? [])
@@ -127,8 +119,6 @@ final class ChatAttachmentPlaceholderStore {
     }
 
     func removeScope(_ scope: String) {
-        lock.lock()
-        defer { lock.unlock() }
         confirmed[scope] = [:]
         locals[scope] = [:]
         loadedScopes.insert(scope)
@@ -137,8 +127,6 @@ final class ChatAttachmentPlaceholderStore {
     }
 
     func clearAll() {
-        lock.lock()
-        defer { lock.unlock() }
         let scopes = Set(confirmed.keys).union(loadedScopes).union(locals.keys)
         confirmed = [:]
         locals = [:]

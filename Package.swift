@@ -23,7 +23,7 @@ let package = Package(
             dependencies:[
                 .product(name:"Textual",package:"textual")
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v6)]
         )
     ]
 )

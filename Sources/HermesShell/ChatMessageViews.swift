@@ -394,6 +394,7 @@ private func chatFindHighlighted(_ content: AttributedString, query: String,
     }
     return result
 }
+@MainActor
 struct NativeMarkdownView: View, Equatable {
     let text: String; let cacheable: Bool
     var findQuery = ""; var activeFindOrdinal: Int? = nil
@@ -409,7 +410,7 @@ struct NativeMarkdownView: View, Equatable {
         self.findQuery = findQuery; self.activeFindOrdinal = activeFindOrdinal
         _document = StateObject(wrappedValue: ChatMarkdownDocument(source: text, finished: cacheable))
     }
-    static func == (left: Self, right: Self) -> Bool {
+    nonisolated static func == (left: Self, right: Self) -> Bool {
         left.text == right.text && left.cacheable == right.cacheable
             && left.findQuery == right.findQuery && left.activeFindOrdinal == right.activeFindOrdinal
     }

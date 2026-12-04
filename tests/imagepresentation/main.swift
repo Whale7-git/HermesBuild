@@ -1,9 +1,12 @@
 import Foundation
 
-func check(_ condition: Bool, _ message: String) {
-    precondition(condition, message)
-    print("  ok  " + message)
-}
+@main
+struct ImagePresentationTests {
+    @MainActor static func main() {
+        func check(_ condition: Bool, _ message: String) {
+            precondition(condition, message)
+            print("  ok  " + message)
+        }
 
 // MARK: - A. 纯图占位：只看消息身份
 
@@ -239,3 +242,5 @@ check(ChatToolSummary.statusLine([tool("a", done: false), tool("b", isError: tru
 check(ChatToolSummary.statusLine([tool("error", done: false, isError: true)]) == "1 失败",
       "error overrides an unset done bit")
 print("IMAGE_PRESENTATION_PASS placeholder/layout/isolation/summary; SwiftUI hit areas, VoiceOver and real row heights require device")
+    }
+}

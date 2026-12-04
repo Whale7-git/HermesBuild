@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 #if canImport(Combine)
 import Combine
 #endif
@@ -62,7 +63,7 @@ enum UnifiedBrowserScrollPolicy {
     }
 }
 
-struct UnifiedSessionIdentity: Hashable {
+struct UnifiedSessionIdentity: Hashable, Sendable {
     let instanceID: UUID
     let endpointIdentity: String
     let accountScope: String
@@ -86,12 +87,12 @@ struct UnifiedSessionRecord: Identifiable {
     var id: String { identity.recordIDPrefix + "\(session.sessionId.utf8.count):\(session.sessionId)" }
 }
 
-struct UnifiedSessionSource {
+struct UnifiedSessionSource: Sendable {
     let identity: UnifiedSessionIdentity
     let instanceName: String
     let cached: [SessionSummary]?
-    let load: @MainActor () async throws -> [SessionSummary]
-    let searchFullBody: (@MainActor (String) async throws -> [SessionSearchHit])?
+    let load: @MainActor @Sendable () async throws -> [SessionSummary]
+    let searchFullBody: (@MainActor @Sendable (String) async throws -> [SessionSearchHit])?
     var cachedAt: Date? = nil
 }
 
@@ -112,38 +113,72 @@ final class UnifiedSessionModel: ObservableObject {
         let query: String
     }
 
-    private struct Outcome {
+    private struct Outcome: Sendable {
         let identity: UnifiedSessionIdentity
         let records: [UnifiedSessionRecord]?
         let list: [SessionSummary]?
         let error: String?
     }
 
-    private final class OutcomeGate {
+    private final class OutcomeGate: Sendable {
+        private struct State: Sendable {
+            var continuation: CheckedContinuation<Outcome, Never>?
+            var resolved: Outcome?
+            var request: Task<Void, Never>?
+            var timer: Task<Void, Never>?
+        }
+
         let identity: UnifiedSessionIdentity
-        private var continuation: CheckedContinuation<Outcome, Never>?
-        private var resolved: Outcome?
-        var request: Task<Void, Never>?
-        var timer: Task<Void, Never>?
+        private let state = Mutex(State())
 
         init(identity: UnifiedSessionIdentity) { self.identity = identity }
 
         func install(_ continuation: CheckedContinuation<Outcome, Never>) {
-            if let resolved { continuation.resume(returning: resolved) } else { self.continuation = continuation }
+            let resolved = state.withLock { state -> Outcome? in
+                if let resolved = state.resolved {
+                    return resolved
+                }
+                state.continuation = continuation
+                return nil
+            }
+            if let resolved {
+                continuation.resume(returning: resolved)
+            }
+        }
+
+        func trackRequest(_ task: Task<Void, Never>) {
+            let previous = state.withLock { state -> Task<Void, Never>? in
+                let previous = state.request
+                state.request = task
+                return previous
+            }
+            previous?.cancel()
+        }
+
+        func trackTimer(_ task: Task<Void, Never>) {
+            let previous = state.withLock { state -> Task<Void, Never>? in
+                let previous = state.timer
+                state.timer = task
+                return previous
+            }
+            previous?.cancel()
         }
 
         func finish(_ outcome: Outcome) {
-            guard resolved == nil else { return }
-            resolved = outcome
-            let pendingRequest = request
-            let pendingTimer = timer
-            request = nil
-            timer = nil
-            pendingRequest?.cancel()
-            pendingTimer?.cancel()
-            let pending = continuation
-            continuation = nil
-            pending?.resume(returning: outcome)
+            let completion = state.withLock { state -> (CheckedContinuation<Outcome, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+                guard state.resolved == nil else { return (nil, nil, nil) }
+                state.resolved = outcome
+                let pendingRequest = state.request
+                let pendingTimer = state.timer
+                state.request = nil
+                state.timer = nil
+                let pending = state.continuation
+                state.continuation = nil
+                return (pending, pendingRequest, pendingTimer)
+            }
+            completion.1?.cancel()
+            completion.2?.cancel()
+            completion.0?.resume(returning: outcome)
         }
     }
 
@@ -250,9 +285,10 @@ final class UnifiedSessionModel: ObservableObject {
             await withTaskGroup(of: Outcome.self) { group in
                 for _ in 0..<min(3, self.pendingSources.count) {
                     let source = self.pendingSources.removeFirst()
-                    group.addTask { @MainActor in
+                    let timeout = self.hostTimeoutNanoseconds
+                    group.addTask {
                         await Self.loadOutcome(source, query: query,
-                                               timeout: self.hostTimeoutNanoseconds)
+                                               timeout: timeout)
                     }
                 }
                 while let result = await group.next() {
@@ -263,9 +299,10 @@ final class UnifiedSessionModel: ObservableObject {
                     self.accept(result, query: query)
                     if !self.pendingSources.isEmpty {
                         let source = self.pendingSources.removeFirst()
-                        group.addTask { @MainActor in
+                        let timeout = self.hostTimeoutNanoseconds
+                        group.addTask {
                             await Self.loadOutcome(source, query: query,
-                                                   timeout: self.hostTimeoutNanoseconds)
+                                                   timeout: timeout)
                         }
                     }
                 }
@@ -329,13 +366,13 @@ final class UnifiedSessionModel: ObservableObject {
         if generation == ticket { retries.removeValue(forKey: source.identity) }
     }
 
-    private static func loadOutcome(_ source: UnifiedSessionSource,
-                                    query: String, timeout: UInt64) async -> Outcome {
+    nonisolated private static func loadOutcome(_ source: UnifiedSessionSource,
+                                                query: String, timeout: UInt64) async -> Outcome {
         let gate = OutcomeGate(identity: source.identity)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Outcome, Never>) in
                 gate.install(continuation)
-                gate.request = Task { @MainActor in
+                gate.trackRequest(Task { @MainActor in
                     do {
                         try Task.checkCancellation()
                         if !query.isEmpty, let search = source.searchFullBody {
@@ -358,18 +395,16 @@ final class UnifiedSessionModel: ObservableObject {
                         gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
                             error: "会话加载失败，请检查连接后重试。"))
                     }
-                }
-                gate.timer = Task { @MainActor in
+                })
+                gate.trackTimer(Task { @MainActor in
                     do { try await Task.sleep(nanoseconds: timeout) } catch { return }
                     gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
                         error: "会话加载超时，请重试。"))
-                }
+                })
             }
         } onCancel: {
-            Task { @MainActor in
-                gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
-                    error: CancellationError().localizedDescription))
-            }
+            gate.finish(Outcome(identity: source.identity, records: nil, list: nil,
+                error: CancellationError().localizedDescription))
         }
     }
 

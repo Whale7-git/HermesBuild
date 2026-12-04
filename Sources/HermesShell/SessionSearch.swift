@@ -3,7 +3,7 @@ import Foundation
 import Combine
 #endif
 
-struct SessionSearchHit: Identifiable, Decodable {
+struct SessionSearchHit: Identifiable, Decodable, Sendable {
     let session: SessionSummary
     let matchType: String?
     let preview: String?
@@ -31,7 +31,7 @@ enum SessionDiscoveryError: LocalizedError {
     }
 }
 
-struct SessionSearchResponse { let hits: [SessionSearchHit] }
+struct SessionSearchResponse: Sendable { let hits: [SessionSearchHit] }
 
 extension SessionSearchResponse {
     init(data: Data) throws {

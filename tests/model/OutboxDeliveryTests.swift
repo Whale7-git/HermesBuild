@@ -150,7 +150,10 @@ extension ModelTests {
                 expect(model.canSend && !model.uncertain, "terminal authority is independent of history")
                 for pending in [OutboxDeliveryDisposition.reconciling, .awaitingDecision, .acceptedUnretired] {
                     model.submissionDisposition = pending
-                    expect(!model.canSend && model.canAcceptMessage, "unresolved POST prevents duplicate mutation, not admission")
+                    expect(
+                        !model.canSend && model.canAcceptMessage,
+                        "unresolved POST prevents duplicate mutation, not admission disposition=\(model.submissionDisposition) canSend=\(model.canSend) canAccept=\(model.canAcceptMessage) unknown=\(model.observedRun.isUnknown) uncertain=\(model.uncertain)"
+                    )
                 }
                 model.submissionDisposition = .absent
                 expect(model.canSend, "positive absence removes the delivery constraint")

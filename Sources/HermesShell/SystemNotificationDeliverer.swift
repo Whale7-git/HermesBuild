@@ -6,6 +6,7 @@ import UserNotifications
 
 enum TaskNotificationAuthorization: String, Equatable, Sendable { case notDetermined, denied, authorized, provisional }
 
+@MainActor
 protocol TaskNotificationDelivering: AnyObject {
     func deliver(_ notification: TaskNotification, sound: Bool) async
     func authorizationStatus() async -> TaskNotificationAuthorization
@@ -17,6 +18,7 @@ extension TaskNotificationDelivering { func remove(identifier: String) async {} 
 
 #if canImport(UserNotifications)
 
+@MainActor
 final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
                                          UNUserNotificationCenterDelegate {
 
@@ -52,8 +54,8 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
         center.removePendingNotificationRequests(withIdentifiers: [identifier]); center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
-    static let sessionIDKey = "sessionID", instanceIDKey = "instanceID"
-    static let accountScopeKey = "accountScope"
+    nonisolated static let sessionIDKey = "sessionID", instanceIDKey = "instanceID"
+    nonisolated static let accountScopeKey = "accountScope"
 
     func authorizationStatus() async -> TaskNotificationAuthorization {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -71,16 +73,18 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
     // MARK: - 前台策略
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter,
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         guard let sessionID = info[Self.sessionIDKey] as? String, !sessionID.isEmpty,
               let instanceID = info[Self.instanceIDKey] as? String, !instanceID.isEmpty,
               let accountScope = info[Self.accountScopeKey] as? String, !accountScope.isEmpty else { return }
-        NotificationNavigation.shared.open(sessionID: sessionID, instanceID: instanceID, accountScope: accountScope)
+        await MainActor.run {
+            NotificationNavigation.shared.open(sessionID: sessionID, instanceID: instanceID, accountScope: accountScope)
+        }
     }
 
     // MARK: - 文案
@@ -101,6 +105,7 @@ final class SystemNotificationDeliverer: NSObject, TaskNotificationDelivering,
 
 #else
 
+@MainActor
 final class SystemNotificationDeliverer: TaskNotificationDelivering {
     static let shared = SystemNotificationDeliverer()
     private(set) var delivered: [TaskNotification] = []

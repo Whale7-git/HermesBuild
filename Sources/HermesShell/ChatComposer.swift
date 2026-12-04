@@ -78,8 +78,13 @@ struct ChatComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let contextPressure { contextPressureNotice(contextPressure) }
-            if readOnly && !quietReadOnlyNotice { readOnlyNotice }
-            else if !readOnly && readOnlyMessage != nil && !quietReadOnlyNotice { readOnlyNotice }
+            if readOnly && !quietReadOnlyNotice || readOnlyMessage != nil {
+                if let notice = ChatComposerFeedbackPolicy.blockingNotice(
+                    readOnly: readOnly, explicitMessage: readOnlyMessage, loading: loading
+                ) {
+                    inputNotice(notice)
+                }
+            }
             inputCard
         }.background(AppTheme.canvas).animation(nil, value: text)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick).sensoryFeedback(.impact(weight: .light), trigger: stopTick)
@@ -131,12 +136,13 @@ struct ChatComposer: View {
         insertCommandText(ChatComposerInsertionPlan.append(insertion.text, to: text))
         focused = true
     }
-    private var readOnlyNotice: some View {
+    private func inputNotice(_ message: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: loading || preparingSubmission ? "clock" : "info.circle")
-            Text(readOnlyMessage ?? (loading ? "正在读取会话…" : "此会话只读"))
+            Image(systemName: readOnly ? "lock.fill" : "exclamationmark.triangle.fill")
+            Text(message)
         }.font(.footnote).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal, 16).padding(.top, 6)
+            .accessibilityElement(children: .combine)
     }
     private var commandSuggestions: [ChatSlashCommand.Suggestion] {
         guard !readOnly, !preparingSubmission, focused, !composing else { return [] }

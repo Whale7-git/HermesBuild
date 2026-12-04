@@ -180,6 +180,7 @@ struct MessageOutbox: Equatable {
     var disposition: OutboxDeliveryDisposition = .none
     var submissionInFlight = false
     var dispatchInFlight = false
+    var dispatchRequestedWhileInFlight = false
     var editingTurnID: String?
     var userPaused = false
     var recoveryPaused = false
@@ -256,7 +257,10 @@ struct MessageOutbox: Equatable {
     mutating func restore(_ snapshot: [ChatQueuedTurn]) {
         entries = snapshot.map { original in
             var turn = original
-            if turn.state == .sending { turn.state = .unknown }
+            if turn.state == .sending {
+                turn.state = .unknown
+                turn.delivery = .uncertain
+            }
             turn.admittedAt = turn.admittedAt ?? turn.submittedAt ?? Date().timeIntervalSince1970
             if turn.state == .queued { turn.submissionKey = turn.submissionKey ?? RunSubmissionIdentity.make() }
             turn.automaticAfterStreamID = nil

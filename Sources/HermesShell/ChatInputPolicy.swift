@@ -35,6 +35,13 @@ enum ChatComposerActionPolicy {
 }
 
 enum ChatComposerFeedbackPolicy {
+    static func blockingNotice(readOnly: Bool, explicitMessage: String?,
+                               loading: Bool) -> String? {
+        if let explicitMessage { return explicitMessage }
+        guard readOnly else { return nil }
+        return loading ? "正在读取会话…" : "当前无法保存新消息，请检查本地存储或会话权限"
+    }
+
     static func sendHint(readOnly: Bool, loading: Bool, stopping: Bool,
                          composing: Bool, canSend: Bool, hasContent: Bool) -> String {
         if readOnly { return "当前无法保存新消息，请检查本地存储或会话权限" }

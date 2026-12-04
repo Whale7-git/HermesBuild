@@ -37,6 +37,19 @@ for (index, value) in nonFinite.enumerated() {
 let clamped = ChatUsage(fields:["last_prompt_tokens":1e12,"context_length":2e12])
 expect(clamped.promptTokens == 1_000_000_000_000 && clamped.contextLength == 2_000_000_000_000, "business-bound counters stay legal")
 expect(clamped.contextFraction == 0.5, "legal large counters still compute the fraction")
+expect(ChatMessageDeliveryStatus(delivery: .queued) == .queued,
+       "a durable local row starts with a per-message queued status")
+expect(ChatMessageDeliveryStatus(delivery: .submitting) == .sending,
+       "submission updates only that message's status")
+expect(ChatMessageDeliveryStatus(delivery: .accepted) == .sent,
+       "server acceptance is distinct from terminal delivery")
+expect(ChatMessageDeliveryStatus(delivery: .confirmed) == .delivered,
+       "a confirmed message reports delivery")
+expect(ChatMessageDeliveryStatus(delivery: .unconfirmed) == .unknown
+       && ChatMessageDeliveryStatus(delivery: .outboxUncertain, failed: true) == .failed,
+       "ambiguous and failed outcomes remain distinct")
+expect(Set([ChatMessageDeliveryStatus.queued, .failed, .unknown].map(\.symbol)).count == 3,
+       "queued, failed and unknown statuses expose distinct detail affordances")
 expect(ChatContextPressure(usage: nil) == nil, "missing usage never fabricates context pressure")
 expect(ChatContextPressure(usage: ChatUsage(fields: [
     "last_prompt_tokens": 7499, "context_length": 10000

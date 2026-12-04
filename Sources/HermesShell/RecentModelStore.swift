@@ -1,14 +1,14 @@
 import Foundation
 
+@MainActor
 final class RecentModelStore {
     static let shared = RecentModelStore()
 
     static let limit = 3
 
     private let defaults: UserDefaults
-    private let lock = NSLock()
     private var cache: [String: [String]] = [:]
-    private var loadedScopes: Set<String> = []
+    private var loadedScopes = Set<String>()
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -18,21 +18,19 @@ final class RecentModelStore {
 
     func remember(scope: String, id: String) {
         guard !scope.isEmpty, !id.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        var list = loadLocked(scope)
+        var list = load(scope)
         list.removeAll { $0 == id }
         list.insert(id, at: 0)
-        if list.count > Self.limit { list = Array(list.prefix(Self.limit)) }
+        if list.count > Self.limit {
+            list = Array(list.prefix(Self.limit))
+        }
         cache[scope] = list
-        persistLocked(list, scope: scope)
+        persist(list, scope: scope)
     }
 
     func ids(scope: String) -> [String] {
         guard !scope.isEmpty else { return [] }
-        lock.lock()
-        defer { lock.unlock() }
-        return loadLocked(scope)
+        return load(scope)
     }
 
     func availableIds(scope: String, in options: [ModelOption]) -> [String] {
@@ -42,25 +40,23 @@ final class RecentModelStore {
 
     func remove(scope: String) {
         guard !scope.isEmpty else { return }
-        lock.lock()
-        defer { lock.unlock() }
         cache.removeValue(forKey: scope)
         loadedScopes.insert(scope)
         defaults.removeObject(forKey: Self.storageKey(scope))
     }
 
     func clearAll() {
-        lock.lock()
-        defer { lock.unlock() }
-        for scope in cache.keys { defaults.removeObject(forKey: Self.storageKey(scope)) }
-        for scope in loadedScopes { defaults.removeObject(forKey: Self.storageKey(scope)) }
+        let scopes = Set(cache.keys).union(loadedScopes)
+        for scope in scopes {
+            defaults.removeObject(forKey: Self.storageKey(scope))
+        }
         cache = [:]
         loadedScopes = []
     }
 
     // MARK: - 内部
 
-    private func loadLocked(_ scope: String) -> [String] {
+    private func load(_ scope: String) -> [String] {
         if let hit = cache[scope] { return hit }
         loadedScopes.insert(scope)
         var list: [String] = []
@@ -77,7 +73,7 @@ final class RecentModelStore {
         return list
     }
 
-    private func persistLocked(_ list: [String], scope: String) {
+    private func persist(_ list: [String], scope: String) {
         let key = Self.storageKey(scope)
         guard !list.isEmpty else {
             defaults.removeObject(forKey: key)

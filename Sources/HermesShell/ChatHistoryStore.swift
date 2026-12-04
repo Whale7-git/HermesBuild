@@ -1,6 +1,7 @@
 import Foundation
+import Synchronization
 
-struct ChatHistoryRecord {
+struct ChatHistoryRecord: Sendable {
     let sessionID: String
     var messages: [ChatMessage]
     var tools: [ChatTool]
@@ -48,14 +49,11 @@ final class ChatHistoryStore: Sendable {
     private let report: (@Sendable (WriteReport) -> Void)?
     private let reportedFailures = ReportedFailures()
 
-    private final class ReportedFailures: @unchecked Sendable {
-        private let lock = NSLock()
-        private var values = Set<WriteFailure>()
+    private final class ReportedFailures: Sendable {
+        private let values = Mutex<Set<WriteFailure>>([])
 
         func insert(_ failure: WriteFailure) -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return values.insert(failure).inserted
+            values.withLock { $0.insert(failure).inserted }
         }
     }
 
@@ -194,7 +192,7 @@ final class ChatHistoryStore: Sendable {
         }
     }
 
-    private struct PendingWrite {
+    private struct PendingWrite: Sendable {
         let token: UUID
         let namespace: String
         let generation: UInt
@@ -203,16 +201,19 @@ final class ChatHistoryStore: Sendable {
         let scope: Scope
         let record: ChatHistoryRecord
         let policy: Policy
-        let task: DispatchWorkItem
+        let task: Task<Void, Never>
+    }
+
+    private struct PublicationState: Sendable {
+        var publishedGeneration: UInt = 0
+        var sessionGenerations: [String: UInt] = [:]
+        var retired = Set<String>()
+        var generation: UInt = 0
     }
 
     private static let queue = DispatchQueue(label: "HermesNative.history-cache", qos: .utility)
-    private static let generationLock = NSLock()
-    private static var publishedGeneration: UInt = 0
-    private static var sessionGenerations: [String: UInt] = [:]
-    private static var retired = Set<String>()
-    private static var generation: UInt = 0
-    private static var pending: [String: PendingWrite] = [:]
+    private static let publication = Mutex(PublicationState())
+    private static let pendingWrites = Mutex<[String: PendingWrite]>([:])
     private let scope: Scope
     private let root: URL
     private let policy: Policy
@@ -222,14 +223,17 @@ final class ChatHistoryStore: Sendable {
     init(instanceID: String, sessionID: String, accountScope: String,
          rootDirectory: URL? = nil, policy: Policy = Policy(),
          report: (@Sendable (WriteReport) -> Void)? = nil) {
-        scope = Scope(instanceID: instanceID, sessionID: sessionID, accountScope: accountScope)
-        root = rootDirectory ?? Self.defaultDirectory
+        let scope = Scope(instanceID: instanceID, sessionID: sessionID, accountScope: accountScope)
+        let root = rootDirectory ?? Self.defaultDirectory
+        let generations = Self.publication.withLock { state in
+            (state.publishedGeneration, state.sessionGenerations[scope.filename] ?? 0)
+        }
+        self.scope = scope
+        self.root = root
         self.policy = policy
         self.report = report
-        Self.generationLock.lock()
-        generation = Self.publishedGeneration
-        sessionGeneration = Self.sessionGenerations[scope.filename] ?? 0
-        Self.generationLock.unlock()
+        generation = generations.0
+        sessionGeneration = generations.1
     }
 
     func load() async -> ChatHistoryRecord? {
@@ -250,17 +254,27 @@ final class ChatHistoryStore: Sendable {
         Self.queue.async {
             guard self.valid else { return }
             let key = self.root.appendingPathComponent(self.scope.filename).path
-            Self.pending.removeValue(forKey: key)?.task.cancel()
-            let token = UUID()
-            let task = DispatchWorkItem {
-                let report = Self.writePending(key: key, token: token)
-                self.publish(report)
+            Self.pendingWrites.withLock { pending in
+                pending.removeValue(forKey: key)?.task.cancel()
             }
-            Self.pending[key] = PendingWrite(token: token, namespace: self.scope.namespace, generation: self.generation,
-                                             sessionGeneration: self.sessionGeneration,
-                                             root: self.root, scope: self.scope, record: record,
-                                             policy: self.policy, task: task)
-            Self.queue.asyncAfter(deadline: .now() + max(0, self.policy.debounce), execute: task)
+            let token = UUID()
+            let task = Task {
+                do {
+                    try await Task.sleep(for: .seconds(max(0, self.policy.debounce)))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                Self.queue.async {
+                    let report = Self.writePending(key: key, token: token)
+                    self.publish(report)
+                }
+            }
+            let pending = PendingWrite(token: token, namespace: self.scope.namespace, generation: self.generation,
+                                       sessionGeneration: self.sessionGeneration,
+                                       root: self.root, scope: self.scope, record: record,
+                                       policy: self.policy, task: task)
+            Self.pendingWrites.withLock { $0[key] = pending }
         }
     }
 
@@ -320,8 +334,14 @@ final class ChatHistoryStore: Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 let namespace = StorageScope(instanceID: instanceID, accountScope: accountScope).namespaceHash
-                retired.insert(namespace)
-                for key in pending.keys.filter({ pending[$0]?.namespace == namespace }) { pending.removeValue(forKey: key)?.task.cancel() }
+                Self.publication.withLock { state -> Void in
+                    state.retired.insert(namespace)
+                }
+                let cancelled = Self.pendingWrites.withLock { pending in
+                    let keys = pending.keys.filter { pending[$0]?.namespace == namespace }
+                    return keys.compactMap { pending.removeValue(forKey: $0) }
+                }
+                cancelled.forEach { $0.task.cancel() }
                 let directory = rootDirectory ?? defaultDirectory
                 guard let urls = cacheFiles(in: directory, extensions: ["json"]) else {
                     continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
@@ -346,14 +366,18 @@ final class ChatHistoryStore: Sendable {
     static func clearAll(rootDirectory: URL? = nil) async -> CleanupReport {
         await withCheckedContinuation { continuation in
             queue.async {
-                generation &+= 1
-                generationLock.lock()
-                publishedGeneration = generation
-                sessionGenerations.removeAll()
-                generationLock.unlock()
-                for value in pending.values { value.task.cancel() }
-                pending.removeAll()
-                retired.removeAll()
+                Self.publication.withLock { state in
+                    state.generation &+= 1
+                    state.publishedGeneration = state.generation
+                    state.sessionGenerations.removeAll()
+                    state.retired.removeAll()
+                }
+                let cancelled = Self.pendingWrites.withLock { pending in
+                    let values = Array(pending.values)
+                    pending.removeAll()
+                    return values
+                }
+                cancelled.forEach { $0.task.cancel() }
                 let directory = rootDirectory ?? defaultDirectory
                 guard let urls = cacheFiles(in: directory, extensions: ["json", "tool"]) else {
                     continuation.resume(returning: CleanupReport(attempted: 0, removed: 0, failed: 1))
@@ -372,11 +396,11 @@ final class ChatHistoryStore: Sendable {
                     continuation.resume(returning: .empty)
                     return
                 }
-                Self.generationLock.lock()
-                Self.sessionGenerations[self.scope.filename] = self.sessionGeneration &+ 1
-                Self.generationLock.unlock()
+                Self.publication.withLock { state in
+                    state.sessionGenerations[self.scope.filename] = self.sessionGeneration &+ 1
+                }
                 let url = self.root.appendingPathComponent(self.scope.filename)
-                Self.pending.removeValue(forKey: url.path)?.task.cancel()
+                Self.pendingWrites.withLock { $0.removeValue(forKey: url.path)?.task.cancel() }
                 let targets = ([url] + Self.resultFiles(for: url, in: self.root)).filter { FileManager.default.fileExists(atPath: $0.path) }
                 continuation.resume(returning: Self.removeFiles(targets))
             }
@@ -396,10 +420,11 @@ final class ChatHistoryStore: Sendable {
     }
 
     private var valid: Bool {
-        guard generation == Self.generation && !Self.retired.contains(scope.namespace) else { return false }
-        Self.generationLock.lock()
-        defer { Self.generationLock.unlock() }
-        return sessionGeneration == (Self.sessionGenerations[scope.filename] ?? 0)
+        Self.publication.withLock { state in
+            generation == state.generation
+                && !state.retired.contains(scope.namespace)
+                && sessionGeneration == (state.sessionGenerations[scope.filename] ?? 0)
+        }
     }
 
     private static var defaultDirectory: URL {
@@ -415,14 +440,18 @@ final class ChatHistoryStore: Sendable {
 
     @discardableResult
     private static func writePending(key: String, token: UUID? = nil) -> WriteReport {
-        if let token, pending[key]?.token != token { return .ok }
-        guard let item = pending.removeValue(forKey: key) else { return .ok }
+        let item = pendingWrites.withLock { pending -> PendingWrite? in
+            if let token, pending[key]?.token != token { return nil }
+            return pending.removeValue(forKey: key)
+        }
+        guard let item else { return .ok }
         item.task.cancel()
-        generationLock.lock()
-        let sessionIsCurrent = item.sessionGeneration == (sessionGenerations[item.scope.filename] ?? 0)
-        generationLock.unlock()
-        guard item.generation == generation, !retired.contains(item.namespace),
-              sessionIsCurrent else {
+        let isCurrent = publication.withLock { state in
+            item.generation == state.generation
+                && !state.retired.contains(item.namespace)
+                && item.sessionGeneration == (state.sessionGenerations[item.scope.filename] ?? 0)
+        }
+        guard isCurrent else {
             return .ok
         }
         guard item.record.sessionID == item.scope.sessionID else { return .ok }

@@ -49,7 +49,7 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        SWIFT_VERSION: "5.0"
+        SWIFT_VERSION: "6.0"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGN_IDENTITY: ""
@@ -69,7 +69,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.whale7.hermes.uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: HermesShell
-        SWIFT_VERSION: "5.0"
+        SWIFT_VERSION: "6.0"
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO
 schemes:

@@ -511,8 +511,14 @@ extension NativeChatModel {
     private func syncIdleHistoryPage(generation: UInt, preserveLoadedOlder: Bool) async {
         do {
             let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
-            guard generation == revision, !Task.isCancelled, !suspended, !runtimeRetired, !running, pendingSend == nil, activeTurnRecovery == nil else { return }
+            guard generation == revision, !Task.isCancelled, !suspended, !runtimeRetired else { return }
             guard page.sessionID == sessionID else { throw ChatCoreError.malformed("history session mismatch") }
+            guard !running, pendingSend == nil, activeTurnRecovery == nil else {
+                // A POST or an authoritative Run started after the content
+                // read began. Its state owns the session now, so this older
+                // content page cannot apply or clear the post-submit row.
+                return
+            }
             let synchronized = conversationStore.synchronize(
                 page, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil, activeRunID: streamID, previousOffset: olderOffset, olderLimitReached: olderLimitReached,
                 maxMessages: Self.maxLoadedMessages)
