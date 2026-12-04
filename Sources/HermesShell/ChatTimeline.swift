@@ -189,11 +189,8 @@ enum ChatTaskToolInspector {
     struct Counts: Equatable {
         let total: Int; let finished: Int; let failed: Int; let active: Int; let unresolved: Int
     }
-    enum RowStatus: Equatable {
-        case finished, failed, active, unresolved
-    }
     struct Row: Identifiable, Equatable {
-        let id: String; let name: String; let status: RowStatus
+        let id: String; let name: String; let status: ChatToolStatus
     }
     struct Snapshot: Equatable {
         var rows: [Row] = []
@@ -208,14 +205,13 @@ enum ChatTaskToolInspector {
         var finished = 0, failed = 0, active = 0, unresolved = 0
         let rows = current.reversed().map { tool -> Row in
             let value = ChatToolStatus.of(tool, running: live, active: live)
-            let status: RowStatus
             switch value {
-            case .failed: failed += 1; status = .failed
-            case .finished: finished += 1; status = .finished
-            case .active: active += 1; status = .active
-            case .unresolved: unresolved += 1; status = .unresolved
+            case .failed: failed += 1
+            case .finished: finished += 1
+            case .active: active += 1
+            case .unresolved: unresolved += 1
             }
-            return Row(id: tool.id, name: tool.name, status: status)
+            return Row(id: tool.id, name: tool.name, status: value)
         }
         return Snapshot(rows: rows, counts: Counts(total: rows.count,
             finished: finished, failed: failed, active: active, unresolved: unresolved))
