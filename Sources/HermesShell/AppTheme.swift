@@ -18,14 +18,11 @@ enum AppTheme {
 
     static let pagePadding: CGFloat = 20
     static let pageInset: CGFloat = 20
-    static let rowGap: CGFloat = 16
     static let groupGap: CGFloat = 8
-    static let cardInset: CGFloat = 12
 
     static let radiusS: CGFloat = 8
     static let radiusM: CGFloat = 12
     static let radiusL: CGFloat = 16
-    static let radiusXL: CGFloat = 24
     static let radiusSheet: CGFloat = 28
     static let radiusComposer: CGFloat = 27
     static let radiusQuote: CGFloat = 12
@@ -33,10 +30,6 @@ enum AppTheme {
 
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
-
-    static var isHighContrast: Bool {
-        UITraitCollection.current.accessibilityContrast == .high
-    }
 
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in

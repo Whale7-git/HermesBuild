@@ -328,7 +328,7 @@ enum GatewayDecode {
 
 // MARK: - 宽松取值
 
-private func gatewayRoot(_ data: Data, what: String) throws -> [String: Any] {
+func gatewayRoot(_ data: Data, what: String) throws -> [String: Any] {
     guard let object = try? JSONSerialization.jsonObject(with: data) else {
         throw GatewayDecodeError.malformed("\(what)不是合法 JSON")
     }
@@ -338,14 +338,14 @@ private func gatewayRoot(_ data: Data, what: String) throws -> [String: Any] {
     return root
 }
 
-private func gatewayString(_ value: Any?) -> String? {
+func gatewayString(_ value: Any?) -> String? {
     guard let value, !(value is NSNull) else { return nil }
     if let text = value as? String { return text }
     if let number = value as? NSNumber { return number.stringValue }
     return nil
 }
 
-private func gatewayIdentifier(_ value: Any?) -> String? {
+func gatewayIdentifier(_ value: Any?) -> String? {
     guard let value, !(value is NSNull) else { return nil }
     if let text = value as? String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
