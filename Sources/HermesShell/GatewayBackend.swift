@@ -811,8 +811,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private func indexAcceptedRun(_ runID: String, sessionID: String,
                                   submissionKey: String? = nil) {
         runStore.remember(
-            sessionID: sessionID,
             runID: runID,
+            sessionID: sessionID,
             submissionKey: submissionKey
         )
         clearFailedRunProbes(runID: runID)
