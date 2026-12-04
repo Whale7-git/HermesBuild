@@ -15,7 +15,8 @@ final class GatewayRunStore {
     private let generation: String
     private var values, unresolved: [String: String]
     private var terminalReceipts: [String: TerminalReceipt] = [:]
-    private var userReleased, historySettled: [String: [String]] = [:]
+    private var userReleased: [String: [String]] = [:]
+    private var historySettled: [String: [String]] = [:]
     private var contentSettlements: [String: HistoryContentSettlement] = [:]
     private var didDiagnoseRetired = false
     private(set) var persistenceFailed = false
