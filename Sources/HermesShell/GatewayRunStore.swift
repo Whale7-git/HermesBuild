@@ -55,7 +55,8 @@ final class GatewayRunStore {
 
     init(scope: String?, defaults: UserDefaults = .standard,
          protectedOutputRoot: URL? = nil) {
-        self.defaults = scope == nil ? nil : defaults
+        let persistentDefaults = scope == nil ? nil : defaults
+        self.defaults = persistentDefaults
         if let root = protectedOutputRoot, let scope,
            let separator = scope.lastIndex(of: "|") {
             protectedOutputScope = (
@@ -76,22 +77,31 @@ final class GatewayRunStore {
         userReleasedKey = key + ".userReleased"
         historySettledKey = key + ".historySettled"
         settlementKeyName = key + ".historySettlements"
-        generation = defaults.string(forKey: generationKey) ?? UUID().uuidString
-        if scope != nil { defaults.set(generation, forKey: generationKey) }
-        if defaults == nil {
+        generation = persistentDefaults?.string(forKey: generationKey) ?? UUID().uuidString
+        persistentDefaults?.set(generation, forKey: generationKey)
+        if persistentDefaults == nil {
             ephemeralRecords = [:]
-        } else if !defaults.bool(forKey: migrationKey),
+        } else if !persistentDefaults!.bool(forKey: migrationKey),
                   loadRecords().isEmpty {
             let migrated = migrateLegacyRecords()
             if !migrated.isEmpty, persistRecords(migrated) {
-                defaults.set(true, forKey: migrationKey)
+                persistentDefaults!.set(true, forKey: migrationKey)
             } else if migrated.isEmpty {
-                defaults.set(true, forKey: migrationKey)
+                persistentDefaults!.set(true, forKey: migrationKey)
             } else {
                 persistenceFailed = true
             }
-        } else if !defaults.bool(forKey: migrationKey) {
-            defaults.set(true, forKey: migrationKey)
+        } else if !persistentDefaults!.bool(forKey: migrationKey) {
+            persistentDefaults!.set(true, forKey: migrationKey)
+        }
+        if protectedOutputScope != nil {
+            let records = loadRecords()
+            let containsInlineOutput = records.values.contains { rows in
+                rows.contains { $0.output?.isEmpty == false }
+            }
+            if containsInlineOutput, !persistRecords(records) {
+                persistenceFailed = true
+            }
         }
     }
 
@@ -121,7 +131,7 @@ final class GatewayRunStore {
             noteRetired()
             return [:]
         }
-        guard let defaults else { return ephemeralRecords }
+        guard defaults != nil else { return ephemeralRecords }
         guard let records = decode([String: [RunRecord]].self, key: recordsKey) else {
             return [:]
         }

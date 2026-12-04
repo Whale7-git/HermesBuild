@@ -612,8 +612,10 @@ actor ConcurrencyProbe {
         orderedStore.remember(runID: "new-run", sessionID: "s")
         check(orderedStore.recordTerminal(runID: "new-run", sessionID: "s", outcome: .completed, output: "new reply"),
               "new terminal stored")
-        check(!orderedStore.recordTerminal(runID: "old-run", sessionID: "s", outcome: .completed),
-              "unowned late terminal cannot replace the newer receipt")
+        check(orderedStore.recordTerminal(runID: "old-run", sessionID: "s", outcome: .completed),
+              "a late terminal is retained on its own Run record")
+        check(orderedStore.terminalOutput(sessionID: "s", runID: "old-run") == "old reply",
+              "the late Run keeps its independent reply")
         check(orderedStore.terminalOutput(sessionID: "s", runID: "new-run") == "new reply",
               "late callback leaves newer reply intact")
 
@@ -769,30 +771,31 @@ actor ConcurrencyProbe {
         check(transport.requests.last?.value(forHTTPHeaderField: "Last-Event-ID") == "6", "SSE resume sequence reaches transport")
         // Malformed terminal frames are not terminal evidence. Surface the
         // error but retain the exact active record for read-only reconciliation.
-        _ = try await restarted.startNativeTurn(sessionID: "s", text: "fixture")
-        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == run,
-              "run is armed again before the malformed terminal frame")
+        transport.acceptedRunBody["run_id"] = "malformed-terminal-run"
+        let malformedRun = try await restarted.startNativeTurn(sessionID: "s", text: "fixture")
+        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == malformedRun,
+              "a new live Run owns the session before the malformed terminal frame")
         transport.frames = [SSEFrame(event: "error", data: "not json", id: "8")]
         var malformedTerminal: [String] = []
-        try await restarted.streamNativeTurn(streamID: run, lastEventID: nil) { frame in
+        try await restarted.streamNativeTurn(streamID: malformedRun, lastEventID: nil) { frame in
             malformedTerminal.append(frame.event)
             return true
         }
         check(malformedTerminal == ["apperror"],
               "an unmappable terminal frame still surfaces a visible failure")
-        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == run,
+        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == malformedRun,
               "a malformed generic error cannot retire an accepted run")
         // 非终态坏帧不能顺手清 run：只有白名单里的原始事件名才有这个权力。
-        _ = try await restarted.startNativeTurn(sessionID: "s", text: "fixture")
         transport.frames = [SSEFrame(event: "message.delta", data: "not json", id: "9")]
         var ignoredFrames: [String] = []
-        try await restarted.streamNativeTurn(streamID: run, lastEventID: nil) { frame in
+        try await restarted.streamNativeTurn(streamID: malformedRun, lastEventID: nil) { frame in
             ignoredFrames.append(frame.event)
             return true
         }
         check(ignoredFrames.isEmpty, "a malformed non-terminal frame produces no app frame")
-        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == run,
+        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == malformedRun,
               "a malformed non-terminal frame must not retire a live run")
+        transport.acceptedRunBody["run_id"] = run
         // An explicit foreign Run/Session identity must not reach the UI or
         // terminal store. A valid terminal SSE must retain its own reply even
         // if the client never saw a message delta and GET later returns 404.
@@ -822,15 +825,15 @@ actor ConcurrencyProbe {
               "terminal SSE retains output across backend recreation")
         // T-07: a replay-gap is NOT proof that a waiting approval has finished.
         transport.frames = [SSEFrame(event: "replay.truncated",
-            data: #"{"event":"replay.truncated","run_id":"run-fixture"}"#, id: "10")]
+            data: "{\"event\":\"replay.truncated\",\"run_id\":\"\(malformedRun)\"}", id: "10")]
         var replayGapEvents: [String] = []
-        try await restarted.streamNativeTurn(streamID: run, lastEventID: "9") { frame in
+        try await restarted.streamNativeTurn(streamID: malformedRun, lastEventID: "9") { frame in
             replayGapEvents.append(frame.event)
             return true
         }
         check(replayGapEvents == ["replay_truncated"],
               "replay gap is delivered as nonterminal recovery notice")
-        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == run,
+        check(GatewayRunStore(scope: "instance|account", defaults: defaults).runID(for: "s") == malformedRun,
               "replay gap must not retire an accepted Run or its approval")
         // 该记录留到后面的 removeAll 一起清；成功 stop 只是「已受理」，按设计不清记录。
         transport.manySessions = true
