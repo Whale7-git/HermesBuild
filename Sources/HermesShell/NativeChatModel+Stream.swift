@@ -811,13 +811,19 @@ extension NativeChatModel {
     private func settleObservedAbsentRun() {
         guard observedRun.isUnknown, activeTurnRecovery == nil,
               pendingSend == nil, streamID == nil else { return }
-        guard let runID: String
         switch observedRun {
         case .unknown(let value):
-            runID = value
+            if !value.isEmpty {
+                settleUnknownRun(value)
+            } else {
+                observedRun = .none
+            }
         default:
             return
         }
+    }
+
+    private func settleUnknownRun(_ runID: String) {
         if let archived = archivedRunReplies.first(where: {
             $0.runID == runID && $0.receipt == nil && $0.outcome != nil
         }), let outcome = archived.outcome {
@@ -830,10 +836,6 @@ extension NativeChatModel {
            archived.receipt == nil, let outcome = archived.outcome {
             awaitingObservedSuccessorOf = nil
             observedRun = .settled(runID: predecessor, outcome: outcome)
-            return
-        }
-        if runID.isEmpty {
-            observedRun = .none
         }
     }
 
