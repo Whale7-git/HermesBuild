@@ -16,19 +16,14 @@ extension NativeChatModel {
         let generation = revision
         let cached = await historyStore?.load()
         guard generation == revision, !Task.isCancelled else { return }
-        guard let cached, cached.sessionID == sessionID,
-              buffer.messages.isEmpty, buffer.tools.isEmpty else { return }
-        buffer = ChatTranscript()
-        buffer.messages = Array(cached.messages.suffix(Self.cachedWarmupMessages))
-        let visibleIDs = Set(buffer.messages.map(\.id))
-        buffer.tools = Array(cached.tools.filter {
-            $0.afterMessageID.map { visibleIDs.contains($0) } ?? true
-        }.suffix(Self.cachedWarmupMessages))
-        buffer.usage = cached.usage
+        guard let cached else { return }
+        guard let warmedOffset = conversationStore.warmup(
+            from: cached, maxMessages: Self.cachedWarmupMessages,
+            sessionID: sessionID) else { return }
         if cached.uncachedToolCount > 0 && notice == nil {
             notice = "本地尚缺 \(cached.uncachedToolCount) 项工具记录，联网后可同步。"
         }
-        olderOffset = max(cached.olderOffset, buffer.messages.first?.sourceIndex ?? cached.olderOffset)
+        olderOffset = warmedOffset
         sessionModel = cached.model
         streamID = nil
         lastEventID = nil
@@ -108,20 +103,17 @@ extension NativeChatModel {
                 historySettlement: (pages: [covered], proof: proof)) else {
             return false
         }
-        let (earlierMessages, earlierTools) = applyHistoryContent(
-            covered, preserveLoadedOlder: preserveLoadedOlder)
-        confirmedHistoryEnd = proof.coveredTo
+        let synchronized = conversationStore.synchronize(
+            covered, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil,
+            activeRunID: streamID, previousOffset: olderOffset,
+            olderLimitReached: olderLimitReached, maxMessages: Self.maxLoadedMessages,
+            confirmedEnd: proof.coveredTo)
+        olderOffset = synchronized.applied.olderOffset
+        olderLimitReached = synchronized.applied.olderLimitReached
         bindPlaceholderCandidates(in: covered)
-        var record = ChatHistoryRecord(snapshot: covered)
-        if !earlierMessages.isEmpty {
-            record.messages.insert(contentsOf: earlierMessages, at: 0)
-            record.tools.insert(contentsOf: earlierTools, at: 0)
-            record.olderOffset = olderOffset
-        }
-        confirmedHistory = record
+        let record = synchronized.record
         historyStore?.schedule(record)
         retireSynchronizedArchives(in: covered)
-        historyFresh = true
         historyLoadFailurePending = false
         authenticationReported = false
         error = nil
@@ -455,59 +447,6 @@ extension NativeChatModel {
             + tool.result.utf8.count + (tool.afterMessageID?.utf8.count ?? 0)
     }
 
-    @discardableResult
-    private func trimLoadedMessages() -> Bool {
-        let count = buffer.messages.count
-        var remainingBytes = loadedBytes
-        guard count > Self.maxLoadedMessages || remainingBytes > Self.maxLoadedBytes else { return false }
-
-        var toolBytesByAnchor: [String: Int] = [:]
-        for tool in buffer.tools {
-            if let anchor = tool.afterMessageID {
-                toolBytesByAnchor[anchor, default: 0] += Self.cost(tool)
-            }
-        }
-        var removedMessages = 0
-        while count - removedMessages > 1 &&
-              (count - removedMessages > Self.maxLoadedMessages ||
-               remainingBytes > Self.maxLoadedBytes) {
-            let oldest = buffer.messages[removedMessages]
-            remainingBytes -= Self.cost(oldest) + (toolBytesByAnchor[oldest.id] ?? 0)
-            removedMessages += 1
-        }
-        if removedMessages > 0 {
-            buffer.messages.removeFirst(removedMessages)
-            pruneOrphanedTools()
-        }
-
-        var removedTools = 0
-        remainingBytes = loadedBytes
-        if remainingBytes > Self.maxLoadedBytes && buffer.tools.count > 1 {
-            for tool in buffer.tools.dropLast() where remainingBytes > Self.maxLoadedBytes {
-                remainingBytes -= Self.cost(tool)
-                removedTools += 1
-            }
-            if removedTools > 0 { buffer.tools.removeFirst(removedTools) }
-        }
-        return removedMessages > 0 || removedTools > 0
-    }
-
-    private func pruneOrphanedTools() {
-        guard !buffer.tools.isEmpty else { return }
-        let visible = Set(buffer.messages.map(\.id))
-        let kept = buffer.tools.filter { tool in
-            guard let anchor = tool.afterMessageID else { return true }
-            return visible.contains(anchor)
-        }
-        if kept.count != buffer.tools.count { buffer.tools = kept }
-    }
-
-    private func historyPrefix(for snap: ChatSnapshot, source: ChatTranscript, preserve: Bool)
-        -> (messages: [ChatMessage], tools: [ChatTool]) {
-        ConversationStore.historyPrefix(for: snap, source: source, preserve: preserve,
-                                        confirmedHistoryEnd: confirmedHistoryEnd, isCached: cachedHistoryDate != nil)
-    }
-
     private func bindPlaceholderCandidates(in snap: ChatSnapshot) {
         guard !placeholderCandidates.isEmpty else { return }
         var remaining: [PlaceholderCandidate] = []
@@ -681,84 +620,18 @@ extension NativeChatModel {
     @discardableResult
     private func displayUnverifiedHistory(_ snap: ChatSnapshot) -> Bool {
         guard canDisplayUnverifiedHistory else { return false }
-        let existing = buffer.messages
-        let oldTail = existing.last?.sourceIndex
-        if let oldTail {
-            guard snap.rawMessageEndIndex > oldTail else { return false }
-            let oldByIndex = Dictionary(existing.compactMap { message in
-                message.sourceIndex.map { ($0, message.id) }
-            }, uniquingKeysWith: { first, _ in first })
-            let newByIndex = Dictionary(snap.messages.compactMap { message in
-                message.sourceIndex.map { ($0, message.id) }
-            }, uniquingKeysWith: { first, _ in first })
-            guard snap.messages.allSatisfy({ message in
-                guard let index = message.sourceIndex, let oldID = oldByIndex[index] else { return true }
-                return oldID == message.id
-            }), existing.allSatisfy({ message in
-                guard let index = message.sourceIndex, index >= snap.olderOffset else { return true }
-                return newByIndex[index] == message.id
-            }) else { return false }
+        switch conversationStore.applyUnverifiedHistory(
+            snap, currentOffset: olderOffset, maxMessages: Self.maxLoadedMessages) {
+        case .rejected:
+            return false
+        case .unchanged:
+            return true
+        case .applied(let applied):
+            olderOffset = applied.olderOffset
+            olderLimitReached = applied.olderLimitReached
+            flush()
+            return true
         }
-        let contiguous = oldTail.map { snap.olderOffset <= $0 + 1 } ?? false
-        let prefix = contiguous ? existing.filter { ($0.sourceIndex ?? Int.max) < snap.olderOffset } : []
-        let prefixIDs = Set(prefix.map(\.id))
-        let incomingIDs = Set(snap.tools.map(\.id))
-        let prefixTools = buffer.tools.filter { tool in
-            !incomingIDs.contains(tool.id) && tool.afterMessageID.map { prefixIDs.contains($0) } == true
-        }
-        let messages = prefix + snap.messages
-        let tools = prefixTools + snap.tools
-        let messagesChanged = buffer.messages != messages
-        let toolsChanged = buffer.tools != tools
-        let newOffset = prefix.isEmpty ? snap.olderOffset : min(olderOffset, snap.olderOffset)
-        guard messagesChanged || toolsChanged || buffer.usage != snap.usage ||
-              olderOffset != newOffset || cachedHistoryDate != nil else { return true }
-        if messagesChanged { buffer.messages = messages }
-        if toolsChanged { buffer.tools = tools }
-        if buffer.usage != snap.usage { buffer.usage = snap.usage }
-        olderOffset = newOffset
-        _ = trimLoadedMessages()
-        if let first = buffer.messages.first?.sourceIndex {
-            olderOffset = max(olderOffset, first)
-        }
-        if cachedHistoryDate != nil { historyReadActivity = .idle }
-        flush()
-        return true
-    }
-
-    private func applyHistoryContent(_ snap: ChatSnapshot, preserveLoadedOlder: Bool)
-        -> (messages: [ChatMessage], tools: [ChatTool]) {
-        let wasCached = cachedHistoryDate != nil
-        let previousOffset = olderOffset
-        var windowTrimmed = false
-        let carriedNotices = buffer.notices
-        let keepsAccumulator = !wasCached && lastEventID != nil && snap.activeStreamID != nil
-            && snap.activeStreamID == streamID && !buffer.terminal
-        let (earlierMessages, earlierTools) = historyPrefix(for: snap, source: buffer,
-                                                            preserve: preserveLoadedOlder)
-        if wasCached || lastEventID == nil || snap.activeStreamID == nil || snap.activeStreamID != streamID || buffer.terminal {
-            cancelCheckpointEncoding()
-            let previousUsage = wasCached ? nil : buffer.usage
-            let wasTerminal = buffer.terminal
-            buffer = ChatTranscript()
-            buffer.notices = carriedNotices
-            buffer.usage = previousUsage
-            buffer.messages = earlierMessages + snap.messages
-            buffer.tools = earlierTools + snap.tools
-            windowTrimmed = trimLoadedMessages()
-            if wasTerminal { buffer.terminal = true }
-            lastEventID = nil
-        }
-        buffer.usage = buffer.usage?.merging(snap.usage) ?? snap.usage
-        olderOffset = !earlierMessages.isEmpty || keepsAccumulator ? min(previousOffset, snap.olderOffset) : snap.olderOffset
-        if windowTrimmed, let first = buffer.messages.first?.sourceIndex {
-            olderOffset = max(olderOffset, first)
-        }
-        if buffer.messages.count < Self.maxLoadedMessages { olderLimitReached = false }
-        readOnly = snap.readOnly
-        sessionModel = snap.model
-        sessionProvider = snap.modelProvider
-        return (earlierMessages, earlierTools)
     }
 
     private func syncIdleHistoryPage(generation: UInt, preserveLoadedOlder: Bool) async {
@@ -770,20 +643,16 @@ extension NativeChatModel {
             guard page.sessionID == sessionID else {
                 throw ChatCoreError.malformed("history session mismatch")
             }
-            let (earlierMessages, earlierTools) = applyHistoryContent(page, preserveLoadedOlder: preserveLoadedOlder)
-            confirmedHistoryEnd = page.rawMessageEndIndex
+            let synchronized = conversationStore.synchronize(
+                page, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil,
+                activeRunID: streamID, previousOffset: olderOffset,
+                olderLimitReached: olderLimitReached, maxMessages: Self.maxLoadedMessages)
+            let record = synchronized.record
+            olderOffset = synchronized.applied.olderOffset
+            olderLimitReached = synchronized.applied.olderLimitReached
             bindPlaceholderCandidates(in: page)
-            var record = ChatHistoryRecord(snapshot: page)
-            if !earlierMessages.isEmpty {
-                record.messages.insert(contentsOf: earlierMessages, at: 0)
-                record.tools.insert(contentsOf: earlierTools, at: 0)
-                record.olderOffset = olderOffset
-            }
-            confirmedHistory = record
             historyStore?.schedule(record)
             retireSynchronizedArchives(in: page)
-            if !archivedRunReplies.isEmpty { confirmedHistoryEnd = nil }
-            historyFresh = true
             historyLoadFailurePending = false
             authenticationReported = false
             error = nil
@@ -927,7 +796,13 @@ extension NativeChatModel {
         }
         latestRecoverySnapshot = snap
         unavailableRunStatusID = nil
-        let (earlierMessages, earlierTools) = applyHistoryContent(snap, preserveLoadedOlder: preserveLoadedOlder)
+        let synchronized = conversationStore.synchronize(
+            snap, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil,
+            activeRunID: streamID, previousOffset: olderOffset,
+            olderLimitReached: olderLimitReached, maxMessages: Self.maxLoadedMessages)
+        let record = synchronized.record
+        olderOffset = synchronized.applied.olderOffset
+        olderLimitReached = synchronized.applied.olderLimitReached
         streamID = snap.activeStreamID
         if snap.activeRunEvidence != .unknown, incompletePendingControlsRunID != snap.activeStreamID {
             incompletePendingControlsRunID = nil
@@ -950,7 +825,6 @@ extension NativeChatModel {
             localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable && !stageCleanupFailed {
             outboxStorageHealth = .ok
         }
-        confirmedHistoryEnd = snap.rawMessageEndIndex
         bindPlaceholderCandidates(in: snap)
         if let pending = pendingSend, !submitting {
             switch pending.resolution(in: snap) {
@@ -1025,16 +899,8 @@ extension NativeChatModel {
         authenticationReported = false
         historyReadActivity = .idle
         streamActivity = snap.activeStreamID == nil ? .detached : .streaming(connected: false)
-        var record = ChatHistoryRecord(snapshot: snap)
-        if !earlierMessages.isEmpty {
-            record.messages.insert(contentsOf: earlierMessages, at: 0)
-            record.tools.insert(contentsOf: earlierTools, at: 0)
-            record.olderOffset = olderOffset
-        }
-        confirmedHistory = record
         historyStore?.schedule(record)
         retireSynchronizedArchives(in: snap)
-        if !archivedRunReplies.isEmpty { confirmedHistoryEnd = nil }
         flush()
     }
 
@@ -1366,14 +1232,11 @@ extension NativeChatModel {
                         continue
                     }
                     self.retireSynchronizedArchives(in: snap)
-                    self.confirmedHistoryEnd = self.archivedRunReplies.isEmpty ? snap.rawMessageEndIndex : nil
-                    var record = ChatHistoryRecord(snapshot: snap)
-                    record.messages = self.buffer.messages
-                    record.tools = self.buffer.tools
-                    record.olderOffset = self.olderOffset
-                    self.confirmedHistory = record
+                    let record = self.conversationStore.recordProjectedHistory(
+                        snap, transcript: self.buffer, olderOffset: self.olderOffset,
+                        fresh: self.archivedRunReplies.isEmpty)
                     self.historyStore?.schedule(record)
-                    self.historyFresh = self.archivedRunReplies.isEmpty
+                    self.historyFresh = self.conversationStore.historyFresh
                     self.flush()
                     if self.archivedRunReplies.isEmpty { return }
                 } catch {
@@ -1389,8 +1252,9 @@ extension NativeChatModel {
     func flush() {
         publishTask?.cancel()
         publishTask = nil
-        transcript = conversationStore.projectedPresentation()
-        reasoning = buffer.reasoning
+        let conversation = conversationPresentation
+        transcript = conversation.transcript
+        reasoning = conversation.transcript.reasoning
         scheduleArchiveBackfill()
     }
 
@@ -1450,17 +1314,20 @@ extension NativeChatModel {
                             self.notice = nil
                             self.error = nil
                         }
-                        let prefix: (messages: [ChatMessage], tools: [ChatTool])
+                        var prefix: (messages: [ChatMessage], tools: [ChatTool]) = ([], [])
                         if frame.event == "done" {
                             let snapshot = try ChatSnapshot(data: Data(frame.data.utf8))
                             guard snapshot.sessionID == self.sessionID else { throw ChatCoreError.malformed("done session mismatch") }
-                            prefix = self.historyPrefix(for: snapshot, source: self.buffer, preserve: true)
+                            prefix = self.conversationStore.applyHistoryPrefix(for: snapshot, preserve: true)
                         } else { prefix = ([], []) }
                         try self.buffer.apply(frame)
                         if !prefix.messages.isEmpty {
                             self.buffer.messages.insert(contentsOf: prefix.messages, at: 0)
                             self.buffer.tools.insert(contentsOf: prefix.tools, at: 0)
-                            self.trimLoadedMessages()
+                            self.conversationStore.trim(
+                                maxMessages: Self.maxLoadedMessages,
+                                maxBytes: Self.maxLoadedBytes,
+                                olderOffset: &self.olderOffset)
                         }
                         if frame.event == "replay_truncated" {
                             self.cancelCheckpointEncoding()

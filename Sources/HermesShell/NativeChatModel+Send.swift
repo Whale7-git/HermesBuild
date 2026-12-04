@@ -1068,22 +1068,29 @@ extension NativeChatModel {
         guard !runtimeRetired, !queueRecoveryUnreadable, !pendingRecoveryUnreadable else {
             return .failed(.corruptFile)
         }
-        let pendingResult = persistPendingSend()
-        guard pendingResult.succeeded else { return pendingResult }
-        let result = commitOutboxSnapshot(queuedTurns)
+        let repaired = repairOutboxPersistence()
+        guard repaired.pending.succeeded else {
+            recordLocalWrite(repaired.pending, record: .pendingSend)
+            return repaired.pending
+        }
+        let result = repaired.queue
         guard result.succeeded else {
             recordLocalWrite(result, record: .queuedTurns)
-            outboxStorageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
             return result
         }
         recordSuccessfulLocalWrite(record: .queuedTurns)
-        if localRecordIssues[.activeRun] == nil && localRecordIssues[.pendingSend] == nil &&
-            localRecordIssues[.queuedTurns] == nil && !recoveryRecordsUnreadable &&
-            !messageOutbox.stageCleanupBlocksNetworkMutation &&
-            !messageOutbox.attachmentOwnershipUnverified {
-            outboxStorageHealth = .ok
+        recordSuccessfulLocalWrite(record: .pendingSend)
+        if let failure = repaired.repairedPendingFailure {
+            pendingRecoveryUnreadable = true
+            recordLocalIssue(.pendingSend,
+                failure: repaired.pendingUnreadableFailure ?? failure)
         }
-        guard !outboxStorageNeedsAttention else { return .failed(.diskWrite) }
+        if let failure = repaired.repairedAcceptedFailure {
+            activeRecoveryUnreadable = true
+            recordLocalIssue(.activeRun,
+                failure: repaired.acceptedUnreadableFailure ?? failure)
+        }
+        guard !repaired.needsAttention else { return .failed(.diskWrite) }
         if localRecordIssues[.queuePause] != nil {
             let saved = draftStore?.saveQueueUserPaused(queueUserPaused) ?? .ok
             guard saved.succeeded else {

@@ -211,7 +211,7 @@ final class ChatTimelineProjection: ObservableObject {
 }
 
 struct ChatTimelineRuntime: Equatable {
-    let outbox: MessageOutbox
+    let outbox: OutboxPresentation
     let running: Bool
     let toolsAreLive: Bool
 }
@@ -220,10 +220,11 @@ extension NativeChatModel {
     var timelineRuntimePublisher: AnyPublisher<ChatTimelineRuntime, Never> {
         $streamActivity.combineLatest($observedRun, $messageOutbox, $suspended)
             .map { stream, run, outbox, suspended in
-                let running = outbox.submissionInFlight || stream != .detached
-                let uncertain = run.isUnknown || outbox.hasUnresolvedDelivery ||
+                let presentation = OutboxPresentation(outbox)
+                let running = presentation.submissionInFlight || stream != .detached
+                let uncertain = run.isUnknown || presentation.hasUnresolvedDelivery ||
                     (run.isActive && !running)
-                return ChatTimelineRuntime(outbox: outbox, running: running,
+                return ChatTimelineRuntime(outbox: presentation, running: running,
                     toolsAreLive: running && stream == .streaming(connected: true) &&
                         !uncertain && !suspended)
             }

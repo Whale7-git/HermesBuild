@@ -132,7 +132,7 @@ struct OutboxTimelineOverlay {
     private var cachedAcceptedReceipt: ActiveTurnRecovery?
     private var cachedRows: [ChatMessage] = []
 
-    mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] {
+    mutating func rows(outbox: OutboxPresentation, transcript: ChatTranscript) -> [ChatMessage] {
         let structure = transcript.transcriptStructureID
         let accepted = outbox.acceptedReceipt
         if let structure, structure == cachedStructure, outbox.entries == cachedEntries,
@@ -144,6 +144,10 @@ struct OutboxTimelineOverlay {
         cachedAcceptedReceipt = accepted
         cachedRows = outbox.displayMessages(excluding: transcript.messages)
         return cachedRows
+    }
+
+    mutating func rows(outbox: MessageOutbox, transcript: ChatTranscript) -> [ChatMessage] {
+        rows(outbox: OutboxPresentation(outbox), transcript: transcript)
     }
 }
 
@@ -548,9 +552,11 @@ struct MessageOutbox: Equatable {
             case .accepted: delivery = .accepted
             }
             return ChatMessage(id: entry.localMessageID, role: "user",
-                content: entry.stagedAttachments.isEmpty ? entry.text : entry.summary, timestamp: entry.admittedAt,
+                content: entry.stagedAttachments.isEmpty ? entry.text : entry.summary,
+                timestamp: entry.admittedAt,
                 attachmentPaths: entry.attachments.map(\.path),
-                displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
+                displayKind: entry.origin == .systemPlaceholder
+                    ? "outbox_placeholder" : "outbox_message",
                 delivery: delivery)
         }
         if let receipt = acceptedReceipt,
@@ -665,6 +671,284 @@ struct MessageOutbox: Equatable {
 
     mutating func markAttachmentOwnershipUnverified() {
         attachmentOwnershipUnverified = true
+    }
+
+    mutating func setStorageDegraded(reason: String, pauseForRecovery: Bool) {
+        storageHealth = .degraded(reason: reason)
+        if pauseForRecovery { recoveryPaused = true }
+    }
+
+    mutating func restoreDurably(
+        from store: ChatDraftStore?,
+        userPaused: Bool
+    ) -> (
+        entries: [ChatQueuedTurn]?,
+        result: LocalStoreWriteResult,
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        restoredPending: OutboxPendingSend?,
+        restoredAccepted: ActiveTurnRecovery?
+    ) {
+        let queue = Self.restore(from: store)
+        if let turns = queue.entries {
+            restore(turns)
+        }
+
+        var pendingUnreadable = false
+        var acceptedUnreadable = false
+        var restoredPending: OutboxPendingSend?
+        var restoredAccepted: ActiveTurnRecovery?
+        let queueResult = queue.result
+        if let store {
+            let pending = store.loadPending()
+            if pending.result.succeeded {
+                if let data = pending.value {
+                    if let record = try? JSONDecoder().decode(OutboxPendingSend.self, from: data) {
+                        restorePending(record)
+                        restoredPending = record
+                    } else {
+                        pendingUnreadable = true
+                    }
+                }
+            } else {
+                pendingUnreadable = true
+            }
+
+        }
+        if let store {
+            let accepted = store.loadActiveRun()
+            if accepted.result.succeeded {
+                if let data = accepted.value {
+                    if let record = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
+                        restoreAccepted(record)
+                        restoredAccepted = record
+                    } else {
+                        acceptedUnreadable = true
+                    }
+                }
+            } else {
+                acceptedUnreadable = true
+            }
+        }
+
+        self.userPaused = userPaused
+        saveFailed = queue.result.succeeded ? false : true
+        if pendingUnreadable || acceptedUnreadable || restoredPending != nil || restoredAccepted != nil {
+            disposition = .awaitingDecision
+        }
+        if requiresRecoveryPauseAfterRestore || pendingUnreadable || acceptedUnreadable ||
+            restoredPending != nil || restoredAccepted != nil {
+            recoveryPaused = true
+        }
+        if pendingUnreadable || acceptedUnreadable {
+            storageHealth = .degraded(reason: LocalStoreWriteFailure.corruptFile.rawValue)
+        }
+        return (queue.entries, queueResult, pendingUnreadable, acceptedUnreadable,
+                restoredPending, restoredAccepted)
+    }
+
+    mutating func repairPersistence(
+        in store: ChatDraftStore?
+    ) -> (
+        pending: LocalStoreWriteResult,
+        queue: LocalStoreWriteResult,
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        pendingUnreadableFailure: LocalStoreWriteFailure?,
+        acceptedUnreadableFailure: LocalStoreWriteFailure?,
+        needsAttention: Bool,
+        repairedPendingFailure: LocalStoreWriteFailure?,
+        repairedAcceptedFailure: LocalStoreWriteFailure?
+    ) {
+        let pending = persistPending(in: store)
+        if !pending.succeeded {
+            return (pending, .ok, false, false, nil, nil, false, nil, nil)
+        }
+        let queue = commitWithStore(entries, to: store)
+        var pendingUnreadable = false
+        var acceptedUnreadable = false
+        var pendingFailure: LocalStoreWriteFailure?
+        var acceptedFailure: LocalStoreWriteFailure?
+        if let store {
+            let pendingLoad = store.loadPending()
+            pendingUnreadable = !pendingLoad.result.succeeded
+            pendingFailure = pendingLoad.result.failure
+            let acceptedLoad = store.loadActiveRun()
+            acceptedUnreadable = !acceptedLoad.result.succeeded
+            acceptedFailure = acceptedLoad.result.failure
+        }
+        if pendingUnreadable {
+            disposition = .awaitingDecision
+            recoveryPaused = true
+        }
+        if acceptedUnreadable { recoveryPaused = true }
+        return (pending, queue, pendingUnreadable, acceptedUnreadable,
+                pendingFailure, acceptedFailure,
+                storageHealth != .ok || stageCleanupFailed || attachmentOwnershipUnverified,
+                pendingUnreadable ? .corruptFile : nil,
+                acceptedUnreadable ? .corruptFile : nil)
+    }
+
+    mutating func restoreUnreadableRecords(
+        from store: ChatDraftStore,
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        queueUnreadable: Bool
+    ) -> (
+        pendingRestored: Bool,
+        acceptedRestored: Bool,
+        queueRestored: [ChatQueuedTurn]?,
+        pendingStillUnreadable: Bool,
+        acceptedStillUnreadable: Bool,
+        queueStillUnreadable: Bool
+    ) {
+        var pendingRestored = false
+        var acceptedRestored = false
+        var queueRestored: [ChatQueuedTurn]?
+        var pendingStillUnreadable = pendingUnreadable
+        var acceptedStillUnreadable = acceptedUnreadable
+        var queueStillUnreadable = queueUnreadable
+        if pendingUnreadable, pendingSend == nil {
+            let result = store.loadPending()
+            if result.result.succeeded {
+                if let data = result.value,
+                   let record = try? JSONDecoder().decode(OutboxPendingSend.self, from: data) {
+                    restorePending(record)
+                    pendingRestored = true
+                }
+                if result.value == nil || pendingRestored {
+                    pendingStillUnreadable = false
+                }
+            }
+        }
+        if acceptedUnreadable, acceptedReceipt == nil {
+            let result = store.loadActiveRun()
+            if result.result.succeeded {
+                if let data = result.value,
+                   let record = try? JSONDecoder().decode(ActiveTurnRecovery.self, from: data) {
+                    restoreAccepted(record)
+                    acceptedRestored = true
+                }
+                if result.value == nil || acceptedRestored {
+                    acceptedStillUnreadable = false
+                }
+            }
+        }
+        if queueUnreadable, entries.isEmpty {
+            let result = Self.restore(from: store)
+            if result.result.succeeded {
+                if let restored = result.entries {
+                    restore(restored)
+                    queueRestored = restored
+                }
+                queueStillUnreadable = false
+            }
+        }
+        return (pendingRestored, acceptedRestored, queueRestored,
+                pendingStillUnreadable, acceptedStillUnreadable, queueStillUnreadable)
+    }
+
+    mutating func settleUnreadableRecovery(
+        pendingUnreadable: Bool,
+        acceptedUnreadable: Bool,
+        queueUnreadable: Bool
+    ) -> (
+        isBlocked: Bool,
+        hasUncertainTurn: Bool,
+        hasPendingSend: Bool,
+        hasAcceptedReceipt: Bool
+    ) {
+        let restoredUncertain = entries.contains {
+            $0.delivery == .uncertain && $0.steerRunID == nil
+        }
+        if pendingUnreadable || pendingSend != nil || restoredUncertain {
+            disposition = .awaitingDecision
+        }
+        if pendingUnreadable || acceptedUnreadable || queueUnreadable ||
+            pendingSend != nil || acceptedReceipt != nil {
+            recoveryPaused = true
+        }
+        return (pendingUnreadable || acceptedUnreadable || queueUnreadable,
+                restoredUncertain, pendingSend != nil, acceptedReceipt != nil)
+    }
+
+    mutating func commitWithStore(
+        _ next: [ChatQueuedTurn],
+        to store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        let result = commit(next, to: store)
+        saveFailed = !result.succeeded
+        if !result.succeeded {
+            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            recoveryPaused = true
+        }
+        return result
+    }
+
+    mutating func preparePending(
+        _ pending: OutboxPendingSend,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        installPendingInMemory(pending)
+        guard !queueOwns(pending) else { return .ok }
+        return persistPending(in: store)
+    }
+
+    mutating func clearPendingWithStore(
+        expectedID: String,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        let result = clearPending(expectedID: expectedID, in: store)
+        if !result.succeeded {
+            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            recoveryPaused = true
+        }
+        return result
+    }
+
+    mutating func replaceAcceptedWithStore(
+        _ receipt: ActiveTurnRecovery,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        replaceAccepted(receipt, in: store)
+    }
+
+    mutating func clearAcceptedWithStore(
+        expected receipt: ActiveTurnRecovery,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        let result = clearAccepted(expected: receipt, in: store)
+        if !result.succeeded {
+            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+        }
+        return result
+    }
+
+    mutating func acknowledgeDeliveredWithStore(
+        _ pending: OutboxPendingSend,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        let result = acknowledgeDelivered(pending, in: store)
+        if !result.succeeded {
+            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+            recoveryPaused = true
+        }
+        return result
+    }
+}
+
+@dynamicMemberLookup
+struct OutboxPresentation: Equatable {
+    private let source: MessageOutbox
+
+    init(_ outbox: MessageOutbox) { source = outbox }
+
+    subscript<Value>(dynamicMember keyPath: KeyPath<MessageOutbox, Value>) -> Value {
+        source[keyPath: keyPath]
+    }
+
+    func displayMessages(excluding canonical: [ChatMessage]) -> [ChatMessage] {
+        source.displayMessages(excluding: canonical)
     }
 }
 

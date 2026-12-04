@@ -166,6 +166,22 @@ struct ConversationStore {
     }
 }
 
+struct ConversationPresentation {
+    let transcript: ChatTranscript
+    let historyFresh: Bool
+    let readActivity: ConversationReadActivity
+    let confirmedHistoryEnd: Int?
+    let archivedRunReplies: [RunReplyArchive]
+
+    init(_ store: inout ConversationStore) {
+        transcript = store.projectedPresentation()
+        historyFresh = store.historyFresh
+        readActivity = store.readActivity
+        confirmedHistoryEnd = store.confirmedEnd
+        archivedRunReplies = store.archives
+    }
+}
+
 struct RunReplyArchive: Codable, Sendable {
     let version: Int
     let scope: String
@@ -509,6 +525,292 @@ extension ConversationStore {
         return (earlierMessages, earlierTools)
     }
 
+}
+
+extension ConversationStore {
+    struct HistoryApplication {
+        let earlierMessages: [ChatMessage]
+        let earlierTools: [ChatTool]
+        let olderOffset: Int
+        let olderLimitReached: Bool
+        let readOnly: Bool
+        let model: String?
+        let provider: String?
+    }
+
+    enum UnverifiedHistoryApplication {
+        case rejected
+        case unchanged
+        case applied(HistoryApplication)
+    }
+
+    mutating func warmup(
+        from cached: ChatHistoryRecord?,
+        maxMessages: Int,
+        sessionID: String
+    ) -> Int? {
+        guard let cached, cached.sessionID == sessionID,
+              accumulator.messages.isEmpty, accumulator.tools.isEmpty else { return nil }
+        accumulator = ChatTranscript()
+        accumulator.messages = Array(cached.messages.suffix(maxMessages))
+        let visibleIDs = Set(accumulator.messages.map(\.id))
+        accumulator.tools = Array(cached.tools.filter {
+            $0.afterMessageID.map { visibleIDs.contains($0) } ?? true
+        }.suffix(maxMessages))
+        accumulator.usage = cached.usage
+        readActivity = .cached(savedAt: cached.savedAt,
+            syncing: readActivity.isSyncing)
+        return accumulator.messages.first?.sourceIndex ?? cached.olderOffset
+    }
+
+    mutating func applyHistoryPrefix(
+        for snap: ChatSnapshot,
+        preserve: Bool
+    ) -> (messages: [ChatMessage], tools: [ChatTool]) {
+        Self.historyPrefix(
+            for: snap, source: accumulator, preserve: preserve,
+            confirmedHistoryEnd: confirmedEnd, isCached: readActivity.cachedSince != nil)
+    }
+
+    private mutating func applyHistoryPage(
+        _ snap: ChatSnapshot,
+        preserve: Bool,
+        cursorPresent: Bool,
+        activeRunID: String?,
+        previousOffset: Int,
+        olderLimitReached: Bool,
+        maxMessages: Int,
+        confirmedEnd: Int? = nil
+    ) -> HistoryApplication {
+        let previousConfirmedEnd = self.confirmedEnd
+        if let confirmedEnd { self.confirmedEnd = confirmedEnd }
+        defer { self.confirmedEnd = previousConfirmedEnd }
+        let applied = applyHistory(
+            snap, preserveLoadedOlder: preserve,
+            cursorPresent: cursorPresent, activeRunID: activeRunID,
+            previousOffset: previousOffset, olderLimitReached: olderLimitReached,
+            maxMessages: maxMessages)
+        if cursorPresent,
+           snap.activeStreamID == nil || snap.activeStreamID != activeRunID || accumulator.terminal {
+            accumulator.lastEventID = nil
+        }
+        return applied
+    }
+
+    mutating func synchronize(
+        _ snap: ChatSnapshot,
+        preserve: Bool,
+        cursorPresent: Bool,
+        activeRunID: String?,
+        previousOffset: Int,
+        olderLimitReached: Bool,
+        maxMessages: Int,
+        confirmedEnd: Int? = nil
+    ) -> (record: ChatHistoryRecord, applied: HistoryApplication) {
+        let applied = applyHistoryPage(
+            snap, preserve: preserve, cursorPresent: cursorPresent,
+            activeRunID: activeRunID, previousOffset: previousOffset,
+            olderLimitReached: olderLimitReached, maxMessages: maxMessages,
+            confirmedEnd: confirmedEnd)
+        let record = recordConfirmedHistory(
+            snap, earlierMessages: applied.earlierMessages,
+            earlierTools: applied.earlierTools, olderOffset: applied.olderOffset,
+            end: confirmedEnd)
+        return (record, applied)
+    }
+
+    mutating func recordProjectedHistory(
+        _ snap: ChatSnapshot,
+        transcript: ChatTranscript,
+        olderOffset: Int,
+        fresh: Bool
+    ) -> ChatHistoryRecord {
+        recordConfirmedHistory(
+            snap, earlierMessages: [], earlierTools: [],
+            olderOffset: olderOffset,
+            messages: transcript.messages, tools: transcript.tools,
+            fresh: fresh)
+    }
+
+    private mutating func applyHistory(
+        _ snap: ChatSnapshot,
+        preserveLoadedOlder: Bool,
+        cursorPresent: Bool,
+        activeRunID: String?,
+        previousOffset: Int,
+        olderLimitReached: Bool,
+        maxMessages: Int
+    ) -> HistoryApplication {
+        let wasCached = readActivity.cachedSince != nil
+        let (earlierMessages, earlierTools) = Self.historyPrefix(
+            for: snap, source: accumulator, preserve: preserveLoadedOlder,
+            confirmedHistoryEnd: confirmedEnd, isCached: wasCached)
+        let keepsAccumulator = !wasCached && cursorPresent &&
+            snap.activeStreamID != nil && snap.activeStreamID == activeRunID &&
+            !accumulator.terminal
+        if wasCached || !cursorPresent || snap.activeStreamID == nil ||
+            snap.activeStreamID != activeRunID || accumulator.terminal {
+            let previousUsage = wasCached ? nil : accumulator.usage
+            let wasTerminal = accumulator.terminal
+            let carriedNotices = accumulator.notices
+            accumulator = ChatTranscript()
+            accumulator.notices = carriedNotices
+            accumulator.usage = previousUsage
+            accumulator.messages = earlierMessages + snap.messages
+            accumulator.tools = earlierTools + snap.tools
+            if wasTerminal { accumulator.terminal = true }
+        }
+        accumulator.usage = accumulator.usage?.merging(snap.usage) ?? snap.usage
+        var nextOffset = !earlierMessages.isEmpty || keepsAccumulator
+            ? min(previousOffset, snap.olderOffset) : snap.olderOffset
+        let trimmed = Self.trim(
+            accumulator: &accumulator, olderOffset: &nextOffset,
+            maxMessages: maxMessages)
+        var nextLimitReached = olderLimitReached
+        if accumulator.messages.count < maxMessages { nextLimitReached = false }
+        return HistoryApplication(
+            earlierMessages: earlierMessages, earlierTools: earlierTools,
+            olderOffset: nextOffset, olderLimitReached: nextLimitReached || trimmed,
+            readOnly: snap.readOnly, model: snap.model, provider: snap.modelProvider)
+    }
+
+    mutating func applyUnverifiedHistory(
+        _ snap: ChatSnapshot,
+        currentOffset: Int,
+        maxMessages: Int
+    ) -> UnverifiedHistoryApplication {
+        let existing = accumulator.messages
+        let oldTail = existing.last?.sourceIndex
+        if let oldTail {
+            guard snap.rawMessageEndIndex > oldTail else { return .rejected }
+            let oldByIndex = Dictionary(existing.compactMap { message in
+                message.sourceIndex.map { ($0, message.id) }
+            }, uniquingKeysWith: { first, _ in first })
+            let newByIndex = Dictionary(snap.messages.compactMap { message in
+                message.sourceIndex.map { ($0, message.id) }
+            }, uniquingKeysWith: { first, _ in first })
+            guard snap.messages.allSatisfy({ message in
+                guard let index = message.sourceIndex, let oldID = oldByIndex[index] else { return true }
+                return oldID == message.id
+            }), existing.allSatisfy({ message in
+                guard let index = message.sourceIndex, index >= snap.olderOffset else { return true }
+                return newByIndex[index] == message.id
+            }) else { return .rejected }
+        }
+        let contiguous = oldTail.map { snap.olderOffset <= $0 + 1 } ?? false
+        let prefix = contiguous ? existing.filter {
+            ($0.sourceIndex ?? Int.max) < snap.olderOffset
+        } : []
+        let prefixIDs = Set(prefix.map(\.id))
+        let incomingIDs = Set(snap.tools.map(\.id))
+        let prefixTools = accumulator.tools.filter { tool in
+            !incomingIDs.contains(tool.id) && tool.afterMessageID.map { prefixIDs.contains($0) } == true
+        }
+        let messages = prefix + snap.messages
+        let tools = prefixTools + snap.tools
+        let messagesChanged = accumulator.messages != messages
+        let toolsChanged = accumulator.tools != tools
+        var nextOffset = prefix.isEmpty ? snap.olderOffset : min(currentOffset, snap.olderOffset)
+        guard messagesChanged || toolsChanged || accumulator.usage != snap.usage ||
+                currentOffset != nextOffset || readActivity.cachedSince != nil else {
+            return .unchanged
+        }
+        if messagesChanged { accumulator.messages = messages }
+        if toolsChanged { accumulator.tools = tools }
+        if accumulator.usage != snap.usage { accumulator.usage = snap.usage }
+        let trimmed = Self.trim(
+            accumulator: &accumulator, olderOffset: &nextOffset,
+            maxMessages: maxMessages)
+        if readActivity.cachedSince != nil { readActivity = .idle }
+        return .applied(HistoryApplication(
+            earlierMessages: prefix, earlierTools: prefixTools,
+            olderOffset: nextOffset, olderLimitReached: trimmed,
+            readOnly: snap.readOnly, model: snap.model, provider: snap.modelProvider))
+    }
+
+    mutating func recordConfirmedHistory(
+        _ snap: ChatSnapshot,
+        earlierMessages: [ChatMessage],
+        earlierTools: [ChatTool],
+        olderOffset: Int,
+        end: Int? = nil,
+        messages: [ChatMessage]? = nil,
+        tools: [ChatTool]? = nil,
+        fresh: Bool = true
+    ) -> ChatHistoryRecord {
+        var record = ChatHistoryRecord(snapshot: snap)
+        if let messages { record.messages = messages }
+        if let tools { record.tools = tools }
+        if !earlierMessages.isEmpty {
+            record.messages.insert(contentsOf: earlierMessages, at: 0)
+            record.tools.insert(contentsOf: earlierTools, at: 0)
+        }
+        if messages != nil { record.olderOffset = olderOffset }
+        else if !earlierMessages.isEmpty { record.olderOffset = olderOffset }
+        confirmedHistory = record
+        confirmedEnd = end ?? snap.rawMessageEndIndex
+        if !archives.isEmpty { confirmedEnd = nil }
+        historyFresh = fresh
+        return record
+    }
+
+    private static func trim(
+        accumulator: inout ChatTranscript,
+        olderOffset: inout Int,
+        maxMessages: Int,
+        maxBytes: Int = .max
+    ) -> Bool {
+        let count = accumulator.messages.count
+        var remainingBytes = accumulator.messages.reduce(0) { $0 + cost($1) }
+            + accumulator.tools.reduce(0) { $0 + cost($1) }
+        guard count > maxMessages || remainingBytes > maxBytes else { return false }
+        var toolBytesByAnchor: [String: Int] = [:]
+        for tool in accumulator.tools {
+            if let anchor = tool.afterMessageID {
+                toolBytesByAnchor[anchor, default: 0] += cost(tool)
+            }
+        }
+        var removedMessages = 0
+        while count - removedMessages > 1 &&
+              (count - removedMessages > maxMessages || remainingBytes > maxBytes) {
+            let oldest = accumulator.messages[removedMessages]
+            remainingBytes -= cost(oldest) + (toolBytesByAnchor[oldest.id] ?? 0)
+            removedMessages += 1
+        }
+        if removedMessages > 0 { accumulator.messages.removeFirst(removedMessages) }
+        let kept = Set(accumulator.messages.map(\.id))
+        accumulator.tools = accumulator.tools.filter { tool in
+            guard let anchor = tool.afterMessageID else { return true }
+            return kept.contains(anchor)
+        }
+        var removedTools = 0
+        if remainingBytes > maxBytes && accumulator.tools.count > 1 {
+            for tool in accumulator.tools.dropLast() where remainingBytes > maxBytes {
+                remainingBytes -= cost(tool)
+                removedTools += 1
+            }
+            if removedTools > 0 { accumulator.tools.removeFirst(removedTools) }
+        }
+        if let first = accumulator.messages.first?.sourceIndex {
+            olderOffset = max(olderOffset, first)
+        }
+        return removedMessages > 0 || removedTools > 0
+    }
+
+    mutating func trim(maxMessages: Int, maxBytes: Int, olderOffset: inout Int) {
+        _ = Self.trim(accumulator: &accumulator, olderOffset: &olderOffset,
+                      maxMessages: maxMessages, maxBytes: maxBytes)
+    }
+
+    private static func cost(_ message: ChatMessage) -> Int {
+        160 + message.id.utf8.count + message.content.utf8.count +
+            message.attachmentPaths.reduce(0) { $0 + $1.utf8.count }
+    }
+
+    private static func cost(_ tool: ChatTool) -> Int {
+        160 + tool.id.utf8.count + tool.name.utf8.count + tool.args.utf8.count +
+            tool.result.utf8.count + (tool.afterMessageID?.utf8.count ?? 0)
+    }
 }
 
 enum ConversationReadActivity: Equatable {
