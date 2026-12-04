@@ -1,5 +1,9 @@
 import Foundation
 
+private struct DispatchEditingLease {
+    let editing: Bool
+}
+
 extension NativeChatModel {
     @discardableResult
     func acceptMessage(
@@ -232,7 +236,7 @@ extension NativeChatModel {
     }
 
     private func drainOutbox(manual: Bool) async -> Bool {
-        let editingLease = queueEditingTurnID != nil
+        let editingLease = DispatchEditingLease(editing: queueEditingTurnID != nil)
         guard !messageOutbox.dispatchInFlight else { return false }
         messageOutbox.dispatchInFlight = true
         defer { messageOutbox.dispatchInFlight = false }
@@ -246,7 +250,7 @@ extension NativeChatModel {
                   !suspended,
                   !stopping,
                   attachmentPreparationID == nil,
-                  !editingLease,
+                  !editingLease.editing,
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
