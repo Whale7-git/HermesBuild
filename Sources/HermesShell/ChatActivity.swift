@@ -89,7 +89,7 @@ struct SessionPresentationState: Equatable {
     }
 
     var showsTranscriptFooter: Bool {
-        showsReasoning || notice != nil
+        showsReasoning
     }
 
     init(activity: ChatActivity, transcriptAvailable: Bool,

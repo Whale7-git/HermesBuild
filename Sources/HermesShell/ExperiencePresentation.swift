@@ -1,5 +1,56 @@
 import Foundation
 
+enum ChatMessageDeliveryStatus: Equatable {
+    case queued, sending, sent, delivered, failed, unknown
+
+    init(delivery: ChatDeliveryState, failed: Bool = false) {
+        switch delivery {
+        case .queued: self = .queued
+        case .submitting: self = .sending
+        case .accepted: self = .sent
+        case .confirmed: self = .delivered
+        case .unconfirmed, .outboxUncertain: self = failed ? .failed : .unknown
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .queued: return "待发送"
+        case .sending: return "发送中"
+        case .sent: return "已发送"
+        case .delivered: return "已送达"
+        case .failed: return "发送失败"
+        case .unknown: return "未确认"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .queued: return "clock"
+        case .sending: return "arrow.up.circle"
+        case .sent: return "checkmark"
+        case .delivered: return "checkmark.circle.fill"
+        case .failed: return "exclamationmark.circle.fill"
+        case .unknown: return "questionmark.circle"
+        }
+    }
+
+    var showsDetails: Bool {
+        switch self {
+        case .queued, .failed, .unknown: return true
+        case .sending, .sent, .delivered: return false
+        }
+    }
+
+    var accessibilityHint: String? {
+        switch self {
+        case .queued: return "打开消息队列"
+        case .failed, .unknown: return "打开发送详情"
+        case .sending, .sent, .delivered: return nil
+        }
+    }
+}
+
 enum SessionRecencyBucket: Int, CaseIterable, Identifiable {
     case today, yesterday, week, earlier, unknown
     var id: Int { rawValue }

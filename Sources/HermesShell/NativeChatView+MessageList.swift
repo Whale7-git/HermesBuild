@@ -22,17 +22,11 @@ extension NativeChatView {
                                 guard ChatReaderPresentationPolicy.canPresent(isStreaming: item.isStreaming, text: ChatTimeline.replyText(endingAt: message.id, messages: model.transcript.messages)) else { return }
                                 let anchor = ChatTimeline.replyAnchor(for: message.id, messages: model.transcript.messages)
                                 showPanel(.reader(model.transcript.messages.first { $0.id == anchor } ?? message))
-                            }, onCopy: { text, label in copy(text, label: label) }, state: cellStateBinding(for: item.id), findQuery: showFind ? findQuery : "", activeFindOrdinal: findOrdinal(for: item.id), canResendPending: model.canResendPending,
-                            pendingMessageID: model.pendingSend?.id, pendingBusy: model.loading || model.syncing || model.reconciling || model.submitting,
-                            onResendPending: { id in
-                                Task {
-                                    guard model.pendingSend?.id == id else { return }
-                                    _ = await model.resendPending()
-                                }
-                            },
-                            onDiscardPending: { id in
-                                guard model.pendingSend?.id == id else { return }
-                                model.discardPending()
+                            }, onCopy: { text, label in copy(text, label: label) }, state: cellStateBinding(for: item.id),
+                            findQuery: showFind ? findQuery : "", activeFindOrdinal: findOrdinal(for: item.id),
+                            failedPendingID: model.pendingAbsent ? model.pendingSend?.id : nil,
+                            onShowDeliveryDetails: { _ in
+                                showPanel(item.row.delivery == .queued ? .queue : .deliveryDetails)
                             }
                         ).overlay { if item.id == activeFindRowID || item.id == attachmentHighlight { RoundedRectangle(cornerRadius: 12).strokeBorder(AppTheme.accent.opacity(0.6), lineWidth: 2).padding(.horizontal, 8).allowsHitTesting(false) } }.tint(AppTheme.accent).environment(
                             \.colorScheme, colorScheme))

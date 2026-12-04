@@ -66,7 +66,7 @@ extension NativeChatView {
                 Divider()
                 panelMenuButton("会话资料", symbol: "info.circle", panel: .info)
                 Divider()
-                panelMenuButton("任务与消息队列", symbol: "waveform", panel: .task)
+                panelMenuButton("会话状态与消息队列", symbol: "waveform", panel: .task)
                 Button {
                     composerFocused = false
                     if showFind { closeFind() }
@@ -123,7 +123,7 @@ extension NativeChatView {
                     Label("导出会话", systemImage: "doc.text")
                 }
                 Divider()
-                panelMenuButton(recoveryMenuTitle, symbol: "lifepreserver", panel: .queue)
+                panelMenuButton("发送与本地数据", symbol: "checkmark.shield", panel: .deliveryDetails)
                 Menu {
                     Button {
                         Task { await model.refresh() }
@@ -154,30 +154,30 @@ extension NativeChatView {
     }
 
     private var titleSwitchButton: some View {
-        let presentation = model.presentationState
         return Button {
             showPanel(.task)
         } label: {
             VStack(spacing: 2) {
-                Text(currentTitle).font(.headline.weight(.semibold)).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                HStack(spacing: 5) {
-                    if presentation.showsProgress {
-                        ProgressView().controlSize(.mini)
-                    } else if presentation.showsWarning {
-                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 9, weight: .semibold)).foregroundStyle(AppTheme.warning)
-                    } else {
-                        Circle().fill(presentation.isReady ? AppTheme.success : Color.secondary).frame(width: 5, height: 5)
-                    }
-                    if !presentation.isReady || presentation.showsWarning { Text(presentation.title).font(.footnote).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true) }
+                HStack(spacing: 4) {
+                    Text(currentTitle).font(.headline.weight(.semibold)).foregroundStyle(.primary).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }
+                if let activity = headerActivity {
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.mini)
+                        Text(activity).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
             }.frame(maxWidth: .infinity, minHeight: 44, alignment: .center).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(currentTitle).accessibilityValue(presentation.isReady && !presentation.showsWarning ? "" : presentation.title).accessibilityHint("查看任务与消息队列")
+        }.buttonStyle(.plain).accessibilityLabel(currentTitle).accessibilityHint("查看会话状态和消息队列")
     }
 
-    private var recoveryMenuTitle: String {
-        if model.hasPendingSend || model.uncertain || model.queuePersistenceFailed || model.runRecoveryNoticeShown || model.cachedHistoryDate != nil || model.localPersistenceIssue != nil || model.outboxStorageNeedsAttention { return "恢复与本地数据" }
-        return "待发送消息与本地数据"
+    private var headerActivity: String? {
+        if model.stopping { return "正在停止…" }
+        if model.submitting { return "正在发送…" }
+        if model.running { return "正在回复…" }
+        if model.loading || model.syncing { return "正在同步…" }
+        return nil
     }
 
     var currentTitle: String { app.sessions.first { $0.sessionId == sessionID }?.displayTitle ?? title }

@@ -17,7 +17,7 @@ struct ChatComposer: View {
     var hasReadyAttachments = false; var hasAttachmentItems = false
     let onSend: (String) -> Void; let onStop: () -> Void
     var attachments: AnyView? = nil
-    var readOnlyMessage: String? = nil; var quietReadOnlyNotice = false
+    var readOnlyMessage: String? = nil
     @Binding var sendMode: ChatSendMode
     var contextPressure: ChatContextPressure? = nil
     var onShowContextUsage: () -> Void = {}
@@ -29,7 +29,6 @@ struct ChatComposer: View {
     @State private var caretOffset = 0; @State private var commandInsertion: ChatDraftCommandInsertion?
     @State private var pendingCommand: String?
     @AppStorage("chatReturnSends") private var returnSends = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     init(initialDraft: String, draftSync: ChatComposerDraftSync = ChatComposerDraftSync(),
          insertion: ChatComposerInsertion = ChatComposerInsertion(),
@@ -46,7 +45,6 @@ struct ChatComposer: View {
          onSend: @escaping (String) -> Void, onStop: @escaping () -> Void,
          attachments: AnyView? = nil,
          readOnlyMessage: String? = nil,
-         quietReadOnlyNotice: Bool = false,
          sendMode: Binding<ChatSendMode>,
          contextPressure: ChatContextPressure? = nil,
          onShowContextUsage: @escaping () -> Void = {},
@@ -60,7 +58,7 @@ struct ChatComposer: View {
         self.preparingSubmission = preparingSubmission; self.hasReadyAttachments = hasReadyAttachments
         self.hasAttachmentItems = hasAttachmentItems; self.onSend = onSend; self.onStop = onStop
         self.attachments = attachments; self.readOnlyMessage = readOnlyMessage
-        self.quietReadOnlyNotice = quietReadOnlyNotice; _sendMode = sendMode
+        _sendMode = sendMode
         self.contextPressure = contextPressure; self.onShowContextUsage = onShowContextUsage
         self.onInsertCompressCommand = onInsertCompressCommand
         let decoded = ChatQuote.splitDraft(initialDraft)
@@ -77,8 +75,7 @@ struct ChatComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let contextPressure { contextPressureNotice(contextPressure) }
-            if readOnly && !quietReadOnlyNotice { readOnlyNotice }
-            else if !readOnly && readOnlyMessage != nil && !quietReadOnlyNotice { readOnlyNotice }
+            if readOnly { readOnlyNotice }
             inputCard
         }.background(AppTheme.canvas).animation(nil, value: text)
         .sensoryFeedback(.impact(weight: .light), trigger: sendTick).sensoryFeedback(.impact(weight: .light), trigger: stopTick)
