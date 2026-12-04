@@ -250,12 +250,23 @@ extension NativeChatModel {
                   let candidate = messageOutbox.nextQueuedMessage()
             else { return submittedAny }
 
-            if !manual, queueAutomaticDispatchPaused { return submittedAny }
+            let freshKeyedCandidate = canSubmitFreshKeyedMessage(candidate)
+            if !manual,
+               queueUserPaused
+                   || localRecordIssues[.queuePause] != nil
+                   || (queueRecoveryPaused && !freshKeyedCandidate)
+            {
+                return submittedAny
+            }
             if running {
-                guard api.carriesRunSubmissionIdentity && api.separatesRunAndHistory else {
+                if freshKeyedCandidate {
+                    // The Gateway accepts a new keyed admission while an older
+                    // Run remains active. Its FIFO owns execution ordering.
+                } else if canSendWhileRunning {
+                    // Compatibility path for a backend without keyed FIFO.
+                } else {
                     return submittedAny
                 }
-                guard canSendWhileRunning else { return submittedAny }
             } else {
                 if let receipt = activeTurnRecovery,
                    receipt.terminalStatus == nil,
@@ -273,7 +284,22 @@ extension NativeChatModel {
                     notice = "上一条任务状态未确认，消息记录已保留；当前消息继续发送。"
                 }
                 parkStaleUnknownObservationForNewerMessage()
-                guard canSend else { return submittedAny }
+                if let receipt = activeTurnRecovery, freshKeyedCandidate {
+                    let archived = messageOutbox.archiveAcceptedReceiptAsMessage(
+                        receipt,
+                        in: draftStore)
+                    guard archived.succeeded else {
+                        recordLocalWrite(archived, record: .activeRun)
+                        return submittedAny
+                    }
+                    recordSuccessfulLocalWrite(record: .activeRun)
+                    observedRun = .none
+                    unavailableRunStatusID = nil
+                    reapedTransportRunID = nil
+                    submissionDisposition = .none
+                    pendingAbsent = false
+                }
+                guard freshKeyedCandidate || canSend else { return submittedAny }
             }
 
             var current = candidate
@@ -338,7 +364,7 @@ extension NativeChatModel {
             }
             return false
         }
-        return await drainOutbox(manual: false)
+        return await drainOutbox(manual: true)
     }
 
     private func submitQueuedMessage(_ queued: ChatQueuedTurn) async -> Bool {

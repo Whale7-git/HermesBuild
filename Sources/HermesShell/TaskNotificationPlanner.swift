@@ -13,25 +13,25 @@ enum TaskNotificationPlanner {
     static let untitledSession = "未命名会话"
 
     static func approval(requestID: String?, sessionID: String, title: String, settings: Settings, foregroundSessionID: String?, appActive: Bool = true, instanceID: String = "", accountScope: String = "") -> TaskNotification? {
-        make(.approvalPending, detail: requestID, sessionID: sessionID, title: title,
+        make(kind: .approvalPending, detail: requestID, sessionID: sessionID, title: title,
              enabled: settings.approvalEnabled, foregroundSessionID: foregroundSessionID,
              appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }
 
     static func clarify(requestID: String?, sessionID: String, title: String, settings: Settings, foregroundSessionID: String?, appActive: Bool = true, instanceID: String = "", accountScope: String = "") -> TaskNotification? {
-        make(.clarifyPending, detail: requestID, sessionID: sessionID, title: title,
+        make(kind: .clarifyPending, detail: requestID, sessionID: sessionID, title: title,
              enabled: settings.clarifyEnabled, foregroundSessionID: foregroundSessionID,
              appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }
 
     static func finished(runID: String?, sessionID: String, title: String, settings: Settings, foregroundSessionID: String?, appActive: Bool = true, instanceID: String = "", accountScope: String = "") -> TaskNotification? {
-        make(.runFinished, detail: runID, sessionID: sessionID, title: title,
+        make(kind: .runFinished, detail: runID, sessionID: sessionID, title: title,
              enabled: settings.finishedEnabled, foregroundSessionID: foregroundSessionID,
              appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }
 
     static func recovery(sessionID: String, title: String, settings: Settings, foregroundSessionID: String?, appActive: Bool = true, instanceID: String = "", accountScope: String = "") -> TaskNotification? {
-        make(.recoveryIssue, detail: nil, sessionID: sessionID, title: title,
+        make(kind: .recoveryIssue, detail: nil, sessionID: sessionID, title: title,
              enabled: settings.recoveryEnabled, foregroundSessionID: foregroundSessionID,
              appActive: appActive, instanceID: instanceID, accountScope: accountScope)
     }

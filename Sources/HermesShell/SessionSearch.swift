@@ -139,7 +139,10 @@ final class SessionArchiveModel: ObservableObject {
         }
         self.scope = scope
         let ticket = generation
-        let task = Task { [weak self] in await self?.loadMore(service: service) }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.loadMore(service: service)
+        }
         reloadTask = task
         await task.value
         if generation == ticket { reloadTask = nil }

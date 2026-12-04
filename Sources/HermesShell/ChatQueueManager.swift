@@ -134,7 +134,7 @@ struct ChatQueueManager: View {
         } label: {
             Label(recoveringID == turn.id ? "正在同步…" : (turn.delivery == .uncertain ? "安全重试" : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")), systemImage: turn.delivery == .uncertain ? "arrow.clockwise" : "paperplane").frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-        }.disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil || !model.canDispatchSelectedQueuedTurn(id: turn.id) || (turn.delivery == .waiting && !model.canSend)).accessibilityHint(
+        }.disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil || !model.canDispatchSelectedQueuedTurn(id: turn.id) || (turn.delivery == .waiting && !model.canSubmitFreshKeyedMessage(turn) && !model.canSend)).accessibilityHint(
             turn.requiresAdmissionMigration ? "先把当前会话设置保存到这条旧版消息，再按正常队列流程发送" : "")
 
         if model.canSteerQueuedTurn(id: turn.id) {

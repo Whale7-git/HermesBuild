@@ -60,16 +60,26 @@ struct UnifiedSessionBrowser: View {
     private func sources() -> [UnifiedSessionSource] {
         app.instances.map { instance in
             let id = identity(instance)
-            let backend = instance.id == app.active.id && instance.baseURL == app.active.baseURL
-                ? app.api : AppState.makeBackend(for: instance)
-            let search: (@MainActor (String) async throws -> [SessionSearchHit])? =
-                backend.capabilities.searchesFullBody ? {
-                    try await backend.searchSessions(query: $0).hits
-                } : nil
-            return UnifiedSessionSource(identity: id, instanceName: instance.name,
+            let backend: GatewayBackend
+            if instance.id == app.active.id && instance.baseURL == app.active.baseURL {
+                backend = app.api
+            } else {
+                backend = AppState.makeBackend(for: instance)
+            }
+            let search: (@MainActor (String) async throws -> [SessionSearchHit])?
+            if backend.capabilities.searchesFullBody {
+                search = { query in
+                    try await backend.searchSessions(query: query).hits
+                }
+            } else {
+                search = nil
+            }
+            var source = UnifiedSessionSource(identity: id, instanceName: instance.name,
                 cached: app.unifiedCachedSessions(for: instance),
                 load: { try await SessionRefreshLoader.load(api: backend, policy: .standard) },
-                searchFullBody: search, cachedAt: app.unifiedCachedSessionDate(for: instance))
+                searchFullBody: search)
+            source.cachedAt = app.unifiedCachedSessionDate(for: instance)
+            return source
         }
     }
 
