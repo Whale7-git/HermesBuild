@@ -30,8 +30,11 @@ enum ChatPanelAction {
 final class ChatNavigationModel: ObservableObject {
     @Published private(set) var panel: ChatPanel?
     private var isDismissing = false
-    private var pending: ChatPanel?
-    private var actionAfterDismissal: ChatPanelAction?
+    private enum PendingTransition {
+        case show(ChatPanel)
+        case perform(ChatPanelAction)
+    }
+    private var pendingTransition: PendingTransition?
 
     var binding: Binding<ChatPanel?> {
         Binding(get: { self.panel }, set: { self.dismissIfPresented($0) })
@@ -39,37 +42,34 @@ final class ChatNavigationModel: ObservableObject {
 
     func show(_ next: ChatPanel) {
         if isDismissing {
-            pending = next
-            actionAfterDismissal = nil
+            pendingTransition = .show(next)
             return
         }
         guard panel?.id != next.id else { return }
         if panel == nil {
             panel = next
         } else {
-            pending = next
+            pendingTransition = .show(next)
             dismissPresented()
         }
     }
 
     func dismiss(then action: ChatPanelAction) -> ChatPanelAction? {
-        pending = nil
+        pendingTransition = nil
         if panel != nil {
-            actionAfterDismissal = action
+            pendingTransition = .perform(action)
             dismissPresented()
             return nil
         }
         if isDismissing {
-            actionAfterDismissal = action
+            pendingTransition = .perform(action)
             return nil
         }
-        actionAfterDismissal = nil
         return action
     }
 
     func dismiss() {
-        pending = nil
-        actionAfterDismissal = nil
+        pendingTransition = nil
         if panel != nil {
             dismissPresented()
         }
@@ -77,8 +77,7 @@ final class ChatNavigationModel: ObservableObject {
 
     func reset() {
         panel = nil
-        pending = nil
-        actionAfterDismissal = nil
+        pendingTransition = nil
         isDismissing = false
     }
 
@@ -97,14 +96,16 @@ final class ChatNavigationModel: ObservableObject {
 
     func panelDidDismiss() -> ChatPanelAction? {
         isDismissing = false
-        if let next = pending {
-            pending = nil
+        defer { pendingTransition = nil }
+        switch pendingTransition {
+        case .show(let next):
             panel = next
             return nil
+        case .perform(let action):
+            return action
+        case nil:
+            return nil
         }
-        guard let action = actionAfterDismissal else { return nil }
-        actionAfterDismissal = nil
-        return action
     }
 }
 

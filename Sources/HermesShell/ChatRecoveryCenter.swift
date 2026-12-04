@@ -3,19 +3,56 @@ import SwiftUI
 struct OutboxDeliveryDetails: View {
     @ObservedObject var model: NativeChatModel
     var onNewConversation: (() -> Void)? = nil
-    @State private var confirmNewConversation = false
-    @State private var unknownResolutionOffer: UnknownRunResolutionOffer?
-    @State private var confirmUnknownResolution = false
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmAbandonUnreadable = false
-    @State private var confirmAbandonDraft = false
-    @State private var confirmAbandonActive = false
-    @State private var confirmPendingEnded = false
-    @State private var pendingEndOffer: OutboxPendingSend.EndConfirmation?
-    @State private var confirmAbandonCorruptActive = false
+    @State private var dialog: RecoveryDialog?
     @State private var reconciling = false
     @State private var resultText: String?
     @State private var remoteRecoveryCapabilities: RunRecoveryCapabilities?
+
+    private enum RecoveryDialog {
+        case abandonDraft
+        case abandonUnreadable
+        case pendingEnded(OutboxPendingSend.EndConfirmation)
+        case abandonActive
+        case abandonCorruptActive
+        case unknownResolution(UnknownRunResolutionOffer)
+        case newConversation
+
+        var title: String {
+            switch self {
+            case .abandonDraft: return "放弃本地文字草稿？"
+            case .abandonUnreadable: return "放弃损坏的本地发送记录？"
+            case .pendingEnded: return "确认这条消息的任务已结束？"
+            case .abandonActive: return "确认旧任务已经在服务端结束？"
+            case .abandonCorruptActive: return "放弃无法读取的任务记录？"
+            case .unknownResolution: return "结束已失联的任务？"
+            case .newConversation: return "新建一个独立会话？"
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .abandonDraft:
+                return "仅删除当前会话本地文字草稿，不会发送消息或修改服务端历史。"
+            case .abandonUnreadable:
+                return "不会重发、停止或删除服务端消息。请先确认历史中是否已收到这条消息。"
+            case .pendingEnded:
+                return "请先在服务端确认原任务已结束。历史会保留原消息和回复。你可在消息队列中开启自动续发。"
+            case .abandonActive:
+                return "必须先在服务端确认任务已经结束。找不到任务记录不代表结束。本操作不会停止任务、重发原消息或继续队列；若你无法确认，请使用新会话。"
+            case .abandonCorruptActive:
+                return "不会停止服务端任务或重发消息。请先确认服务端任务状态。"
+            case .unknownResolution:
+                return "服务确认这次任务已失联。处理后仍需同步任务结果，不会重发原消息，也不会自动继续排队消息。"
+            case .newConversation:
+                return "旧任务是否结束仍不确定。新会话不会重发旧消息，也不会清除旧会话的记录。"
+            }
+        }
+    }
+
+    private var dialogPresented: Binding<Bool> {
+        Binding(get: { dialog != nil }, set: { if !$0 { dialog = nil } })
+    }
 
     var body: some View {
         List {
@@ -49,7 +86,7 @@ struct OutboxDeliveryDetails: View {
                         Text("请先同步消息，确认旧消息是否已送达。放弃本地记录不会停止正在进行的回复。")
                             .font(.subheadline).foregroundStyle(.secondary)
                         Button("已确认消息状态，放弃本地记录", role: .destructive) {
-                            confirmAbandonUnreadable = true
+                            dialog = .abandonUnreadable
                         }
                     }
                 }
@@ -91,8 +128,7 @@ struct OutboxDeliveryDetails: View {
                             .accessibilityElement(children: .combine)
                         }
                         Button("确认任务结束，恢复原会话") {
-                            pendingEndOffer = offer
-                            confirmPendingEnded = true
+                            dialog = .pendingEnded(offer)
                         }
                         Text(offer.candidate == nil ? "请先在服务端确认原任务已经结束。"
                             : "请在服务端确认这条历史消息和回复属于你要恢复的那一轮。")
@@ -139,7 +175,7 @@ struct OutboxDeliveryDetails: View {
                         Text("服务端任务可能仍在执行。请先通过服务端历史确认，再决定是否放弃这条本地记录。")
                             .font(.subheadline).foregroundStyle(.secondary)
                         Button("已确认任务状态，放弃这条记录", role: .destructive) {
-                            confirmAbandonCorruptActive = true
+                            dialog = .abandonCorruptActive
                         }
                     }
                 }
@@ -165,7 +201,7 @@ struct OutboxDeliveryDetails: View {
                     }
                     if model.canConfirmEndedRunLocally {
                         Button("已确认任务结束，恢复原会话") {
-                            confirmAbandonActive = true
+                            dialog = .abandonActive
                         }
                         Text("仅在你已通过服务端确认旧任务结束时使用；不会重发旧消息，队列仍暂停。")
                             .font(.caption).foregroundStyle(.secondary)
@@ -189,9 +225,9 @@ struct OutboxDeliveryDetails: View {
                             Task {
                                 do {
                                     let offer = try await model.checkUnknownRunResolution()
-                                    unknownResolutionOffer = offer
-                                    confirmUnknownResolution = offer != nil
-                                    if offer == nil {
+                                    if let offer {
+                                        dialog = .unknownResolution(offer)
+                                    } else {
                                         resultText = "当前服务无法确认这次任务是否结束。你仍可阅读消息，也可以新建会话继续聊天。"
                                     }
                                 } catch {
@@ -203,7 +239,7 @@ struct OutboxDeliveryDetails: View {
                     }
                     if model.uncertain && !model.running && !model.stopping,
                        onNewConversation != nil {
-                        Button("新建会话继续聊天") { confirmNewConversation = true }
+                        Button("新建会话继续聊天") { dialog = .newConversation }
                             .frame(minHeight: 44)
                         Text("旧会话的消息和恢复记录会保留；不会重新发送或停止旧任务。")
                             .font(.caption).foregroundStyle(.secondary)
@@ -244,7 +280,7 @@ struct OutboxDeliveryDetails: View {
                             resultText = model.restoreUnreadableDraft().succeeded
                                 ? "已恢复原草稿。" : "草稿仍不可读，原记录未修改。"
                         }
-                        Button("放弃本地文字草稿", role: .destructive) { confirmAbandonDraft = true }
+                        Button("放弃本地文字草稿", role: .destructive) { dialog = .abandonDraft }
                     } else if model.localRecordIssues[.draft] != nil {
                         Button(action: rewriteCurrentDraft) {
                             Label("重新验证当前草稿", systemImage: "doc.badge.arrow.up")
@@ -279,73 +315,11 @@ struct OutboxDeliveryDetails: View {
                     }
                 }
             }
-            .confirmationDialog("放弃本地文字草稿？", isPresented: $confirmAbandonDraft, titleVisibility: .visible) {
-                Button("放弃草稿", role: .destructive) {
-                    resultText = model.abandonUnreadableDraft().succeeded
-                        ? "已放弃本地草稿。" : "草稿删除未通过验证，仍保留原记录。"
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("仅删除当前会话本地文字草稿，不会发送消息或修改服务端历史。")
-            }
-            .confirmationDialog("放弃损坏的本地发送记录？", isPresented: $confirmAbandonUnreadable, titleVisibility: .visible) {
-                Button("放弃本地记录", role: .destructive) { model.abandonUnreadablePending() }
-            } message: {
-                Text("不会重发、停止或删除服务端消息。请先确认历史中是否已收到这条消息。")
-            }
-            .confirmationDialog("确认这条消息的任务已结束？", isPresented: $confirmPendingEnded,
-                                titleVisibility: .visible, presenting: pendingEndOffer) { offer in
-                Button("确认结束并恢复原会话", role: .destructive) {
-                    Task {
-                        let recovered = await model.confirmDeliveredPendingEndedLocally(expected: offer)
-                        resultText = recovered ? "原会话已恢复。返回消息队列可继续发送。"
-                            : (model.notice ?? "发送状态已变化，请重新同步。")
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: { _ in
-                Text("请先在服务端确认原任务已结束。历史会保留原消息和回复。你可在消息队列中开启自动续发。")
-            }
-            .confirmationDialog("确认旧任务已经在服务端结束？",
-                                isPresented: $confirmAbandonActive, titleVisibility: .visible) {
-                Button("确认结束并恢复原会话", role: .destructive) {
-                    Task {
-                        let recovered = await model.confirmEndedRunLocally()
-                        resultText = recovered ? "原会话已恢复，可以继续发送。"
-                            : (model.notice ?? "尚无法安全恢复，已保留原记录。")
-                    }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("必须先在服务端确认任务已经结束。找不到任务记录不代表结束。本操作不会停止任务、重发原消息或继续队列；若你无法确认，请使用新会话。")
-            }
-            .confirmationDialog("放弃无法读取的任务记录？",
-                                isPresented: $confirmAbandonCorruptActive, titleVisibility: .visible) {
-                Button("仅放弃损坏记录", role: .destructive) {
-                    model.abandonUnreadableActiveRecovery()
-                }
-            } message: {
-                Text("不会停止服务端任务或重发消息。请先确认服务端任务状态。")
-            }
-            .confirmationDialog("结束已失联的任务？", isPresented: $confirmUnknownResolution, titleVisibility: .visible) {
-                Button("确认处理失联任务", role: .destructive) {
-                    guard let offer = unknownResolutionOffer else { return }
-                    unknownResolutionOffer = nil
-                    Task {
-                        let settled = await model.confirmUnknownRunResolution(offer)
-                        resultText = settled ? "任务状态已恢复，消息已同步。" :
-                            "暂时无法确认恢复结果，原消息已保留，自动发送仍暂停。"
-                    }
-                }
-                Button("取消", role: .cancel) { unknownResolutionOffer = nil }
-            } message: {
-                Text("服务确认这次任务已失联。处理后仍需同步任务结果，不会重发原消息，也不会自动继续排队消息。")
-            }
-            .confirmationDialog("新建一个独立会话？", isPresented: $confirmNewConversation, titleVisibility: .visible) {
-                Button("新建会话") { onNewConversation?() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("旧任务是否结束仍不确定。新会话不会重发旧消息，也不会清除旧会话的记录。")
+            .confirmationDialog(dialog?.title ?? "", isPresented: dialogPresented,
+                                titleVisibility: .visible, presenting: dialog) { dialog in
+                dialogButtons(dialog)
+            } message: { dialog in
+                Text(dialog.message)
             }
             .navigationTitle("发送与本地数据")
             .navigationBarTitleDisplayMode(.inline)
@@ -358,6 +332,52 @@ struct OutboxDeliveryDetails: View {
                     Button("完成") { dismiss() }
                 }
             }
+    }
+
+    @ViewBuilder
+    private func dialogButtons(_ dialog: RecoveryDialog) -> some View {
+        switch dialog {
+        case .abandonDraft:
+            Button("放弃草稿", role: .destructive) {
+                resultText = model.abandonUnreadableDraft().succeeded
+                    ? "已放弃本地草稿。" : "草稿删除未通过验证，仍保留原记录。"
+            }
+            Button("取消", role: .cancel) {}
+        case .abandonUnreadable:
+            Button("放弃本地记录", role: .destructive) { model.abandonUnreadablePending() }
+        case .pendingEnded(let offer):
+            Button("确认结束并恢复原会话", role: .destructive) {
+                Task {
+                    let recovered = await model.confirmDeliveredPendingEndedLocally(expected: offer)
+                    resultText = recovered ? "原会话已恢复。返回消息队列可继续发送。"
+                        : (model.notice ?? "发送状态已变化，请重新同步。")
+                }
+            }
+            Button("取消", role: .cancel) {}
+        case .abandonActive:
+            Button("确认结束并恢复原会话", role: .destructive) {
+                Task {
+                    let recovered = await model.confirmEndedRunLocally()
+                    resultText = recovered ? "原会话已恢复，可以继续发送。"
+                        : (model.notice ?? "尚无法安全恢复，已保留原记录。")
+                }
+            }
+            Button("取消", role: .cancel) {}
+        case .abandonCorruptActive:
+            Button("仅放弃损坏记录", role: .destructive) { model.abandonUnreadableActiveRecovery() }
+        case .unknownResolution(let offer):
+            Button("确认处理失联任务", role: .destructive) {
+                Task {
+                    let settled = await model.confirmUnknownRunResolution(offer)
+                    resultText = settled ? "任务状态已恢复，消息已同步。"
+                        : "暂时无法确认恢复结果，原消息已保留，自动发送仍暂停。"
+                }
+            }
+            Button("取消", role: .cancel) {}
+        case .newConversation:
+            Button("新建会话") { onNewConversation?() }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     private func statusRow(icon: String, color: Color, title: String, detail: String) -> some View {

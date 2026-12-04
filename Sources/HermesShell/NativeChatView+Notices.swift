@@ -19,15 +19,9 @@ extension NativeChatView {
         let requests = pendingRequestIDs
         Group {
         if !requests.isEmpty {
-            let selected = expandedRequestID.flatMap { id in
-                requests.contains(where: { $0.id == id }) ? id : nil
-            } ?? requests[0].id
+            let selected = requests.first { $0.id == expandedRequestID } ?? requests[0]
             VStack(spacing: 0) {
-                if let approval = model.pendingApprovals.first(where: { approvalKey($0) == selected }) {
-                    approvalCard(approval)
-                } else if let clarify = model.pendingClarifies.first(where: { clarifyKey($0) == selected }) {
-                    clarifyCard(clarify)
-                }
+                requestCard(selected)
                 if requests.count > 1 {
                     Menu {
                         ForEach(requests) { request in
@@ -36,7 +30,7 @@ extension NativeChatView {
                             } label: {
                                 Label(
                                     "\(request.kind) · \(request.title)",
-                                    systemImage: request.id == selected
+                                    systemImage: request.id == selected.id
                                         ? "checkmark.circle.fill" : request.symbol
                                 )
                             }
@@ -56,7 +50,7 @@ extension NativeChatView {
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
-                    .accessibilityLabel("待处理请求 \(requests.count) 个，当前显示 \(requests.first(where: { $0.id == selected })?.kind ?? "请求")")
+                    .accessibilityLabel("待处理请求 \(requests.count) 个，当前显示 \(selected.kind)")
                 }
             }
             .background(AppTheme.surface)
@@ -80,22 +74,49 @@ extension NativeChatView {
         }
     }
 
-    private struct PendingRequestSummary: Identifiable {
-        let id: String
-        let kind: String
-        let title: String
-        let symbol: String
+    private enum PendingRequest: Identifiable {
+        case approval(ChatPendingApproval)
+        case clarify(ChatPendingClarify)
+
+        var id: String {
+            switch self {
+            case .approval(let request): return approvalKey(request)
+            case .clarify(let request): return clarifyKey(request)
+            }
+        }
+
+        var kind: String {
+            switch self {
+            case .approval: return "审批"
+            case .clarify: return "补充信息"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .approval(let request): return request.command ?? request.detail
+            case .clarify(let request): return request.question
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .approval: return "hand.raised.fill"
+            case .clarify: return "questionmark.bubble.fill"
+            }
+        }
     }
 
-    private var pendingRequestIDs: [PendingRequestSummary] {
-        model.pendingApprovals.map {
-            PendingRequestSummary(
-                id: approvalKey($0), kind: "审批",
-                title: $0.command ?? $0.detail, symbol: "hand.raised.fill")
-        } + model.pendingClarifies.map {
-            PendingRequestSummary(
-                id: clarifyKey($0), kind: "补充信息",
-                title: $0.question, symbol: "questionmark.bubble.fill")
+    private var pendingRequestIDs: [PendingRequest] {
+        model.pendingApprovals.map(PendingRequest.approval)
+            + model.pendingClarifies.map(PendingRequest.clarify)
+    }
+
+    @ViewBuilder
+    private func requestCard(_ request: PendingRequest) -> some View {
+        switch request {
+        case .approval(let pending): approvalCard(pending)
+        case .clarify(let pending): clarifyCard(pending)
         }
     }
 

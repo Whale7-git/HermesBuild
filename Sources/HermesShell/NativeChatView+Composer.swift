@@ -115,7 +115,6 @@ extension NativeChatView {
                         guard pendingHomeAttachmentIntent?.id == intent.id,
                               app.currentSessionID == sessionID else { return }
                         pendingHomeAttachmentIntent = nil
-                        consumedHomeAttachmentIntent = intent.id
                     })
                     .padding(.top, 8)
             ),

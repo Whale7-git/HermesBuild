@@ -102,7 +102,6 @@ struct NativeChatView: View {
     @State var noticeChecking = false
     @State var visible = false
     @State var attachmentPickerTrigger = 0
-    @State var consumedHomeAttachmentIntent: UUID?
     @State var pendingHomeAttachmentIntent: HomeAttachmentIntent?
     @State var attachmentTarget: String?
     @State var attachmentHighlight: String?
@@ -154,11 +153,42 @@ struct NativeChatView: View {
 
     var modelLabel: String {
         let current = model.sessionModel ?? app.currentSession?.model
-        if let option = app.modelCatalog?.option(matching: current,
-                                                  provider: model.sessionProvider) {
+        if let option = app.modelCatalog?.option(matching: current, provider: model.sessionProvider) {
             return option.label
         }
         return current?.isEmpty == false ? current! : "默认模型"
+    }
+
+    private struct HomeAttachmentReadiness: Equatable {
+        let intent: HomeAttachmentIntent?
+        let panelPresented: Bool
+        let renaming: Bool
+        let canAccept: Bool
+        let preparing: Bool
+        let draftUnreadable: Bool
+        let importing: Bool
+    }
+
+    private var homeAttachmentReadiness: HomeAttachmentReadiness {
+        HomeAttachmentReadiness(
+            intent: app.homeAttachmentIntent,
+            panelPresented: navigation.panel != nil,
+            renaming: showRename,
+            canAccept: model.canAcceptMessage,
+            preparing: preparingAttachmentSend,
+            draftUnreadable: model.draftRecoveryUnreadable,
+            importing: attachments.isImporting)
+    }
+
+    private func isCurrentPresentation(_ app: AppState, instance: String, account: String,
+                                       change: UInt64) -> Bool {
+        visible && app.active.id == instance && app.historyAccountScope == account
+            && app.activeChangeToken == change && app.currentSessionID == sessionID
+    }
+
+    private func cancelForegroundResume() {
+        foregroundResumeTask?.cancel()
+        foregroundResumeTask = nil
     }
 
     private func recordTaskSignals() {
@@ -249,9 +279,9 @@ struct NativeChatView: View {
             let warmupSample = ChatPerformanceRecorder.shared.begin()
             await model.warmupCachedHistory()
             ChatPerformanceRecorder.shared.finish(.historyWarmup, warmupSample)
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled,
+                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
+            else { return }
             restoreCollapsedCells()
             if model.cachedHistoryDate != nil {
                 prepareResumeHint()
@@ -260,9 +290,9 @@ struct NativeChatView: View {
                     await restoreReadingPosition(position)
                 }
             }
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled,
+                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
+            else { return }
             if let firstText = app.consumeHomeTurn(for: sessionID) {
                 if model.canAcceptMessage && model.draft == firstText {
                     syncedDraft = firstText
@@ -275,22 +305,22 @@ struct NativeChatView: View {
                     model.notice = "新会话已创建，首条消息仍在草稿中。请打开草稿继续。"
                 }
             }
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled,
+                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
+            else { return }
             if model.suspended { await model.resumeForeground() }
             else { await model.load(silent: !model.transcript.messages.isEmpty, preserveLoadedOlder: true) }
             model.scheduleAutomaticReconciliation()
             presentHomeAttachmentIntentIfReady()
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled,
+                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
+            else { return }
             restoreCollapsedCells()
             prepareResumeHint()
             await restoreReadingPosition()
-            guard !Task.isCancelled, visible, app.active.id == instance,
-                  app.historyAccountScope == account, app.activeChangeToken == changeToken,
-                  app.currentSessionID == sessionID else { return }
+            guard !Task.isCancelled,
+                  isCurrentPresentation(app, instance: instance, account: account, change: changeToken)
+            else { return }
             if let position = resumePosition,
                items.contains(where: { $0.id == position.rowID }) {
                 resumeHint = nil
@@ -308,20 +338,12 @@ struct NativeChatView: View {
             }
         }
         .onAppear { presentHomeAttachmentIntentIfReady() }
-        .onChange(of: app.homeAttachmentIntent) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: preparingAttachmentSend) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: model.canAcceptMessage) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: model.draftRecoveryUnreadable) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: navigation.panel?.id) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: showRename) { _, _ in presentHomeAttachmentIntentIfReady() }
-        .onChange(of: attachments.isImporting) { _, _ in presentHomeAttachmentIntentIfReady() }
+        .onChange(of: homeAttachmentReadiness) { _, _ in presentHomeAttachmentIntentIfReady() }
         .onDisappear {
             attachments.detachPresentation()
             preparingAttachmentSend = false
             retirePagination()
-            pendingUserTurnFocus = false
-            focusedUserTurnID = nil
-            focusedUserTurnProof = nil
+            cancelAutomaticTurnFocus()
             controllerBox.value?.turnReading.reset()
             recordTaskSignals()
             objects.registry.detach(objects.runtimeKey, presentation: objects.presentation)
@@ -339,7 +361,7 @@ struct NativeChatView: View {
             cancelExport()
             toastTask?.cancel()
             scheduleFind(.cancelled, jump: false)
-            foregroundResumeTask?.cancel(); foregroundResumeTask = nil
+            cancelForegroundResume()
         }
     }
 
@@ -410,9 +432,7 @@ struct NativeChatView: View {
                 pendingUserTurnFocus = false
                 focusedUserTurnID = id
                 focusedUserTurnProof = proof
-                scrollCommand = ChatScrollCommand(sequence: scrollCommand.sequence &+ 1,
-                    animated: false, targetID: "m-\(id)", offsetInRow: 0,
-                    findOrdinal: nil, focusTurn: true)
+                issueScroll(to: "m-\(id)", focusTurn: true)
             }
         }
         .onChange(of: model.settledLocalAttachmentIDs) { _, ids in
@@ -445,12 +465,10 @@ struct NativeChatView: View {
             findHasMoreMatches = false
             findQueryTooLong = false
             controllerBox.value?.turnReading.reset()
-            pendingUserTurnFocus = false
-            focusedUserTurnID = nil
-            focusedUserTurnProof = nil
+            cancelAutomaticTurnFocus()
             preparingAttachmentSend = false
             cancelExport()
-            foregroundResumeTask?.cancel(); foregroundResumeTask = nil
+            cancelForegroundResume()
             RemoteImageLoader.shared.purgeAuthenticated()
         }
         .onChange(of: app.sessionActionError) { _, error in
@@ -470,9 +488,7 @@ struct NativeChatView: View {
             pendingUserTurnFocus = false
             focusedUserTurnID = target
             focusedUserTurnProof = proof
-            scrollCommand = ChatScrollCommand(sequence: scrollCommand.sequence &+ 1,
-                animated: false, targetID: "m-\(target)", offsetInRow: 0,
-                findOrdinal: nil, focusTurn: true)
+            issueScroll(to: "m-\(target)", focusTurn: true)
         }
         .onChange(of: model.transcript.transcriptRevision) { _, _ in
             guard model.running, model.transcript.messages.last?.role == "assistant" else { return }
@@ -508,7 +524,7 @@ struct NativeChatView: View {
             } else if phase == .background {
                 preparingAttachmentSend = false
                 cancelExport()
-                foregroundResumeTask?.cancel(); foregroundResumeTask = nil
+                cancelForegroundResume()
                 restoreCancelled = true
             }
         }

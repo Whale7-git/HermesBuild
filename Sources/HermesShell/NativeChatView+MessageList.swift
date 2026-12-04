@@ -333,17 +333,19 @@ extension NativeChatView {
     }
     // MARK: scroll helpers
 
+    func issueScroll(to targetID: String?, offset: Double = 0, findOrdinal: Int? = nil,
+                     focusTurn: Bool = false, animated: Bool = false) {
+        scrollCommand = ChatScrollCommand(
+            sequence: scrollCommand.sequence &+ 1, animated: animated, targetID: targetID,
+            offsetInRow: offset, findOrdinal: findOrdinal, focusTurn: focusTurn)
+    }
+
     func goToLatest(animated: Bool) {
         cancelAutomaticTurnFocus()
         restoreCancelled = true
         restoringReading = false
         scroll.jumpToLatest()
-        scrollCommand.focusTurn = false
-        scrollCommand.targetID = nil
-        scrollCommand.offsetInRow = 0
-        scrollCommand.findOrdinal = nil
-        scrollCommand.sequence &+= 1
-        scrollCommand.animated = animated && !reduceMotion
+        issueScroll(to: nil, animated: animated && !reduceMotion)
     }
     func cancelAutomaticTurnFocus() {
         pendingUserTurnFocus = false
@@ -355,13 +357,8 @@ extension NativeChatView {
                   restoring: Bool = false) {
         if !restoring { restoreCancelled = true; restoringReading = false }
         cancelAutomaticTurnFocus()
-        scrollCommand.focusTurn = false
         scroll.update(distanceFromBottom: ChatScrollState.detachThreshold + 1)
-        scrollCommand.targetID = id
-        scrollCommand.offsetInRow = offset
-        scrollCommand.findOrdinal = findOrdinal
-        scrollCommand.animated = false
-        scrollCommand.sequence &+= 1
+        issueScroll(to: id, offset: offset, findOrdinal: findOrdinal)
     }
 
     func restoreReadingPosition() async {
