@@ -215,14 +215,6 @@ extension NativeChatModel {
                         automaticRecoveryQuiet = false
                     }
                 case .absent:
-                    if observedRun == .unknown(runID: nil), activeTurnRecovery == nil,
-                       pendingSend == nil, streamID == nil,
-                       let predecessor = awaitingObservedSuccessorOf,
-                       let archived = archivedRunReplies.first(where: { $0.runID == predecessor }),
-                       archived.receipt == nil, let outcome = archived.outcome {
-                        awaitingObservedSuccessorOf = nil
-                        observedRun = .settled(runID: predecessor, outcome: outcome)
-                    }
                     break
                 }
                 let status: String
@@ -232,6 +224,9 @@ extension NativeChatModel {
                 case .unknown: status = run.serverStatus ?? "unverified"
                 }
                 recordRuntimeLog(.info, "run-status", "observation=\(status)")
+                if run.evidence == .absent {
+                    settleObservedAbsentRun()
+                }
                 if let receipt = activeTurnRecovery, run.evidence == .absent,
                    api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID),
                    finalizeArchivedRun(runID: receipt.runID, outcome: receipt.terminalStatus,
@@ -257,10 +252,25 @@ extension NativeChatModel {
                     historyContentReadGeneration = generation
                     confirmedHistoryEnd = nil
                     historyFresh = false
-                    historyReadActivity = .idle
+                    finishIdleHistoryRead()
+                    // A queued user turn is already durable and must not wait
+                    // behind an unrelated history-content read. The Gateway
+                    // Run lookup above established that this session has no
+                    // unresolved execution, so dispatch the unique Outbox
+                    // admission first.
+                    if let first = queuedTurns.first,
+                       first.isUnsubmittedAdmission,
+                       queuedTurns.count == 1 {
+                        requestOutboxDispatch()
+                        return
+                    }
                     requestOutboxDispatch()
                     await syncIdleHistoryPage(generation: generation,
                                               preserveLoadedOlder: preserveLoadedOlder)
+                    if generation == revision, !running {
+                        finishIdleHistoryRead()
+                        requestOutboxDispatch()
+                    }
                     return
                 }
                 let page = try await api.readHistoryPage(sessionID: sessionID, before: nil)
@@ -787,6 +797,43 @@ extension NativeChatModel {
             historyLoadFailurePending = HistoryLoadFailure.classify(error) == .transient
             recordRuntimeLog(.info, "history", "content-only read failed category=\(Self.runtimeErrorCategory(error))")
             notice = "历史暂未更新，仍可发送消息。"
+        }
+    }
+
+    private func finishIdleHistoryRead() {
+        if let savedAt = cachedHistoryDate {
+            historyReadActivity = .cached(savedAt: savedAt, syncing: false)
+        } else {
+            historyReadActivity = .idle
+        }
+    }
+
+    private func settleObservedAbsentRun() {
+        guard observedRun.isUnknown, activeTurnRecovery == nil,
+              pendingSend == nil, streamID == nil else { return }
+        guard let runID: String
+        switch observedRun {
+        case .unknown(let value):
+            runID = value
+        default:
+            return
+        }
+        if let archived = archivedRunReplies.first(where: {
+            $0.runID == runID && $0.receipt == nil && $0.outcome != nil
+        }), let outcome = archived.outcome {
+            awaitingObservedSuccessorOf = nil
+            observedRun = .settled(runID: runID, outcome: outcome)
+            return
+        }
+        if let predecessor = awaitingObservedSuccessorOf,
+           let archived = archivedRunReplies.first(where: { $0.runID == predecessor }),
+           archived.receipt == nil, let outcome = archived.outcome {
+            awaitingObservedSuccessorOf = nil
+            observedRun = .settled(runID: predecessor, outcome: outcome)
+            return
+        }
+        if runID.isEmpty {
+            observedRun = .none
         }
     }
 

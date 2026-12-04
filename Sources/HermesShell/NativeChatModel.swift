@@ -143,7 +143,7 @@ final class NativeChatModel: ObservableObject {
     var stopping: Bool { streamActivity == .stopping }
     var reconnecting: Bool { streamActivity == .reconnecting }
     var dispatchIdle: Bool {
-        !running && historyReadActivity == .idle && !authenticationRequired
+        !running && !syncing && !authenticationRequired
     }
 
     func noteRunRecoveryState() {
