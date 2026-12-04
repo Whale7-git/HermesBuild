@@ -58,29 +58,13 @@ extension NativeChatModel {
             return false
         }
 
-        let covered: ChatSnapshot
-        if head.olderOffset <= historyEnd {
-            covered = head
-        } else {
-            var progress = HistorySyncCoordinator.Progress()
-            covered = try await HistorySyncCoordinator.cover(head: head,
-                earliest: historyEnd, progress: &progress, maxPages: 128) { id, before in
-                    try await api.readHistoryPage(sessionID: id, before: before)
-                }
-        }
-        guard generation == revision, !Task.isCancelled, !runtimeRetired, !suspended,
-              activeTurnRecovery == receipt,
+        guard let (_, covered) = try await stableCoveredHistory(
+            earliest: historyEnd,
+            isCurrent: {
+                generation == revision && !Task.isCancelled && !runtimeRetired &&
+                    !suspended && activeTurnRecovery == receipt
+            }),
               let proof = receipt.historyContentSettlement(in: [covered]) else { return false }
-
-        let currentHead = try await api.readHistoryPage(sessionID: sessionID, before: nil)
-        guard generation == revision, !Task.isCancelled, !runtimeRetired, !suspended,
-              activeTurnRecovery == receipt,
-              currentHead.sessionID == head.sessionID, !currentHead.readOnly,
-              currentHead.olderOffset == head.olderOffset,
-              currentHead.rawMessageEndIndex == head.rawMessageEndIndex,
-              currentHead.messages == head.messages, currentHead.tools == head.tools else {
-            return false
-        }
 
         let canonicalReplies = covered.messages.filter {
             $0.role == "assistant" && ($0.sourceIndex ?? -1) >= historyEnd
@@ -99,20 +83,28 @@ extension NativeChatModel {
                   generation == revision, !Task.isCancelled,
                   activeTurnRecovery == receipt else { return false }
         }
-        guard finalizeArchivedRun(runID: receipt.runID, outcome: nil,
-                historySettlement: (pages: [covered], proof: proof)) else {
+        guard let store = draftStore else { return false }
+        let archived = conversationStore.persistHistorySettledReply(
+            for: receipt, pages: [covered], proof: proof,
+            scope: displayScope, sessionID: sessionID,
+            to: store)
+        guard archived.succeeded else {
+            recordLocalWrite(archived, record: .runArchive)
+            outboxStorageHealth = .degraded(reason: "run archive not saved")
+            pauseQueueForRecovery()
             return false
         }
         let synchronized = conversationStore.synchronize(
-            covered, preserve: preserveLoadedOlder, cursorPresent: lastEventID != nil,
-            activeRunID: streamID, previousOffset: olderOffset,
-            olderLimitReached: olderLimitReached, maxMessages: Self.maxLoadedMessages,
-            confirmedEnd: proof.coveredTo)
+            covered,
+            preserveLoadedOlder: preserveLoadedOlder,
+            cursorPresent: lastEventID != nil, activeRunID: streamID,
+            previousOffset: olderOffset, olderLimitReached: olderLimitReached,
+            maxMessages: Self.maxLoadedMessages, confirmedEnd: proof.coveredTo)
+        guard retireRunPresentation(runID: receipt.runID, outcome: nil) else { return false }
         olderOffset = synchronized.applied.olderOffset
         olderLimitReached = synchronized.applied.olderLimitReached
         bindPlaceholderCandidates(in: covered)
-        let record = synchronized.record
-        historyStore?.schedule(record)
+        historyStore?.schedule(synchronized.record)
         retireSynchronizedArchives(in: covered)
         historyLoadFailurePending = false
         authenticationReported = false
@@ -160,6 +152,35 @@ extension NativeChatModel {
             restoreAutomaticQueue: true)
     }
 
+    /// Retires the transient stream/recovery presentation once the run outcome
+    /// is durably archived. Callers persist the archive first so a failure here
+    /// never loses the reply.
+    @discardableResult
+    private func retireRunPresentation(runID: String,
+                                       outcome: RunTerminalStatus?,
+                                       retireTransportEvidence: Bool = true,
+                                       detachArchivedProjection: Bool = true) -> Bool {
+        guard clearAcceptedTurnRecovery() else { return false }
+        if retireTransportEvidence {
+            api.retireTerminalOutput(sessionID: sessionID, runID: runID)
+        }
+        if detachArchivedProjection {
+            conversationStore.detachArchivedProjection(runID: runID)
+        }
+        lastEventID = nil
+        streamID = nil
+        buffer.terminal = true
+        unavailableRunStatusID = nil
+        reapedTransportRunID = nil
+        latestRecoverySnapshot = nil
+        if let outcome { observedRun.observe(.settled(runID: runID, outcome: outcome)) }
+        else { observedRun = .none }
+        submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
+        reconciling = false
+        streamActivity = .detached
+        return true
+    }
+
     func load(silent: Bool = false, preserveLoadedOlder: Bool = false,
               allowWhileReconciling: Bool = false) async {
         guard !runtimeRetired else { return }
@@ -178,10 +199,7 @@ extension NativeChatModel {
         latestRecoverySnapshot = nil
         publishTask?.cancel()
         publishTask = nil
-        activeRunProbeTask?.cancel()
-        activeRunProbeTask = nil
-        activeRunProbeRunID = nil
-        activeRunProbeTicket = nil
+        cancelActiveRunProbe()
         revision &+= 1
         let generation = revision
         conversationStore.executionAuthorityVerified = false
@@ -553,16 +571,15 @@ extension NativeChatModel {
                 return false
             }
         }
-        let archived: Bool
-        if let receipt, let historySettlement {
-            archived = archiveHistorySettledRun(receipt,
-                pages: historySettlement.pages, proof: historySettlement.proof)
-        } else if let receipt {
-            archived = archiveTerminalRun(receipt, output: output, userConfirmedEnded: userConfirmedEnded)
-        } else if let outcome {
-            archived = archiveObservedTerminalRun(runID: runID, outcome: outcome, output: output)
-        } else { archived = false }
-        guard archived else {
+        guard let store = draftStore else { return false }
+        let settlement = conversationStore.settleTerminal(
+            receipt: receipt, runID: runID, outcome: outcome,
+            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID),
+            scope: displayScope, sessionID: sessionID,
+            userConfirmedEnded: userConfirmedEnded,
+            historySettlement: historySettlement, to: store)
+        guard settlement.succeeded else {
+            recordLocalWrite(settlement, record: .runArchive)
             outboxStorageHealth = .degraded(reason: "run archive not saved")
             pauseQueueForRecovery()
             return false
@@ -574,8 +591,6 @@ extension NativeChatModel {
             pauseQueueForRecovery()
             return false
         }
-        guard clearAcceptedTurnRecovery() else { return false }
-        api.retireTerminalOutput(sessionID: sessionID, runID: runID)
         if verifiedStop {
             stopStatusPollTask?.cancel()
             stopStatusPollTask = nil
@@ -587,12 +602,6 @@ extension NativeChatModel {
             streamTask = nil
             if outcome == .cancelled || outcome == .interrupted { buffer.appendStopNotice() }
         }
-        conversationStore.detachArchivedProjection(runID: runID)
-        lastEventID = nil
-        streamID = nil
-        buffer.terminal = true
-        unavailableRunStatusID = nil
-        reapedTransportRunID = nil
         clearApproval()
         clearClarify()
         if let historySettlement {
@@ -600,15 +609,10 @@ extension NativeChatModel {
         } else {
             confirmedHistoryEnd = nil
         }
-        latestRecoverySnapshot = nil
-        if let outcome { observedRun.observe(.settled(runID: runID, outcome: outcome)) }
-        else { observedRun = .none }
-        submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
+        guard retireRunPresentation(runID: runID, outcome: outcome) else { return false }
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         historyFresh = false
-        reconciling = false
         historyReadActivity = .idle
-        streamActivity = .detached
         if historySettlement == nil && (!restoreAutomaticQueue || outcome != .completed || uncertain) {
             pauseQueueForRecovery()
         }
@@ -639,17 +643,11 @@ extension NativeChatModel {
         guard let receipt = activeTurnRecovery, receipt.terminalStatus == nil,
               let archived = archivedRunReplies.first(where: { $0.runID == receipt.runID }),
               let proof = archived.historySettlement, archived.receipt == receipt,
-              api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID),
-              clearAcceptedTurnRecovery() else { return }
-        streamID = nil
-        lastEventID = nil
-        buffer.terminal = true
-        unavailableRunStatusID = nil
-        reapedTransportRunID = nil
-        observedRun = .none
-        submissionDisposition = pendingSend == nil ? .none : .acceptedUnretired
+              api.restoreHistorySettlement(proof, sessionID: sessionID, runID: receipt.runID) else { return }
+        guard retireRunPresentation(runID: receipt.runID, outcome: nil,
+                                    retireTransportEvidence: false,
+                                    detachArchivedProjection: false) else { return }
         confirmedHistoryEnd = nil
-        latestRecoverySnapshot = nil
         outboxStorageHealth = recoveryRecordsUnreadable ? .degraded(reason: "recovery records unreadable") : .ok
         historyFresh = false
         clearRecoveryPauseAfterQueueProof()
@@ -1682,10 +1680,7 @@ extension NativeChatModel {
         guard !loading, !syncing else { return }
         publishTask?.cancel()
         publishTask = nil
-        activeRunProbeTask?.cancel()
-        activeRunProbeTask = nil
-        activeRunProbeRunID = nil
-        activeRunProbeTicket = nil
+        cancelActiveRunProbe()
         revision &+= 1
         streamTask?.cancel()
         streamTask = nil

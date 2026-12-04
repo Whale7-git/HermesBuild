@@ -187,7 +187,6 @@ final class NativeChatModel: ObservableObject {
     var onClarifyResolved: ((_ sessionID: String, _ requestID: String?) -> Void)?
     @Published var clarifying = false
     var clarifySubmission = UUID()
-    var stopSubmission = UUID()
     @Published var settledAttachmentPaths: [String] = []
 
     func settleAcceptedAttachments(_ paths: [String]) {
@@ -496,6 +495,14 @@ final class NativeChatModel: ObservableObject {
     var activeRunProbeTask: Task<Void,Never>?
     var activeRunProbeRunID: String?
     var activeRunProbeTicket: UUID?
+
+    func cancelActiveRunProbe() {
+        activeRunProbeTask?.cancel()
+        activeRunProbeTask = nil
+        activeRunProbeRunID = nil
+        activeRunProbeTicket = nil
+    }
+
     var automaticReconciliationTask: Task<Void, Never>?
     var automaticReconciliationTicket: UUID?
     var automaticReconciliationWaiting = false
@@ -596,7 +603,7 @@ final class NativeChatModel: ObservableObject {
     }
 
     func commitOutboxSnapshot(_ next: [ChatQueuedTurn]) -> LocalStoreWriteResult {
-        let result = messageOutbox.commitWithStore(next, to: draftStore)
+        let result = messageOutbox.commit(next, to: draftStore)
         if result.succeeded { outboxAttachmentDelivery.retainReceipts(for: next) }
         return result
     }
@@ -615,7 +622,7 @@ final class NativeChatModel: ObservableObject {
     @discardableResult
     func acknowledgeDeliveredQueuedTurn(matching pending: PendingSend) -> Bool {
         guard !queueRecoveryUnreadable else { return false }
-        let result = messageOutbox.acknowledgeDeliveredWithStore(pending, in: draftStore)
+        let result = messageOutbox.acknowledgeDelivered(pending, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .queuedTurns)
             return false
@@ -781,18 +788,9 @@ final class NativeChatModel: ObservableObject {
     }
 
     func replaceAcceptedReceipt(_ receipt: ActiveTurnRecovery) -> LocalStoreWriteResult {
-        let result = messageOutbox.replaceAcceptedWithStore(receipt, in: draftStore)
+        let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
         if result.succeeded { recordSuccessfulLocalWrite(record: .activeRun) }
         else { recordLocalWrite(result, record: .activeRun) }
-        return result
-    }
-
-    @discardableResult
-    func persistPendingSend() -> LocalStoreWriteResult {
-        guard !runtimeRetired else { return .failed(.diskWrite) }
-        guard !pendingRecoveryUnreadable else { return .failed(.corruptFile) }
-        let result = messageOutbox.persistPending(in: draftStore)
-        recordPendingWrite(result)
         return result
     }
 
@@ -805,7 +803,7 @@ final class NativeChatModel: ObservableObject {
     func clearPendingSend(expectedID: String) -> Bool {
         guard !runtimeRetired, !pendingRecoveryUnreadable,
               pendingSend?.id == expectedID else { return false }
-        let result = messageOutbox.clearPendingWithStore(expectedID: expectedID, in: draftStore)
+        let result = messageOutbox.clearPending(expectedID: expectedID, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .pendingSend)
             return false
@@ -846,7 +844,7 @@ final class NativeChatModel: ObservableObject {
         let receipt = messageOutbox.acceptedReceipt(runID: runID, historyEnd: boundary,
             knownIDs: knownIDs, text: text, attachments: attachments,
             pendingSend: pendingSend, command: command)
-        let result = messageOutbox.replaceAcceptedWithStore(receipt, in: draftStore)
+        let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             return false
@@ -867,7 +865,7 @@ final class NativeChatModel: ObservableObject {
         }
         receipt.terminalStatus = outcome
         if outcome == .completed && explicitlyEmptyReply { receipt.terminalAllowsEmptyReply = true }
-        let result = messageOutbox.replaceAcceptedWithStore(receipt, in: draftStore)
+        let result = messageOutbox.replaceAccepted(receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             return false
@@ -887,54 +885,6 @@ final class NativeChatModel: ObservableObject {
         if !archivedRunReplies.isEmpty { flush() }
     }
 
-    func archiveTerminalRun(_ receipt: ActiveTurnRecovery, output: String? = nil,
-                            userConfirmedEnded: Bool = false) -> Bool {
-        guard !runtimeRetired, activeTurnRecovery == receipt,
-              let store = draftStore else { return false }
-        let outcome = receipt.terminalStatus
-        guard outcome != nil || (userConfirmedEnded &&
-            api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID)) else { return false }
-        let result = conversationStore.persistTerminalReply(for: receipt, scope: displayScope,
-            sessionID: sessionID, output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: receipt.runID),
-            userConfirmedEnded: userConfirmedEnded, to: store)
-        return recordArchiveWriteResult(result, store: store)
-    }
-
-    func archiveHistorySettledRun(_ receipt: ActiveTurnRecovery,
-                                  pages: [ChatSnapshot],
-                                  proof: HistoryContentSettlement) -> Bool {
-        guard !runtimeRetired, activeTurnRecovery == receipt,
-              receipt.terminalStatus == nil,
-              pages.first?.sessionID == sessionID,
-              let store = draftStore else { return false }
-        let result = conversationStore.persistHistorySettledReply(for: receipt, pages: pages,
-            proof: proof, scope: displayScope, sessionID: sessionID, to: store)
-        return recordArchiveWriteResult(result, store: store)
-    }
-
-    func archiveObservedTerminalRun(runID: String, outcome: RunTerminalStatus,
-                                    output: String?) -> Bool {
-        guard !runtimeRetired, activeTurnRecovery == nil, pendingSend == nil,
-              streamID == runID, observedRun == .settled(runID: runID, outcome: outcome),
-              let store = draftStore else { return false }
-        let result = conversationStore.persistObservedTerminalReply(runID: runID, outcome: outcome,
-            scope: displayScope, sessionID: sessionID,
-            output: output ?? api.runTerminalOutput(sessionID: sessionID, runID: runID), to: store)
-        return recordArchiveWriteResult(result, store: store)
-    }
-
-    private func recordArchiveWriteResult(_ result: LocalStoreWriteResult, store: ChatDraftStore) -> Bool {
-        guard result.succeeded else {
-            recordLocalWrite(result, record: .runArchive)
-            return false
-        }
-        if localRecordIssues[.runArchive] != nil &&
-            conversationStore.archivesAreReadable(from: store, scope: displayScope, sessionID: sessionID) {
-            recordSuccessfulLocalWrite(record: .runArchive)
-        }
-        return true
-    }
-
     func retireSynchronizedArchives(in snapshot: ChatSnapshot) {
         guard snapshot.sessionID == sessionID, !runtimeRetired, let store = draftStore,
               !archivedRunReplies.isEmpty else { return }
@@ -952,11 +902,8 @@ final class NativeChatModel: ObservableObject {
             return false
         }
         cancelCheckpointEncoding()
-        activeRunProbeTask?.cancel()
-        activeRunProbeTask = nil
-        activeRunProbeRunID = nil
-        activeRunProbeTicket = nil
-        let result = messageOutbox.clearAcceptedWithStore(expected: receipt, in: draftStore)
+        cancelActiveRunProbe()
+        let result = messageOutbox.clearAccepted(expected: receipt, in: draftStore)
         guard result.succeeded else {
             recordLocalWrite(result, record: .activeRun)
             return false
@@ -1023,10 +970,7 @@ final class NativeChatModel: ObservableObject {
         automaticReconciliationTicket = nil
         automaticReconciliationWaiting = false
         automaticRecoveryQuiet = false
-        activeRunProbeTask?.cancel()
-        activeRunProbeTask = nil
-        activeRunProbeRunID = nil
-        activeRunProbeTicket = nil
+        cancelActiveRunProbe()
         reconciling = true
         pauseQueueForRecovery()
         setQueueAutomaticDispatchPaused(true)

@@ -707,6 +707,30 @@ extension NativeChatModel {
         return true
     }
 
+    /// Reads the newest history page, covers back to `earliest`, then proves
+    /// the newest page did not change during the walk. One implementation owns
+    /// the contiguous-window proof for send, replay, and settlement paths.
+    func stableCoveredHistory(
+        earliest: Int?,
+        isCurrent: @MainActor () -> Bool
+    ) async throws -> (head: ChatSnapshot, covered: ChatSnapshot)? {
+        let head = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+        guard isCurrent(), head.sessionID == sessionID, !head.readOnly else { return nil }
+        let covered = try await HistorySyncCoordinator.cover(
+            head: head, earliest: earliest, maxPages: 128) { id, before in
+                try await api.readHistoryPage(sessionID: id, before: before)
+            }
+        guard isCurrent() else { return nil }
+        let current = try await api.readHistoryPage(sessionID: sessionID, before: nil)
+        guard isCurrent(), current.sessionID == sessionID, !current.readOnly,
+              current.olderOffset == head.olderOffset,
+              current.rawMessageEndIndex == head.rawMessageEndIndex,
+              current.messages == head.messages, current.tools == head.tools else {
+            return nil
+        }
+        return (head, covered)
+    }
+
     func prepareQueuedTurnForRetry(id: String) async -> Bool {
         guard queueEditingTurnID == nil,
               !running, !submitting, !loading, !syncing, !reconciling,
@@ -764,38 +788,24 @@ extension NativeChatModel {
                     error = "暂时无法确认上一条消息是否已结束。队列已保留，不会重复发送。"
                     return false
                 }
-                var pages = [snapshot]
-                for _ in 0..<63 where (pages.last?.olderOffset ?? 0) > historyEnd {
-                    guard stillOwnsProof(), let cursor = pages.last?.olderOffset else { return false }
-                    let older = try await api.readHistoryPage(sessionID: sessionID, before: cursor)
-                    guard stillOwnsProof() else { return false }
-                    guard older.sessionID == sessionID, !older.readOnly,
-                          (api.separatesRunAndHistory || older.activeRunEvidence == .absent),
-                          older.rawMessageEndIndex == cursor, older.olderOffset < cursor else {
-                        error = "较早的消息暂时无法完整读取，原消息仍保留，请稍后重试。"
-                        return false
+                let content = try await HistorySyncCoordinator.cover(
+                    head: snapshot, earliest: historyEnd, maxPages: 128) { id, before in
+                        try await api.readHistoryPage(sessionID: id, before: before)
                     }
-                    pages.append(older)
+                guard stillOwnsProof() else { return false }
+                let verifiedHead = try await readDeliveryEvidenceHead()
+                guard stillOwnsProof(), verifiedHead.sessionID == sessionID,
+                      !verifiedHead.readOnly, verifiedHead.activeRunEvidence == .absent,
+                      verifiedHead.olderOffset == snapshot.olderOffset,
+                      verifiedHead.rawMessageEndIndex == snapshot.rawMessageEndIndex,
+                      verifiedHead.messages == snapshot.messages,
+                      verifiedHead.tools == snapshot.tools else {
+                    error = "同步期间消息发生变化，请稍后重试。"
+                    return false
                 }
-                var verifiedHead = snapshot
-                var proof = snapshot
-                if pages.count > 1 {
-                    let head = try await readDeliveryEvidenceHead()
-                    guard stillOwnsProof() else { return false }
-                    guard head.sessionID == sessionID, !head.readOnly,
-                          head.activeRunEvidence == .absent,
-                          head.olderOffset == snapshot.olderOffset,
-                          head.rawMessageEndIndex == snapshot.rawMessageEndIndex,
-                          head.messages == snapshot.messages, head.tools == snapshot.tools else {
-                        error = "同步期间消息发生变化，请稍后重试。"
-                        return false
-                    }
-                    verifiedHead = head
-                    let content = try ChatSnapshot(contentPagesNewestFirst: pages)
-                    proof = try ChatSnapshot(page: content, run: SessionRunEvidence(
-                        sessionID: head.sessionID, evidence: head.activeRunEvidence,
-                        pendingControls: head.gatewayPendingControls))
-                }
+                let proof = try ChatSnapshot(page: content, run: SessionRunEvidence(
+                    sessionID: verifiedHead.sessionID, evidence: .absent,
+                    pendingControls: verifiedHead.gatewayPendingControls))
                 let decision = original.resolution(in: [proof])
                 guard decision != .failed else {
                     error = "尚不能确认消息是否送达，已保留原消息。"
@@ -1108,6 +1118,14 @@ extension NativeChatModel {
         let completed: Bool
     }
 
+    private func abortSubmission(_ reason: String, storage: String, pause: Bool = true) -> SubmitResult {
+        submitting = false
+        outboxStorageHealth = .degraded(reason: storage)
+        if pause { pauseQueueForRecovery() }
+        error = reason
+        return SubmitResult(accepted: false, completed: false)
+    }
+
     #if !canImport(SwiftUI)
     func submit(text: String, attachments: [ChatAttachmentPayload],
                 composerText: String, consumeDraft: Bool,
@@ -1146,10 +1164,8 @@ extension NativeChatModel {
             guard let queuedRequest,
                   case .admitted = queuedRequest.admission,
                   queuedRequest.submittedAt != nil else {
-                outboxStorageHealth = .degraded(reason: "queue-admission-missing")
-                pauseQueueForRecovery()
-                error = "旧版队列记录尚未完成发送设置迁移，本次未发送。"
-                return SubmitResult(accepted: false, completed: false)
+                return abortSubmission("旧版队列记录尚未完成发送设置迁移，本次未发送。",
+                                       storage: "queue-admission-missing")
             }
             startedAt = queuedRequest.submittedAt!
             pendingID = queuedRequest.localMessageID
@@ -1178,11 +1194,8 @@ extension NativeChatModel {
             if queuedTurnID != nil {
                 guard let key = queuedRequest?.submissionKey,
                       RunSubmissionIdentity.valid(key) else {
-                    submitting = false
-                    outboxStorageHealth = .degraded(reason: "queue-record-incomplete")
-                    pauseQueueForRecovery()
-                    error = "发送记录不完整，本次未发送。"
-                    return SubmitResult(accepted: false, completed: false)
+                    return abortSubmission("发送记录不完整，本次未发送。",
+                                           storage: "queue-record-incomplete")
                 }
                 submissionKey = key
             } else { submissionKey = RunSubmissionIdentity.make() }
@@ -1194,11 +1207,8 @@ extension NativeChatModel {
         let pending: PendingSend
         if let queuedRequest {
             guard let reserved = PendingSend(queuedTurn: queuedRequest) else {
-                submitting = false
-                outboxStorageHealth = .degraded(reason: "queue-record-incomplete")
-                pauseQueueForRecovery()
-                error = "发送记录不完整，本次未发送。"
-                return SubmitResult(accepted: false, completed: false)
+                return abortSubmission("发送记录不完整，本次未发送。",
+                                       storage: "queue-record-incomplete")
             }
             pending = reserved
         } else {
@@ -1210,10 +1220,8 @@ extension NativeChatModel {
                 reasoningEffort: effort)
         }
         guard preparePendingSubmission(pending).succeeded else {
-            submitting = false
-            outboxStorageHealth = .degraded(reason: "pending-save-failed")
-            error = "发送记录保存失败，本次未发送。请检查本地存储后重试。"
-            return SubmitResult(accepted: false, completed: false)
+            return abortSubmission("发送记录保存失败，本次未发送。请检查本地存储后重试。",
+                                   storage: "pending-save-failed", pause: false)
         }
         if let queuedTurnID,
            let index = queuedTurns.firstIndex(where: {
@@ -1223,11 +1231,8 @@ extension NativeChatModel {
             var next = queuedTurns
             next[index].delivery = .submitting
             guard commitQueueMutation(next) else {
-                submitting = false
-                outboxStorageHealth = .degraded(reason: "submission-record-incomplete")
-                pauseQueueForRecovery()
-                error = "发送记录保存失败，本次未发送。请检查本地存储后重试。"
-                return SubmitResult(accepted: false, completed: false)
+                return abortSubmission("发送记录保存失败，本次未发送。请检查本地存储后重试。",
+                                       storage: "submission-record-incomplete")
             }
         }
         if pending.origin == .systemPlaceholder {
@@ -1494,8 +1499,8 @@ extension NativeChatModel {
                let receipt = activeTurnRecovery,
                receipt.submissionKey == pending.submissionKey,
                let proof = receipt.historyContentSettlement(in: pages),
-               archiveHistorySettledRun(receipt, pages: pages, proof: proof),
-               clearAcceptedTurnRecovery() {
+               finalizeArchivedRun(runID: receipt.runID, outcome: nil,
+                   historySettlement: (pages: pages, proof: proof)) {
                 notice = "已从完整历史确认消息和回复；原请求没有重新提交。"
             } else {
                 notice = "已从完整历史确认消息送达；没有重新提交。"
@@ -1515,24 +1520,12 @@ extension NativeChatModel {
         pending: PendingSend, generation: UInt
     ) async throws -> [ChatSnapshot]? {
         guard let historyEnd = pending.historyEnd else { return nil }
-        let head = try await api.readHistoryPage(sessionID: sessionID, before: nil)
-        guard generation == revision, pendingSend?.id == pending.id,
-              !Task.isCancelled, !suspended,
-              head.sessionID == sessionID, !head.readOnly else { return nil }
-        var progress = HistorySyncCoordinator.Progress()
-        let covered = try await HistorySyncCoordinator.cover(head: head,
-            earliest: historyEnd, progress: &progress, maxPages: 128) { id, before in
-                try await api.readHistoryPage(sessionID: id, before: before)
-            }
-        guard generation == revision, pendingSend?.id == pending.id,
-              !Task.isCancelled, !suspended else { return nil }
-        let current = try await api.readHistoryPage(sessionID: sessionID, before: nil)
-        guard current.sessionID == sessionID, !current.readOnly,
-              current.olderOffset == head.olderOffset,
-              current.rawMessageEndIndex == head.rawMessageEndIndex,
-              current.messages == head.messages, current.tools == head.tools else {
-            return nil
-        }
+        guard let (_, covered) = try await stableCoveredHistory(
+            earliest: historyEnd,
+            isCurrent: {
+                generation == revision && pendingSend?.id == pending.id &&
+                    !Task.isCancelled && !suspended
+            }) else { return nil }
         let pages = [covered]
         guard pending.deliveryEvidence(in: pages) == .delivered,
               let receipt = activeTurnRecovery,

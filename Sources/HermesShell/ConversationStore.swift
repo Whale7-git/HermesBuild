@@ -109,6 +109,34 @@ struct ConversationStore {
         return persistArchive(record, to: store)
     }
 
+    mutating func settleTerminal(
+        receipt: ActiveTurnRecovery?,
+        runID: String,
+        outcome: RunTerminalStatus?,
+        output: String?,
+        scope: String,
+        sessionID: String,
+        userConfirmedEnded: Bool,
+        historySettlement: (pages: [ChatSnapshot], proof: HistoryContentSettlement)?,
+        to store: ChatDraftStore
+    ) -> LocalStoreWriteResult {
+        if let receipt, let historySettlement {
+            return persistHistorySettledReply(
+                for: receipt, pages: historySettlement.pages,
+                proof: historySettlement.proof, scope: scope,
+                sessionID: sessionID, to: store)
+        }
+        if let receipt {
+            return persistTerminalReply(
+                for: receipt, scope: scope, sessionID: sessionID,
+                output: output, userConfirmedEnded: userConfirmedEnded, to: store)
+        }
+        guard let outcome else { return .failed(.corruptFile) }
+        return persistObservedTerminalReply(
+            runID: runID, outcome: outcome, scope: scope,
+            sessionID: sessionID, output: output, to: store)
+    }
+
     func archivesAreReadable(from store: ChatDraftStore, scope: String, sessionID: String) -> Bool {
         let verified = store.loadRunArchives()
         return verified.result.succeeded && verified.value.allSatisfy { saved in

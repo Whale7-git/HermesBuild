@@ -367,7 +367,11 @@ struct MessageOutbox: Equatable {
 
     mutating func commit(_ next: [ChatQueuedTurn], to store: ChatDraftStore?) -> LocalStoreWriteResult {
         let result = Self.persist(next, to: store)
-        guard result.succeeded else { return result }
+        saveFailed = !result.succeeded
+        guard result.succeeded else {
+            markStorageFailure(result)
+            return result
+        }
         let previousStages = Set(entries.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
         let nextStages = Set(next.filter { !$0.stagedAttachments.isEmpty }.map(\.id))
         let released = previousStages.subtracting(nextStages)
@@ -420,11 +424,13 @@ struct MessageOutbox: Equatable {
     mutating func clearPending(expectedID: String, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard pendingSend?.id == expectedID else { return .failed(.corruptFile) }
         let result = pendingSendIsPersisted ? (store?.savePending(nil) ?? .ok) : .ok
-        if result.succeeded {
-            pendingSend = nil
-            pendingSendIsPersisted = false
+        guard result.succeeded else {
+            markStorageFailure(result, pauseForRecovery: true)
+            return result
         }
-        return result
+        pendingSend = nil
+        pendingSendIsPersisted = false
+        return .ok
     }
 
     func queueOwns(_ pending: OutboxPendingSend) -> Bool {
@@ -449,7 +455,11 @@ struct MessageOutbox: Equatable {
                                 in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
         let result = store?.saveActiveRun(nil) ?? .ok
-        if result.succeeded { acceptedReceipt = nil }
+        guard result.succeeded else {
+            markStorageFailure(result, pauseForRecovery: false)
+            return result
+        }
+        acceptedReceipt = nil
         return result
     }
 
@@ -480,6 +490,12 @@ struct MessageOutbox: Equatable {
         var next = entries
         next.remove(at: index)
         return commit(next, to: store)
+    }
+
+    private mutating func markStorageFailure(_ result: LocalStoreWriteResult,
+                                             pauseForRecovery: Bool = true) {
+        storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
+        if pauseForRecovery { recoveryPaused = true }
     }
 
     mutating func settleAccepted(_ receipt: ActiveTurnRecovery,
@@ -764,7 +780,7 @@ struct MessageOutbox: Equatable {
         if !pending.succeeded {
             return (pending, .ok, false, false, nil, nil, false, nil, nil)
         }
-        let queue = commitWithStore(entries, to: store)
+        let queue = commit(entries, to: store)
         var pendingUnreadable = false
         var acceptedUnreadable = false
         var pendingFailure: LocalStoreWriteFailure?
@@ -872,19 +888,6 @@ struct MessageOutbox: Equatable {
                 restoredUncertain, pendingSend != nil, acceptedReceipt != nil)
     }
 
-    mutating func commitWithStore(
-        _ next: [ChatQueuedTurn],
-        to store: ChatDraftStore?
-    ) -> LocalStoreWriteResult {
-        let result = commit(next, to: store)
-        saveFailed = !result.succeeded
-        if !result.succeeded {
-            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            recoveryPaused = true
-        }
-        return result
-    }
-
     mutating func preparePending(
         _ pending: OutboxPendingSend,
         in store: ChatDraftStore?
@@ -894,47 +897,6 @@ struct MessageOutbox: Equatable {
         return persistPending(in: store)
     }
 
-    mutating func clearPendingWithStore(
-        expectedID: String,
-        in store: ChatDraftStore?
-    ) -> LocalStoreWriteResult {
-        let result = clearPending(expectedID: expectedID, in: store)
-        if !result.succeeded {
-            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            recoveryPaused = true
-        }
-        return result
-    }
-
-    mutating func replaceAcceptedWithStore(
-        _ receipt: ActiveTurnRecovery,
-        in store: ChatDraftStore?
-    ) -> LocalStoreWriteResult {
-        replaceAccepted(receipt, in: store)
-    }
-
-    mutating func clearAcceptedWithStore(
-        expected receipt: ActiveTurnRecovery,
-        in store: ChatDraftStore?
-    ) -> LocalStoreWriteResult {
-        let result = clearAccepted(expected: receipt, in: store)
-        if !result.succeeded {
-            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-        }
-        return result
-    }
-
-    mutating func acknowledgeDeliveredWithStore(
-        _ pending: OutboxPendingSend,
-        in store: ChatDraftStore?
-    ) -> LocalStoreWriteResult {
-        let result = acknowledgeDelivered(pending, in: store)
-        if !result.succeeded {
-            storageHealth = .degraded(reason: result.failure?.rawValue ?? "diskWrite")
-            recoveryPaused = true
-        }
-        return result
-    }
 }
 
 @dynamicMemberLookup
