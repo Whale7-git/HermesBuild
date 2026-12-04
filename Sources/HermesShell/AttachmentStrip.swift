@@ -133,7 +133,7 @@ private struct AttachmentInteractionHost: ViewModifier {
     func body(content: Content) -> some View {
         content.onAppear { interaction.activate(scope: scope) }.onChange(of: scope) { _, next in interaction.activate(scope: next) }.onChange(of: scenePhase) { _, phase in if phase == .background, interaction.state.pending != nil { interaction.retire() } else if phase == .active { interaction.activate(scope: scope) } }.onDisappear { interaction.retire() }.sheet(item: $interaction.presentation) { route in
             switch route.intent {
-            case .image: NavigationStack { HistoryAttachmentGallery(items: route.images.isEmpty ? [route.item] : route.images, selectedID: route.item.id, baseURL: route.baseURL, sessionID: route.sessionID, authorization: route.authorization, accountScope: accountScope, lifetime: route.lifetime).navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { interaction.requestDismissal(id: route.id) } } } }
+            case .image: NavigationStack { HistoryAttachmentGallery(items: route.images.isEmpty ? [route.item] : route.images, selectedID: route.item.id, baseURL: route.baseURL, sessionID: route.sessionID, authorization: route.authorization, accountScope: accountScope, lifetime: route.lifetime).background(AttachmentLifetimeKeeper(lifetime: route.lifetime).frame(width: 0, height: 0)).navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { interaction.requestDismissal(id: route.id) } } } }
             case .preview: if let url = route.localURL { NavigationStack { AttachmentQuickLook(url: url, lifetime: route.lifetime).navigationTitle(route.item.label).navigationBarTitleDisplayMode(.inline).toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { interaction.requestDismissal(id: route.id) } } } } }
             case .share: if let url = route.localURL { ShareSheet(items: [url], lifetime: route.lifetime) { interaction.requestDismissal(id: route.id) }.presentationDetents([.medium, .large]) }}}
     }
@@ -164,9 +164,7 @@ struct AttachmentStrip: View {
                         let covered = index == 3 && AttachmentGridPlan.overflow(images.count) > 0
                         imageTile(item, tile: true).allowsHitTesting(!covered).overlay {
                             if covered {
-                                Button {
-                                    start(item, .image)
-                                } label: {
+                                Button { start(item, .image) } label: {
                                     ZStack {
                                         Color.black.opacity(0.42)
                                         Text("+\(AttachmentGridPlan.overflow(images.count))").font(.title.weight(.semibold)).foregroundStyle(.white)

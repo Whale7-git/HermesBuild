@@ -136,7 +136,7 @@ struct ImagePreviewActions: View {
                 switch completion {
                 case .saved(let original):
                     saved = true
-                    notice = original ? "原图已保存到相册" : "已保存预览图到相册"
+                    notice = AttachmentPhotoSaveCopy.notice(savedOriginal: original)
                     UIAccessibility.post(notification: .announcement, argument: notice)
                 case .shared(let staged): file = staged}
             } catch is CancellationError {} catch {

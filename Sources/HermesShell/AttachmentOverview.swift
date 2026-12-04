@@ -54,8 +54,8 @@ struct AttachmentOverview: View {
                     Section {
                         AttachmentMediaGrid(
                             items: Array(media.prefix(shownImages)), baseURL: baseURL, sessionID: sessionID, accountScope: scope, authorization: authorization, imageRatios: ratios,
-                            onLocate: {
-                                onLocate($0)
+                            onLocate: { id in
+                                onLocate(id)
                                 dismiss()}
                         ).listRowInsets(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
                         if media.count > shownImages { Button("显示更多图片") { shownImages += 24 }.frame(minHeight: 44) }

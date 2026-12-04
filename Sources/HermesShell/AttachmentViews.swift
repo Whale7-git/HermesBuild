@@ -7,6 +7,13 @@ import UIKit
 import PhotosUI
 import _PhotosUI_SwiftUI
 
+enum AttachmentPhotoSaveCopy {
+    static func notice(savedOriginal: Bool) -> String {
+        let saveNotice = savedOriginal ? "原图已保存到相册" : "已保存预览图到相册"
+        return saveNotice
+    }
+}
+
 private enum AttachmentPhotoImportError: LocalizedError {
     case notImage, dimensionsTooLarge
     var errorDescription: String? {

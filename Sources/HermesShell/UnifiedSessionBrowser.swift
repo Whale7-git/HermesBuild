@@ -263,34 +263,40 @@ struct UnifiedSessionBrowser: View {
                 Text("任务").tag(1)
             }.pickerStyle(.segmented).padding(.horizontal, AppTheme.pagePadding).padding(.top, 5)
             if section == 1 {
-                searchField("筛选任务或实例", text: $taskSearch, clearLabel: "清除任务筛选")
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("筛选任务或实例", text: $taskSearch).autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).submitLabel(.search)
+                    if !taskSearch.isEmpty {
+                        Button { taskSearch = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                .frame(width: 40, height: 44)
+                        }.accessibilityLabel("清除任务筛选")
+                    }
+                }.padding(.leading, 12).frame(height: 44)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: AppTheme.radiusS))
+                    .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
             } else {
-                searchField("搜索所有实例", text: $query, clearLabel: "清除搜索",
-                            hint: "搜索会话标题和摘要")
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜索所有实例", text: $query).autocorrectionDisabled()
+                        .textInputAutocapitalization(.never).submitLabel(.search)
+                        .accessibilityHint("搜索会话标题和摘要")
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                .frame(width: 40, height: 44)
+                        }.accessibilityLabel("清除搜索")
+                    }
+                }.padding(.leading, 12).frame(height: 44)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: AppTheme.radiusS))
+                    .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
                 Picker("筛选", selection: $filter) {
                     Text("全部").tag(0); Text("最近运行").tag(1); Text("置顶").tag(2)
                     Text("近7天").tag(3); Text("待更新").tag(4)
                 }.pickerStyle(.segmented).padding(.horizontal, AppTheme.pagePadding).padding(.bottom, 10)
             }
         }
-    }
-
-    private func searchField(_ prompt: String, text: Binding<String>, clearLabel: String,
-                             hint: String? = nil) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(prompt, text: text).autocorrectionDisabled()
-                .textInputAutocapitalization(.never).submitLabel(.search)
-                .accessibilityHint(hint ?? "")
-            if !text.wrappedValue.isEmpty {
-                Button { text.wrappedValue = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        .frame(width: 40, height: 44)
-                }.accessibilityLabel(clearLabel)
-            }
-        }.padding(.leading, 12).frame(height: 44)
-            .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: AppTheme.radiusS))
-            .padding(.horizontal, AppTheme.pagePadding).padding(.vertical, 8)
     }
 
     @ViewBuilder private var notices: some View {
