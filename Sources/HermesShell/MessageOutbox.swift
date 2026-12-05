@@ -79,7 +79,9 @@ struct OutboxPendingSend: Codable, Equatable {
 
 extension OutboxPendingSend {
     init?(queuedTurn: ChatQueuedTurn) {
-        guard queuedTurn.state == .sending || queuedTurn.state == .unknown || queuedTurn.state == .failed,
+        guard queuedTurn.state == .submitting
+                || queuedTurn.state == .ambiguous
+                || queuedTurn.state == .rejected,
               queuedTurn.steerRunID == nil,
               let createdAt = queuedTurn.submittedAt,
               createdAt.isFinite,
@@ -256,9 +258,8 @@ struct MessageOutbox: Equatable {
     mutating func restore(_ snapshot: [ChatQueuedTurn]) {
         entries = snapshot.map { original in
             var turn = original
-            if turn.state == .sending {
+            if turn.state == .submitting {
                 _ = turn.markAmbiguous()
-                turn.delivery = .uncertain
             }
             turn.admittedAt = turn.admittedAt ?? turn.submittedAt ?? Date().timeIntervalSince1970
             if turn.state == .queued { turn.submissionKey = turn.submissionKey ?? RunSubmissionIdentity.make() }
@@ -289,8 +290,7 @@ struct MessageOutbox: Equatable {
         guard let index = entries.firstIndex(where: { $0.id == id }) else {
             return .rejected(.missing)
         }
-        guard entries[index].state != .sending,
-              entries[index].state != .sent,
+        guard !entries[index].state.protectsOriginalRequest,
               acceptedReceipt?.queuedTurnID != id
         else { return .rejected(.protected) }
         var next = entries
@@ -317,11 +317,11 @@ struct MessageOutbox: Equatable {
             return .rejected(.missing)
         }
         switch entries[index].state {
-        case .sending, .sent:
+        case .submitting, .accepted, .delivered:
             return .rejected(.protected)
-        case .unknown:
+        case .ambiguous:
             return .rejected(.conflicting)
-        case .failed, .queued:
+        case .rejected, .queued:
             break
         }
         var next = entries
@@ -344,10 +344,12 @@ struct MessageOutbox: Equatable {
 
     func movingQueuedTurn(id: String, before targetID: String) -> QueueMutation {
         guard id != targetID else { return .rejected(.invalid) }
-        guard !entries.contains(where: { $0.state == .sending || $0.state == .sent }) else {
+        guard !entries.contains(where: { $0.state.protectsOriginalRequest }) else {
             return .rejected(.protected)
         }
-        guard let source = entries.firstIndex(where: { $0.id == id && $0.state != .sent }),
+        guard let source = entries.firstIndex(where: {
+            $0.id == id && $0.state != .accepted && $0.state != .delivered
+        }),
               let target = entries.firstIndex(where: { $0.id == targetID })
         else { return .rejected(.missing) }
         var next = entries
@@ -360,7 +362,7 @@ struct MessageOutbox: Equatable {
         guard turns.count <= ChatQueuedTurn.maximumCount,
               Set(turns.map(\.id)).count == turns.count
         else { return .rejected(.invalid) }
-        let protectedRows = entries.filter { $0.state == .sending || $0.state == .sent }
+        let protectedRows = entries.filter { $0.state.protectsOriginalRequest }
         guard protectedRows.allSatisfy({ original in turns.contains(where: { $0 == original }) }) else {
             return .rejected(.protected)
         }
@@ -388,7 +390,7 @@ struct MessageOutbox: Equatable {
     }
 
     var pendingSend: OutboxPendingSend? {
-        entries.first(where: { $0.state == .sending }).flatMap(OutboxPendingSend.init(queuedTurn:))
+        entries.first(where: { $0.state == .submitting }).flatMap(OutboxPendingSend.init(queuedTurn:))
             ?? compatibilityPending
     }
 
@@ -502,7 +504,7 @@ struct MessageOutbox: Equatable {
     mutating func acknowledgeDelivered(_ pending: OutboxPendingSend, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard let id = pending.queuedTurnID,
               let index = entries.firstIndex(where: { $0.id == id }),
-              entries[index].state == .unknown || entries[index].state == .sent,
+              entries[index].state == .ambiguous || entries[index].state == .accepted,
               entries[index].submissionKey == pending.submissionKey
         else { return .ok }
         var next = entries
@@ -631,7 +633,7 @@ struct MessageOutbox: Equatable {
         knownIDs: Set<String>,
         at date: Date = Date()
     ) -> Submission? {
-        guard let index = entries.firstIndex(where: { $0.id == id && $0.state == .unknown }),
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.state == .ambiguous }),
               entries[index].stagedAttachments.isEmpty,
               entries[index].steerRunID == nil,
               entries[index].acceptedRunID == nil
@@ -870,7 +872,7 @@ struct MessageOutbox: Equatable {
         }
 
         if acceptedReceipt == nil,
-           let sent = entries.filter({ $0.state == .sent }).min(by: { $0.createdAt < $1.createdAt })
+           let sent = entries.filter({ $0.state == .accepted }).min(by: { $0.createdAt < $1.createdAt })
         {
             acceptedReceipt = receipt(for: sent)
         }
@@ -1010,7 +1012,7 @@ struct MessageOutbox: Equatable {
         if !blocked { recoveryPaused = false }
         return (
             blocked,
-            entries.contains(where: { $0.state == .unknown }),
+            entries.contains(where: { $0.state == .ambiguous }),
             pendingSend != nil,
             acceptedReceipt != nil)
     }
@@ -1083,7 +1085,8 @@ struct MessageOutbox: Equatable {
         if let index = entries.firstIndex(where: {
             $0.id == pending.queuedTurnID || $0.localMessageID == pending.id
         }) {
-            guard entries[index].state != .sent else { return false }
+            guard entries[index].state != .accepted,
+                  entries[index].state != .delivered else { return false }
             guard entries[index].markAmbiguous() else { return false }
             entries[index].submittedAt = pending.createdAt
             entries[index].submissionKey = pending.submissionKey

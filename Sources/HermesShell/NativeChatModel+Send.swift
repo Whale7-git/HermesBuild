@@ -179,7 +179,7 @@ extension NativeChatModel {
     private func dispatchAdmittedSteer(id: String, runID: String) async {
         defer { sendingWhileRunning = false }
         guard let turn = queuedTurns.first(where: {
-            $0.id == id && $0.steerRunID == runID && $0.state == .sending
+            $0.id == id && $0.steerRunID == runID && $0.state == .submitting
         }) else { return }
         do {
             let result: AdmittedSteerResult
@@ -192,7 +192,7 @@ extension NativeChatModel {
                     text: turn.text)
             }
             guard let index = queuedTurns.firstIndex(where: {
-                $0.id == id && $0.steerRunID == runID && $0.state == .sending
+                $0.id == id && $0.steerRunID == runID && $0.state == .submitting
             }) else { return }
             var next = queuedTurns
             if result == .accepted {
@@ -242,7 +242,7 @@ extension NativeChatModel {
         if messageOutbox.nextQueuedMessage() == nil,
            !running,
            activeTurnRecovery == nil,
-           queuedTurns.contains(where: { $0.state == .sent })
+           queuedTurns.contains(where: { $0.state == .accepted })
         {
             Task { [weak self] in
                 _ = self?.adoptServerFIFOHead()
@@ -373,12 +373,12 @@ extension NativeChatModel {
             guard let expected = queuedTurns.first(where: { $0.id == expectedTurnID }) else {
                 return false
             }
-            if expected.state == .sent {
+            if expected.state == .accepted || expected.state == .delivered {
                 return !running && adoptServerFIFOHead()
             }
             guard expected.state == .queued else { return false }
         } else if messageOutbox.nextQueuedMessage() == nil {
-            if !running, queuedTurns.contains(where: { $0.state == .sent }) {
+            if !running, queuedTurns.contains(where: { $0.state == .accepted }) {
                 return adoptServerFIFOHead()
             }
             return false
@@ -582,7 +582,7 @@ extension NativeChatModel {
                     && !self.suspended
                     && self.queuedTurns.contains {
                         $0.id == queued.id
-                            && $0.state == .sending
+                            && $0.state == .submitting
                             && $0.submissionKey == submissionKey
                     }
             }
@@ -723,7 +723,7 @@ extension NativeChatModel {
             // that presentation revision, own this POST's result.
             guard queuedTurns.contains(where: {
                 $0.id == queued.id
-                    && $0.state == .sending
+                    && $0.state == .submitting
                     && $0.submissionKey == pending.submissionKey
             }) else {
                 return false
@@ -779,7 +779,7 @@ extension NativeChatModel {
     ) async {
         guard let index = queuedTurns.firstIndex(where: {
             $0.id == queued.id
-                && $0.state == .sending
+                && $0.state == .submitting
                 && $0.submissionKey == submissionKey
         }) else { return }
         var prepared = queuedTurns
@@ -806,7 +806,7 @@ extension NativeChatModel {
             if handleAuthenticationFailure(recoveryFailure) { return }
             guard queuedTurns.contains(where: {
                 $0.id == queued.id
-                    && $0.state == .failed
+                    && $0.state == .rejected
                     && $0.submissionKey == migrationKey
             }) else { return }
             setDelivery(.unconfirmed, for: "local-outbox-\(queued.id)")
@@ -836,7 +836,7 @@ extension NativeChatModel {
     private func markUnknownIfSending(id: String, submissionKey: String?) {
         guard let index = queuedTurns.firstIndex(where: {
             $0.id == id
-                && $0.state == .sending
+                && $0.state == .submitting
                 && $0.submissionKey == submissionKey
         }) else { return }
         var next = queuedTurns
@@ -917,7 +917,7 @@ extension NativeChatModel {
               !observedRun.isActive,
               activeTurnRecovery == nil,
               let head = queuedTurns
-                  .filter({ $0.state == .sent && $0.acceptedRunID != nil })
+                  .filter({ $0.state == .accepted && $0.acceptedRunID != nil })
                   .min(by: {
                       if let preferredTurnID {
                           let leftPreferred = $0.id == preferredTurnID
@@ -1022,20 +1022,20 @@ extension NativeChatModel {
             return false
         }
         let originalState = queuedTurns[index].state
-        guard allowSubmitting || originalState == .queued || originalState == .failed
-                || (allowProvenAmbiguous && originalState == .unknown) else {
+        guard allowSubmitting || originalState == .queued || originalState == .rejected
+                || (allowProvenAmbiguous && originalState == .ambiguous) else {
             return false
         }
         var next = queuedTurns
         let retryKey = RunSubmissionIdentity.make()
         let retryTime = Date().timeIntervalSince1970
-        if originalState == .unknown {
+        if originalState == .ambiguous {
             guard allowProvenAmbiguous,
                   next[index].retryAfterProvenAbsence(
                     submissionKey: retryKey,
                     at: retryTime)
             else { return false }
-        } else if originalState == .failed {
+        } else if originalState == .rejected {
             guard next[index].retryAfterRejection(
                 submissionKey: retryKey,
                 at: retryTime)
@@ -1098,10 +1098,10 @@ extension NativeChatModel {
               let index = queuedTurns.firstIndex(where: { $0.id == id })
         else { return false }
         let original = queuedTurns[index]
-        if original.state == .failed {
+        if original.state == .rejected {
             return retryQueuedTurn(id: id)
         }
-        guard original.state == .unknown else { return original.state == .queued }
+        guard original.state == .ambiguous else { return original.state == .queued }
         guard original.acceptedRunID == nil else {
             error = "这条消息已提交，等待任务状态确认；不会再次发送。"
             return false
@@ -1300,7 +1300,8 @@ extension NativeChatModel {
             }
         case .rejected(.protected):
             let protected = queuedTurns.filter {
-                $0.state == .sending || $0.state == .sent || $0.id == activeTurnRecovery?.queuedTurnID
+                $0.state == .submitting || $0.state == .accepted
+                    || $0.state == .delivered || $0.id == activeTurnRecovery?.queuedTurnID
             }.count
             queueClearRefusal = "有 \(protected) 条消息正在发送或等待回复，无法清除；请等结果出来再试。"
         case .rejected:
@@ -1357,7 +1358,8 @@ extension NativeChatModel {
               !stopping,
               let selected = queuedTurns.first(where: { $0.id == id })
         else { return false }
-        return selected.state != .sending && selected.state != .sent
+        return selected.state != .submitting && selected.state != .accepted
+            && selected.state != .delivered
     }
 
     @discardableResult
@@ -1365,7 +1367,7 @@ extension NativeChatModel {
         guard canDispatchSelectedQueuedTurn(id: id),
               let selected = queuedTurns.first(where: { $0.id == id })
         else { return false }
-        if selected.state == .failed || selected.state == .unknown {
+        if selected.state == .rejected || selected.state == .ambiguous {
             guard await prepareQueuedTurnForRetry(id: id) else { return false }
         }
         guard markQueuedTurnForManualDispatch(id: id) else { return false }
@@ -1525,10 +1527,24 @@ extension NativeChatModel {
               let id = pending.queuedTurnID,
               queuedTurns.contains(where: { $0.id == id })
         else { return false }
-        return await dispatchSelectedQueuedTurn(id: id)
+        return await replayExactPending(pending)
+    }
+
+    func resendExactQueuedTurn(id: String) async -> Bool {
+        guard let row = queuedTurns.first(where: {
+            $0.id == id && $0.state == .ambiguous
+        }), let pending = PendingSend(queuedTurn: row) else {
+            return false
+        }
+        return await replayExactPending(pending)
     }
 
     func attemptAutomaticKeyedPendingReplay() async -> Bool {
+        guard let pending = pendingSend else { return false }
+        return await replayExactPending(pending)
+    }
+
+    private func replayExactPending(_ pending: PendingSend) async -> Bool {
         guard !runtimeRetired,
               !recoveryOnly,
               !suspended,
@@ -1546,7 +1562,6 @@ extension NativeChatModel {
               !messageOutbox.stageCleanupBlocksNetworkMutation,
               api.carriesRunSubmissionIdentity,
               api.separatesRunAndHistory,
-              let pending = pendingSend,
               let exact = exactKeyedReplayTurn(for: pending)
         else { return false }
         let key = pending.submissionKey
@@ -1556,10 +1571,9 @@ extension NativeChatModel {
             return self.revision == generation
                 && !self.runtimeRetired
                 && !self.suspended
-                && self.pendingSend == pending
                 && self.queuedTurns.contains {
                     $0.id == exact.id
-                        && $0.state == .sending
+                        && ($0.state == .ambiguous || $0.state == .submitting)
                         && $0.submissionKey == key
                 }
         }

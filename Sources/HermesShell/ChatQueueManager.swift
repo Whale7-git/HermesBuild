@@ -16,7 +16,11 @@ struct ChatQueueManager: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var queueStatus: ChatQueueStatus { ChatQueueStatus(turns: model.queuedTurns) }
-    private var hasSubmittingTurn: Bool { model.attachmentPreparationID != nil || model.queuedTurns.contains { $0.delivery == .submitting || $0.delivery == .accepted } }
+    private var hasSubmittingTurn: Bool {
+        model.attachmentPreparationID != nil || model.queuedTurns.contains {
+            $0.state == .submitting || $0.state == .accepted || $0.state == .delivered
+        }
+    }
     private var hasUnsavedEdit: Bool { QueueEditorExitPolicy.needsDiscardConfirmation(editingID: editingID, original: editor.editingOriginalText, current: editor.editingText) }
     private var recoveryLocked: Bool { model.queueRecoveryPaused }
 
@@ -55,13 +59,13 @@ struct ChatQueueManager: View {
                         }.frame(maxWidth: .infinity, minHeight: 140).listRowBackground(Color.clear)
                     }
                     if hasSubmittingTurn { Label("队列中有正在提交或已提交的消息，暂不能清空。", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary) }
-                    if model.queuedTurns.first?.delivery == .uncertain { Label("队首消息尚未确认送达。先同步会话，确认没有这条消息后再重试，避免重复发送。", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(AppTheme.warning).padding(.vertical, 8) }
+                    if model.queuedTurns.first?.state == .ambiguous { Label("队首消息尚未确认送达。先同步会话，确认没有这条消息后再重试，避免重复发送。", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(AppTheme.warning).padding(.vertical, 8) }
                     ForEach(Array(model.queuedTurns.enumerated()), id: \.element.id) { index, turn in
                         if editingID == turn.id {
                             queueEditor(turn, index: index).moveDisabled(true).deleteDisabled(true)
                         } else {
-                            queueRow(turn, index: index).moveDisabled(editingID != nil || model.attachmentPreparationID != nil || turn.delivery != .waiting).deleteDisabled(
-                                editingID != nil || model.attachmentPreparationID == turn.id || turn.delivery == .submitting || turn.delivery == .accepted)
+                            queueRow(turn, index: index).moveDisabled(editingID != nil || model.attachmentPreparationID != nil || turn.state != .queued).deleteDisabled(
+                                editingID != nil || model.attachmentPreparationID == turn.id || turn.state == .submitting || turn.state == .accepted || turn.state == .delivered)
                         }
                     }.onMove(perform: move).onDelete(perform: delete)
                 } header: {
@@ -96,13 +100,15 @@ struct ChatQueueManager: View {
             }
             if !turn.attachmentNames.isEmpty { Label("\(turn.attachmentNames.count) 个附件", systemImage: "paperclip").font(.caption2).foregroundStyle(.secondary).padding(.leading, 42) }
             if turn.requiresAdmissionMigration { Label("旧版队列消息，发送前会保存当前请求设置。", systemImage: "arrow.triangle.2.circlepath").font(.caption2).foregroundStyle(.secondary).padding(.leading, 42) }
-            if turn.delivery != .waiting {
+            if turn.state != .queued {
                 Label(
-                    turn.steerRunID == nil ? turn.userStatus.title : (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令正在确认结果"),
+                    turn.steerRunID == nil ? turn.userStatus.title : (turn.state == .submitting ? "正在发送补充指令" : "补充指令正在确认结果"),
                     systemImage: turn.userStatus.isAttention ? "exclamationmark.triangle" : "clock"
                 ).font(.caption2).foregroundStyle(turn.userStatus.isAttention ? AppTheme.warning : Color.secondary).padding(.leading, 42)
             }
-            if turn.delivery != .accepted { queueActionRow(turn).font(.caption).buttonStyle(.borderless).padding(.leading, 42) }
+            if turn.state != .accepted && turn.state != .delivered {
+                queueActionRow(turn).font(.caption).buttonStyle(.borderless).padding(.leading, 42)
+            }
         }.padding(.vertical, 4).accessibilityElement(children: .contain).accessibilityLabel("第 \(index + 1) 条\(deliveryLabel(turn))")
     }
 
@@ -123,18 +129,22 @@ struct ChatQueueManager: View {
             editingID = snapshot.id
         } label: {
             Label("编辑", systemImage: "square.and.pencil").frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
-        }.disabled(turn.delivery != .waiting || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil).accessibilityHint(turn.delivery == .uncertain ? "发送结果未确认；确认未送达后才能编辑" : (turn.delivery == .submitting ? "正在提交，暂时不能编辑" : ""))
+        }.disabled(turn.state != .queued || editingID != nil || recoveringID != nil || model.attachmentPreparationID != nil).accessibilityHint(turn.state == .ambiguous ? "发送结果未确认；确认未送达后才能编辑" : (turn.state == .submitting ? "正在提交，暂时不能编辑" : ""))
 
         Button {
             recoveringID = turn.id
             Task {
                 defer { recoveringID = nil }
-                if turn.delivery == .uncertain, model.pendingSend?.queuedTurnID == turn.id { _ = await model.resendPending() } else { await model.dispatchSelectedQueuedTurn(id: turn.id) }
+                if turn.state == .ambiguous {
+                    _ = await model.resendExactQueuedTurn(id: turn.id)
+                } else {
+                    await model.dispatchSelectedQueuedTurn(id: turn.id)
+                }
             }
         } label: {
-            Label(recoveringID == turn.id ? "正在同步…" : (turn.delivery == .uncertain ? "安全重试" : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")), systemImage: turn.delivery == .uncertain ? "arrow.clockwise" : "paperplane").frame(minHeight: 44, alignment: .leading)
+            Label(recoveringID == turn.id ? "正在同步…" : (turn.state == .ambiguous ? "安全重试" : (turn.requiresAdmissionMigration ? "迁移并发送" : "立即发送")), systemImage: turn.state == .ambiguous ? "arrow.clockwise" : "paperplane").frame(minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
-        }.disabled(turn.steerRunID != nil || turn.delivery == .submitting || turn.delivery == .accepted || recoveringID != nil || editingID != nil || !model.canDispatchSelectedQueuedTurn(id: turn.id) || (turn.delivery == .waiting && !model.canSubmitFreshKeyedMessage(turn) && !model.canSend)).accessibilityHint(
+        }.disabled(turn.steerRunID != nil || turn.state == .submitting || turn.state == .accepted || turn.state == .delivered || recoveringID != nil || editingID != nil || !model.canDispatchSelectedQueuedTurn(id: turn.id) || (turn.state == .queued && !model.canSubmitFreshKeyedMessage(turn) && !model.canSend)).accessibilityHint(
             turn.requiresAdmissionMigration ? "先把当前会话设置保存到这条旧版消息，再按正常队列流程发送" : "")
 
         if model.canSteerQueuedTurn(id: turn.id) {

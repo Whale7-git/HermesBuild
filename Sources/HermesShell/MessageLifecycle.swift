@@ -119,6 +119,22 @@ struct MessageLifecycleRecord: Codable, Equatable, Sendable {
         }
     }
 
+    mutating func replaceSubmissionKey(_ value: String?) {
+        submissionKey = value
+    }
+
+    mutating func replaceSubmittedAt(_ value: Double?) {
+        submittedAt = value
+    }
+
+    mutating func replaceRunID(_ value: String?) {
+        runID = value
+    }
+
+    mutating func replaceAttemptCount(_ value: Int) {
+        attemptCount = max(0, value)
+    }
+
     var isValid: Bool {
         switch phase {
         case .queued:
@@ -129,9 +145,12 @@ struct MessageLifecycleRecord: Codable, Equatable, Sendable {
         case .ambiguous:
             return submissionKey.map(SubmissionIdentity.isValid) == true
                 && submittedAt?.isFinite == true
-        case .accepted, .delivered:
+        case .accepted:
             return submissionKey.map(SubmissionIdentity.isValid) == true
                 && submittedAt?.isFinite == true && runID?.isEmpty == false
+        case .delivered:
+            return submissionKey.map(SubmissionIdentity.isValid) == true
+                && submittedAt?.isFinite == true
         }
     }
 }

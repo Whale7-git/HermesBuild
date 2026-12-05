@@ -485,7 +485,9 @@ extension NativeChatModel {
             scheduleAutomaticReconciliation(immediate: true)
         } else if historySettlement != nil {
             requestOutboxDispatch()
-        } else if queuedTurns.first?.delivery == .accepted || (outcome == .completed && !verifiedStop && !userConfirmedEnded) {
+        } else if queuedTurns.first?.state == .accepted
+                    || queuedTurns.first?.state == .delivered
+                    || (outcome == .completed && !verifiedStop && !userConfirmedEnded) {
             requestOutboxDispatch()
         }
         recordRuntimeLog(
