@@ -1,53 +1,31 @@
 import Foundation
 
-enum ChatMessageDeliveryStatus: Equatable {
-    case waiting, sending, accepted, checking, retryable, delivered
+typealias ChatMessageDeliveryStatus = UserMessageStatus
 
-    init(delivery: ChatDeliveryState, failed: Bool = false) {
-        switch delivery {
-        case .queued: self = .waiting
-        case .submitting: self = .sending
-        case .accepted: self = .accepted
-        case .confirmed: self = .delivered
-        case .unconfirmed: self = .retryable
-        case .outboxUncertain: self = failed ? .retryable : .checking
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .waiting: return "待发送"
-        case .sending: return "发送中"
-        case .accepted: return "已受理"
-        case .checking: return "正在确认结果"
-        case .retryable: return "未发送，可重试"
-        case .delivered: return "已送达"
-        }
-    }
-
+extension UserMessageStatus {
     var symbol: String {
         switch self {
-        case .waiting: return "clock"
-        case .sending: return "arrow.up.circle"
-        case .accepted: return "checkmark"
-        case .checking: return "questionmark.circle"
-        case .retryable: return "exclamationmark.circle.fill"
-        case .delivered: return "checkmark.circle.fill"
+        case .waiting: "clock"
+        case .sending: "arrow.up.circle"
+        case .accepted: "checkmark"
+        case .checking: "questionmark.circle"
+        case .retryable: "exclamationmark.circle.fill"
+        case .delivered: "checkmark.circle.fill"
         }
     }
 
     var showsDetails: Bool {
         switch self {
-        case .waiting, .checking, .retryable: return true
-        case .sending, .accepted, .delivered: return false
+        case .waiting, .checking, .retryable: true
+        case .sending, .accepted, .delivered: false
         }
     }
 
     var accessibilityHint: String? {
         switch self {
-        case .waiting: return "打开消息队列"
-        case .checking, .retryable: return "打开发送详情"
-        case .sending, .accepted, .delivered: return nil
+        case .waiting: "打开消息队列"
+        case .checking, .retryable: "打开发送详情"
+        case .sending, .accepted, .delivered: nil
         }
     }
 }

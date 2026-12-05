@@ -1,5 +1,5 @@
 {
   "_note": "Single source of truth for release identity; synchronize Resources/Info.plist and the README title.",
-  "version": "2.67.0",
-  "build": "268"
+  "version": "2.67.1",
+  "build": "269"
 }

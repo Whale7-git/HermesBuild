@@ -51,7 +51,15 @@ import UIKit
         let scope = instanceID + "|" + accountScope
         let model = registry.claim(runtimeKey, presentation: presentation) {
             NativeChatModel(sessionID: sessionID, api: api, draftStore: draftStore,
-                historyStore: historyStore, displayScope: scope)
+                historyStore: historyStore, displayScope: scope,
+                makeDraftStoreForSession: { targetSessionID in
+                    SessionStorageBundle(
+                        instanceID: instanceID,
+                        accountScope: accountScope,
+                        sessionID: targetSessionID,
+                        legacyBaseURL: api.gatewayBaseURL.absoluteString
+                    ).draftStore
+                })
         }
         let timeline = ChatTimelineProjection(model: model)
         initialDraft = model.draftRecoveryUnreadable ? "" : draftStore.load()
@@ -304,6 +312,15 @@ struct NativeChatView: View {
             model.onClarifyResolved = { [weak app] sessionID, requestID in
                 guard let app, app.active.id == instance, app.historyAccountScope == account, app.activeChangeToken == changeToken else { return }
                 app.clarifyResolved(sessionID: sessionID, requestID: requestID)
+            }
+            model.onWritableSessionFork = { [weak app] forkID in
+                guard let app,
+                      app.active.id == instance,
+                      app.historyAccountScope == account,
+                      app.activeChangeToken == changeToken else { return }
+                if app.openWritableFork(from: sessionID, id: forkID) {
+                    app.resumeQueueAfterOpeningSession(forkID)
+                }
             }
             let warmupSample = ChatPerformanceRecorder.shared.begin()
             await model.warmupCachedHistory()

@@ -169,6 +169,8 @@ enum PendingReconcileResult: Equatable {
     var pendingClarify: ChatPendingClarify? { pendingClarifies.last }
     var onClarifyArrived: ((_ sessionID: String, _ requestID: String?) -> Void)?
     var onClarifyResolved: ((_ sessionID: String, _ requestID: String?) -> Void)?
+    var onWritableSessionFork: ((String) -> Void)?
+    var makeDraftStoreForSession: ((String) -> ChatDraftStore?)?
     @Published var clarifying = false
     var clarifySubmission = UUID()
     @Published var settledAttachmentPaths: [String] = []
@@ -395,6 +397,7 @@ enum PendingReconcileResult: Equatable {
         onApprovalResolved = nil
         onClarifyArrived = nil
         onClarifyResolved = nil
+        onWritableSessionFork = nil
         disconnect()
     }
     static func runtimeErrorCategory(_ error: Error) -> String {
@@ -402,10 +405,6 @@ enum PendingReconcileResult: Equatable {
         if error is CancellationError { return "cancelled" }
         if let presented = error as? HermesErrorPresentationProviding { return presented.diagnosticCategory }
         return String(describing: type(of: error))
-    }
-    static func isSubmissionConflict(_ error: Error) -> Bool {
-        guard case APIError.http(let status, _) = error else { return false }
-        return status == 409
     }
     func recordRuntimeLog(_ level: RuntimeLogRecorder.Level, _ tag: String, _ message: String) {
         guard !runtimeRetired else { return }
@@ -969,8 +968,7 @@ enum PendingReconcileResult: Equatable {
             return false
         }
         guard !readOnly, !runtimeRetired, !suspended, !authenticationRequired,
-              !recoveryRecordsUnreadable, outboxStorageHealth == .ok,
-              !sendingWhileRunning else {
+              !recoveryRecordsUnreadable, outboxStorageHealth == .ok else {
             return false
         }
         if turn.stagedAttachments.isEmpty { return true }
@@ -1045,9 +1043,6 @@ enum PendingReconcileResult: Equatable {
     }
     var presentationState: SessionPresentationState {
         let persistence = localPersistenceIssue != nil || queuePersistenceFailed || outboxStorageNeedsAttention
-        let interrupted = !running && !submitting && !hasPendingSend
-            && activeTurnRecovery == nil
-            && (lastFinalizedOutcome == .interrupted || lastFinalizedOutcome == .failed)
         let attention = sessionAttention
         let requiresAction = attention != .none || persistence || runRecoveryNoticeShown
         let currentActivity = activity
@@ -1089,8 +1084,6 @@ enum PendingReconcileResult: Equatable {
         if runRecoveryNoticeShown, error == nil, cachedHistoryDate == nil, !hasPendingSend, !uncertain { return "这次回复的恢复信息未能完整保存；不会重复发送，重启 App 后可能需要重新同步。" }
         if authenticationRequired { return activity.title }
         if cachedHistoryDate != nil, error != nil { return "同步失败 · 已显示本地历史" }
-        if hasPendingSend { return notice ?? "暂未确认送达 · 已保留文字和附件" }
-        if uncertain { return notice ?? "回复状态尚未确认，不会重复发送" }
         return error ?? activity.title
     }
     var activity: ChatActivity {
@@ -1118,13 +1111,21 @@ enum PendingReconcileResult: Equatable {
         return .ready
     }
     let displayScope: String
-    init(sessionID: String, api: NativeChatService, draftStore: ChatDraftStore? = nil, historyStore: ChatHistoryStore? = nil, displayScope: String = "") {
+    init(
+        sessionID: String,
+        api: NativeChatService,
+        draftStore: ChatDraftStore? = nil,
+        historyStore: ChatHistoryStore? = nil,
+        displayScope: String = "",
+        makeDraftStoreForSession: ((String) -> ChatDraftStore?)? = nil
+    ) {
         self.sessionID = sessionID
         self.api = api
         self.serverFIFOAdmissionVerified = false
         self.draftStore = draftStore
         self.historyStore = historyStore
         self.displayScope = displayScope
+        self.makeDraftStoreForSession = makeDraftStoreForSession
         if api.supportsReasoningEffort {
             requestedReasoningEffort = ReasoningEffortPolicy.validated(
                 UserDefaults.standard.string(forKey: ReasoningEffortPolicy.preferenceKey(scope: displayScope, sessionID: sessionID)))

@@ -234,7 +234,7 @@ struct MessageOutbox: Equatable {
               !entries.contains(where: { $0.id == id })
         else { return nil }
         let now = Date().timeIntervalSince1970
-        var turn = ChatQueuedTurn(
+        let turn = ChatQueuedTurn(
             id: id,
             text: text,
             attachments: attachments,
@@ -591,6 +591,26 @@ struct MessageOutbox: Equatable {
         let turn: ChatQueuedTurn
     }
 
+    func preparingExactReplay(
+        id: String,
+        historyEnd: Int?,
+        knownIDs: Set<String>,
+        at date: Date = Date()
+    ) -> Submission? {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.state == .unknown }),
+              entries[index].stagedAttachments.isEmpty,
+              entries[index].steerRunID == nil,
+              entries[index].acceptedRunID == nil
+        else { return nil }
+        var next = entries
+        next[index].historyEnd = historyEnd
+        next[index].knownIDs = knownIDs
+        guard next[index].resumeExactRequest(at: date.timeIntervalSince1970) else {
+            return nil
+        }
+        return Submission(entries: next, turn: next[index])
+    }
+
     func preparingSubmission(
         id: String,
         historyEnd: Int?,
@@ -628,14 +648,6 @@ struct MessageOutbox: Equatable {
             : Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
         var result = admitted.compactMap { entry -> ChatMessage? in
             guard !existing.contains(entry.localMessageID) else { return nil }
-            let delivery: ChatDeliveryState
-            switch entry.state {
-            case .queued: delivery = .queued
-            case .sending: delivery = .submitting
-            case .sent: delivery = .accepted
-            case .failed: delivery = .unconfirmed
-            case .unknown: delivery = .outboxUncertain
-            }
             return ChatMessage(
                 id: entry.localMessageID,
                 role: "user",
@@ -643,7 +655,7 @@ struct MessageOutbox: Equatable {
                 timestamp: entry.admittedAt,
                 attachmentPaths: entry.attachments.map(\.path),
                 displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
-                delivery: delivery)
+                delivery: entry.deliveryState)
         }
         if let receipt = acceptedReceipt,
            let row = acceptedDisplayMessage(receipt, excluding: canonical),

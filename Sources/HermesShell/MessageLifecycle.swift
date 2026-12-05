@@ -11,17 +11,22 @@ enum MessageLifecyclePhase: String, Codable, Equatable, Sendable {
     case accepted
     case ambiguous
     case rejected
+    case delivered
 
     var permitsNetworkSubmission: Bool { self == .queued }
-    var protectsOriginalRequest: Bool { self == .submitting || self == .accepted || self == .ambiguous }
+    var protectsOriginalRequest: Bool {
+        self == .submitting || self == .accepted || self == .ambiguous || self == .delivered
+    }
     var canStartNewRequest: Bool { self == .queued || self == .rejected }
 }
 
 enum MessageLifecycleEvent: Equatable, Sendable {
     case begin(submissionKey: String, at: Double)
+    case resumeExactRequest(at: Double)
     case accepted(runID: String)
     case ambiguous
     case rejected
+    case delivered
     case retry(submissionKey: String, at: Double)
     case retryAfterProvenAbsence(submissionKey: String, at: Double)
 }
@@ -58,6 +63,16 @@ struct MessageLifecycleRecord: Codable, Equatable, Sendable {
             attemptCount += 1
             return true
 
+        case .resumeExactRequest(let time):
+            guard phase == .ambiguous,
+                  submissionKey.map(SubmissionIdentity.isValid) == true,
+                  submittedAt?.isFinite == true,
+                  time.isFinite, time > 0,
+                  attemptCount < 3 else { return false }
+            phase = .submitting
+            attemptCount += 1
+            return true
+
         case .accepted(let runID):
             guard phase == .submitting, !runID.isEmpty else { return false }
             phase = .accepted
@@ -73,6 +88,11 @@ struct MessageLifecycleRecord: Codable, Equatable, Sendable {
             guard phase == .submitting else { return false }
             phase = .rejected
             runID = nil
+            return true
+
+        case .delivered:
+            guard phase == .accepted || phase == .ambiguous else { return false }
+            phase = .delivered
             return true
 
         case .retry(let key, let time):
@@ -110,7 +130,7 @@ struct MessageLifecycleRecord: Codable, Equatable, Sendable {
         case .ambiguous:
             return submissionKey.map(SubmissionIdentity.isValid) == true
                 && submittedAt?.isFinite == true
-        case .accepted:
+        case .accepted, .delivered:
             return submissionKey.map(SubmissionIdentity.isValid) == true
                 && submittedAt?.isFinite == true && runID?.isEmpty == false
         }
@@ -209,17 +229,14 @@ enum UserMessageStatus: Equatable, Sendable {
     case retryable
     case delivered
 
-    init(phase: MessageLifecyclePhase, canonicalMessageExists: Bool = false) {
-        if canonicalMessageExists {
-            self = .delivered
-            return
-        }
+    init(phase: MessageLifecyclePhase) {
         switch phase {
         case .queued: self = .waiting
         case .submitting: self = .sending
         case .accepted: self = .accepted
         case .ambiguous: self = .checking
         case .rejected: self = .retryable
+        case .delivered: self = .delivered
         }
     }
 
@@ -235,6 +252,52 @@ enum UserMessageStatus: Equatable, Sendable {
     }
 
     var isAttention: Bool { self == .checking || self == .retryable }
+}
+
+extension UserMessageStatus {
+    var deliveryState: ChatDeliveryState {
+        switch self {
+        case .waiting: .queued
+        case .sending: .submitting
+        case .accepted: .accepted
+        case .checking: .outboxUncertain
+        case .retryable: .unconfirmed
+        case .delivered: .confirmed
+        }
+    }
+
+    var queuedDelivery: ChatQueuedDelivery {
+        switch self {
+        case .waiting: .waiting
+        case .sending: .submitting
+        case .accepted: .accepted
+        case .checking, .retryable: .uncertain
+        case .delivered: .accepted
+        }
+    }
+}
+
+extension ChatDeliveryState {
+    var userMessageStatus: UserMessageStatus {
+        switch self {
+        case .queued: .waiting
+        case .submitting: .sending
+        case .accepted: .accepted
+        case .confirmed: .delivered
+        case .unconfirmed: .retryable
+        case .outboxUncertain: .checking
+        }
+    }
+}
+
+extension UserMessageStatus {
+    init(delivery: ChatDeliveryState, failed: Bool = false) {
+        if failed, delivery == .outboxUncertain {
+            self = .retryable
+        } else {
+            self = delivery.userMessageStatus
+        }
+    }
 }
 
 enum SessionAttention: Equatable, Sendable {
