@@ -771,7 +771,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
 
     func definitivelyRefusedSubmission(after error: Error) -> Bool {
         guard case APIError.http(let status, _) = error else { return false }
-        return [400, 401, 403, 404, 409, 413, 422, 429].contains(status)
+        return [400, 401, 403, 404, 413, 422, 429].contains(status)
     }
 
     private func decodeAcceptedRun(_ response: (data: Data, statusCode: Int),

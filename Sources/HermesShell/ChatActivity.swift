@@ -11,21 +11,21 @@ enum ChatActivity: Equatable {
     var title: String {
         switch self {
         case .ready: return "就绪"
-        case .loading: return "正在同步…"
-        case .syncing: return "正在同步…"
-        case .sending: return "正在发送…"
+        case .loading: return "正在读取消息"
+        case .syncing: return "正在更新消息"
+        case .sending: return "正在发送"
         case .connecting: return "正在连接回复…"
         case .replying: return "Hermes 正在回复…"
         case .stopping: return "正在停止…"
-        case .reconnecting: return "连接中断，正在恢复…"
-        case .verifying: return "正在同步…"
+        case .reconnecting: return "正在恢复连接"
+        case .verifying: return "正在检查结果"
         case .suspended: return "连接已暂停"
-        case .needsVerification: return "同步中"
+        case .needsVerification: return "正在检查发送记录"
         case .needsLogin: return "登录已失效 · 请重新登录"
         case .readOnly: return "只读会话"
         case .waitingForApproval: return "等待你确认"
         case .waitingForClarify: return "等待你补充信息"
-        case .cached(let syncing): return syncing ? "正在同步…" : "离线历史"
+        case .cached(let syncing): return syncing ? "正在更新消息" : "离线消息"
         case .tool(let name): return "正在执行 \(name)…"
         case .failed: return "暂时无法完成"
         }
@@ -51,27 +51,6 @@ enum ChatActivity: Equatable {
     }
 }
 
-enum ChatNoticeAction: Equatable {
-    case details, reconcilePending, verifyStatus, retry
-
-    static func choose(hasPendingSend: Bool, uncertain: Bool,
-                       persistenceIssue: Bool, recoveryDegraded: Bool) -> ChatNoticeAction {
-        if persistenceIssue { return .details }
-        if hasPendingSend { return .reconcilePending }
-        if uncertain { return .verifyStatus }
-        if recoveryDegraded { return .details }
-        return .retry
-    }
-
-    var title: String {
-        switch self {
-        case .details: return "详情"
-        case .reconcilePending, .verifyStatus: return "同步状态"
-        case .retry: return "重试"
-        }
-    }
-}
-
 struct SessionPresentationState: Equatable {
     let title: String
     let showsProgress: Bool
@@ -80,6 +59,7 @@ struct SessionPresentationState: Equatable {
     let needsVerification: Bool
     let hasError: Bool
     let isReady: Bool
+    let attention: SessionAttention
     let notice: String?
     let noticeText: String
     let reasoning: String
@@ -96,7 +76,8 @@ struct SessionPresentationState: Equatable {
          routineRecovery: Bool, requiresAction: Bool,
          verificationPending: Bool, errorPresent: Bool,
          warningPresent: Bool, notice: String?,
-         noticeText: String? = nil, reasoning: String = "") {
+         noticeText: String? = nil, reasoning: String = "",
+         attention: SessionAttention = .none) {
         let compactRecovery = transcriptAvailable && routineRecovery && !requiresAction
             && activity != .stopping && activity != .needsLogin
             && activity != .waitingForApproval && activity != .waitingForClarify
@@ -123,5 +104,6 @@ struct SessionPresentationState: Equatable {
             self.noticeText = noticeText ?? title
         }
         self.reasoning = reasoning
+        self.attention = attention
     }
 }

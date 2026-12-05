@@ -98,9 +98,9 @@ struct ChatQueueManager: View {
             if turn.requiresAdmissionMigration { Label("旧版队列消息，发送前会保存当前请求设置。", systemImage: "arrow.triangle.2.circlepath").font(.caption2).foregroundStyle(.secondary).padding(.leading, 42) }
             if turn.delivery != .waiting {
                 Label(
-                    turn.delivery == .accepted ? "已提交，等待回复" : turn.steerRunID != nil ? (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令结果未确认；不会重发") : (turn.delivery == .submitting ? "正在提交，等待服务端受理" : "发送结果未确认；可按原提交标识安全重试"),
-                    systemImage: turn.delivery == .uncertain ? "exclamationmark.triangle" : "clock"
-                ).font(.caption2).foregroundStyle(turn.delivery == .uncertain ? AppTheme.warning : Color.secondary).padding(.leading, 42)
+                    turn.steerRunID == nil ? turn.userStatus.title : (turn.delivery == .submitting ? "正在发送补充指令" : "补充指令正在确认结果"),
+                    systemImage: turn.userStatus.isAttention ? "exclamationmark.triangle" : "clock"
+                ).font(.caption2).foregroundStyle(turn.userStatus.isAttention ? AppTheme.warning : Color.secondary).padding(.leading, 42)
             }
             if turn.delivery != .accepted { queueActionRow(turn).font(.caption).buttonStyle(.borderless).padding(.leading, 42) }
         }.padding(.vertical, 4).accessibilityElement(children: .contain).accessibilityLabel("第 \(index + 1) 条\(deliveryLabel(turn))")
@@ -190,12 +190,7 @@ struct ChatQueueManager: View {
     }
 
     private func deliveryLabel(_ turn: ChatQueuedTurn) -> String {
-        switch turn.delivery {
-        case .waiting: return "待发送消息"
-        case .submitting: return "正在提交的消息"
-        case .uncertain: return "发送结果未确认的消息"
-        case .accepted: return "已提交、等待回复的消息"
-        }
+        turn.userStatus.title
     }
 
     private func move(from offsets: IndexSet, to destination: Int) { model.setQueuedTurns(ChatQueueOrdering.move(model.queuedTurns, fromOffsets: offsets, toOffset: destination)) }

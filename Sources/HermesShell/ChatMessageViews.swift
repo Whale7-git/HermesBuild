@@ -123,9 +123,9 @@ private struct ChatDeliveryStatusLine: View {
 
     private var tint: Color {
         switch status {
-        case .failed: return AppTheme.danger
-        case .unknown: return AppTheme.warning
-        case .queued, .sending, .sent, .delivered: return .secondary
+        case .retryable: return AppTheme.danger
+        case .checking: return AppTheme.warning
+        case .waiting, .sending, .accepted, .delivered: return .secondary
         }
     }
 }

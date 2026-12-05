@@ -250,7 +250,6 @@ struct MessageOutbox: Equatable {
             admittedReasoningEffort: reasoningEffort,
             steerRunID: steerRunID,
             stagedAttachments: stagedAttachments)
-        turn.state = steerRunID == nil ? .queued : .sending
         return Admission(turn: turn, entries: entries + [turn])
     }
 
@@ -258,7 +257,7 @@ struct MessageOutbox: Equatable {
         entries = snapshot.map { original in
             var turn = original
             if turn.state == .sending {
-                turn.state = .unknown
+                _ = turn.markAmbiguous()
                 turn.delivery = .uncertain
             }
             turn.admittedAt = turn.admittedAt ?? turn.submittedAt ?? Date().timeIntervalSince1970
@@ -272,7 +271,7 @@ struct MessageOutbox: Equatable {
 
     mutating func failClosedAfterPersistenceFailure(id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        entries[index].state = .unknown
+        _ = entries[index].markAmbiguous()
     }
 
     func indexOfSteerableTurn(_ id: String) -> Int? {
@@ -329,15 +328,14 @@ struct MessageOutbox: Equatable {
         next[index].text = trimmed
         next[index].composerText = trimmed
         next[index].origin = .userInput
-        next[index].state = .queued
+        guard next[index].retryAfterRejection(
+            submissionKey: RunSubmissionIdentity.make(),
+            at: Date().timeIntervalSince1970)
+        else { return .rejected(.invalid) }
         next[index].automaticAfterStreamID = nil
         next[index].historyEnd = nil
         next[index].knownIDs = []
-        next[index].submittedAt = nil
-        next[index].submissionKey = RunSubmissionIdentity.make()
-        next[index].keyedReplayAttempts = nil
         next[index].steerRunID = nil
-        next[index].acceptedRunID = nil
         next[index].terminalStatus = nil
         next[index].terminalAllowsEmptyReply = nil
         next[index].commandAllowsEmptyReply = nil
@@ -417,8 +415,9 @@ struct MessageOutbox: Equatable {
     mutating func replaceAccepted(_ receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         var next = entries
         if let index = indexOfRecord(for: receipt) {
-            next[index].state = .sent
-            next[index].acceptedRunID = receipt.runID
+            guard next[index].recordAcceptedRun(receipt.runID) else {
+                return .failed(.corruptFile)
+            }
             next[index].submissionKey = next[index].submissionKey ?? receipt.submissionKey
             next[index].submittedAt = next[index].submittedAt ?? receipt.submittedAt
             next[index].historyEnd = receipt.historyEnd ?? next[index].historyEnd
@@ -514,8 +513,9 @@ struct MessageOutbox: Equatable {
         guard next[index].submissionKey == receipt.submissionKey else {
             return (.failed(.corruptFile), .queuedTurns)
         }
-        next[index].state = .sent
-        next[index].acceptedRunID = receipt.runID
+        guard next[index].recordAcceptedRun(receipt.runID) else {
+            return (.failed(.corruptFile), .queuedTurns)
+        }
         next[index].terminalStatus = receipt.terminalStatus
         next[index].terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
         next[index].commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
@@ -528,7 +528,7 @@ struct MessageOutbox: Equatable {
     func markingUncertain(id: String) -> [ChatQueuedTurn]? {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
         var next = entries
-        next[index].state = .unknown
+        guard next[index].markAmbiguous() else { return nil }
         return next
     }
 
@@ -541,7 +541,9 @@ struct MessageOutbox: Equatable {
             $0.id == id && $0.acceptedRunID == runID
         }) else { return .failed(.corruptFile) }
         var next = entries
-        next[index].state = .unknown
+        guard next[index].recordAmbiguousRun(runID) else {
+            return .failed(.corruptFile)
+        }
         let result = commit(next, to: store)
         guard result.succeeded else { return result }
         acceptedReceipt = nil
@@ -561,8 +563,9 @@ struct MessageOutbox: Equatable {
         guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
         var next = entries
         if let index = indexOfRecord(for: receipt) {
-            next[index].state = .sent
-            next[index].acceptedRunID = receipt.runID
+            guard next[index].recordAcceptedRun(receipt.runID) else {
+                return .failed(.corruptFile)
+            }
             next[index].submissionKey = next[index].submissionKey ?? receipt.submissionKey
             next[index].submittedAt = next[index].submittedAt ?? receipt.submittedAt
             next[index].historyEnd = receipt.historyEnd ?? next[index].historyEnd
@@ -602,11 +605,11 @@ struct MessageOutbox: Equatable {
         var next = entries
         next[index].historyEnd = historyEnd
         next[index].knownIDs = knownIDs
-        next[index].submittedAt = next[index].submittedAt ?? date.timeIntervalSince1970
-        next[index].submissionKey = next[index].submissionKey
-            ?? (carriesSubmissionKey ? RunSubmissionIdentity.make() : RunSubmissionIdentity.make())
-        next[index].keyedReplayAttempts = (next[index].keyedReplayAttempts ?? 0) + 1
-        next[index].state = .sending
+        let key = next[index].submissionKey ?? RunSubmissionIdentity.make()
+        guard next[index].beginSubmission(
+            submissionKey: key,
+            at: date.timeIntervalSince1970)
+        else { return nil }
         return Submission(entries: next, turn: next[index])
     }
 
@@ -630,7 +633,8 @@ struct MessageOutbox: Equatable {
             case .queued: delivery = .queued
             case .sending: delivery = .submitting
             case .sent: delivery = .accepted
-            case .failed, .unknown: delivery = .outboxUncertain
+            case .failed: delivery = .unconfirmed
+            case .unknown: delivery = .outboxUncertain
             }
             return ChatMessage(
                 id: entry.localMessageID,
@@ -1023,7 +1027,6 @@ struct MessageOutbox: Equatable {
             submissionKey: receipt.submissionKey ?? RunSubmissionIdentity.make(),
             admittedAt: receipt.submittedAt,
             acceptedRunID: receipt.runID)
-        row.state = .sent
         row.terminalStatus = receipt.terminalStatus
         row.terminalAllowsEmptyReply = receipt.terminalAllowsEmptyReply
         row.commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
@@ -1035,7 +1038,7 @@ struct MessageOutbox: Equatable {
             $0.id == pending.queuedTurnID || $0.localMessageID == pending.id
         }) {
             guard entries[index].state != .sent else { return false }
-            entries[index].state = .unknown
+            guard entries[index].markAmbiguous() else { return false }
             entries[index].submittedAt = pending.createdAt
             entries[index].submissionKey = pending.submissionKey
             entries[index].historyEnd = pending.historyEnd
@@ -1044,7 +1047,7 @@ struct MessageOutbox: Equatable {
             entries[index].admittedReasoningEffort = pending.reasoningEffort
             return true
         }
-        var row = ChatQueuedTurn(
+        let row = ChatQueuedTurn(
             id: pending.queuedTurnID ?? UUID().uuidString,
             text: pending.text,
             attachments: pending.attachments,
@@ -1058,15 +1061,13 @@ struct MessageOutbox: Equatable {
             submissionKey: pending.submissionKey,
             admittedAt: pending.createdAt,
             admittedReasoningEffort: pending.reasoningEffort)
-        row.state = .unknown
         entries.append(row)
         return true
     }
 
     private mutating func embed(_ receipt: ActiveTurnRecovery) -> Bool {
         if let index = indexOfRecord(for: receipt) {
-            entries[index].state = .sent
-            entries[index].acceptedRunID = receipt.runID
+            guard entries[index].recordAcceptedRun(receipt.runID) else { return false }
             entries[index].submissionKey = entries[index].submissionKey ?? receipt.submissionKey
             entries[index].submittedAt = entries[index].submittedAt ?? receipt.submittedAt
             entries[index].historyEnd = receipt.historyEnd ?? entries[index].historyEnd

@@ -1,52 +1,53 @@
 import Foundation
 
 enum ChatMessageDeliveryStatus: Equatable {
-    case queued, sending, sent, delivered, failed, unknown
+    case waiting, sending, accepted, checking, retryable, delivered
 
     init(delivery: ChatDeliveryState, failed: Bool = false) {
         switch delivery {
-        case .queued: self = .queued
+        case .queued: self = .waiting
         case .submitting: self = .sending
-        case .accepted: self = .sent
+        case .accepted: self = .accepted
         case .confirmed: self = .delivered
-        case .unconfirmed, .outboxUncertain: self = failed ? .failed : .unknown
+        case .unconfirmed: self = .retryable
+        case .outboxUncertain: self = failed ? .retryable : .checking
         }
     }
 
     var title: String {
         switch self {
-        case .queued: return "待发送"
+        case .waiting: return "待发送"
         case .sending: return "发送中"
-        case .sent: return "已发送"
+        case .accepted: return "已受理"
+        case .checking: return "正在确认结果"
+        case .retryable: return "未发送，可重试"
         case .delivered: return "已送达"
-        case .failed: return "发送失败"
-        case .unknown: return "未确认"
         }
     }
 
     var symbol: String {
         switch self {
-        case .queued: return "clock"
+        case .waiting: return "clock"
         case .sending: return "arrow.up.circle"
-        case .sent: return "checkmark"
+        case .accepted: return "checkmark"
+        case .checking: return "questionmark.circle"
+        case .retryable: return "exclamationmark.circle.fill"
         case .delivered: return "checkmark.circle.fill"
-        case .failed: return "exclamationmark.circle.fill"
-        case .unknown: return "questionmark.circle"
         }
     }
 
     var showsDetails: Bool {
         switch self {
-        case .queued, .failed, .unknown: return true
-        case .sending, .sent, .delivered: return false
+        case .waiting, .checking, .retryable: return true
+        case .sending, .accepted, .delivered: return false
         }
     }
 
     var accessibilityHint: String? {
         switch self {
-        case .queued: return "打开消息队列"
-        case .failed, .unknown: return "打开发送详情"
-        case .sending, .sent, .delivered: return nil
+        case .waiting: return "打开消息队列"
+        case .checking, .retryable: return "打开发送详情"
+        case .sending, .accepted, .delivered: return nil
         }
     }
 }
@@ -73,41 +74,5 @@ enum SessionRecencyBucket: Int, CaseIterable, Identifiable {
             return .week
         }
         return .earlier
-    }
-}
-
-struct ChatTaskSummary: Equatable {
-    enum Kind { case idle, progress, queued, attention }
-    let kind: Kind
-    let title: String
-    let detail: String?
-    var visible: Bool { kind != .idle }
-    var needsActionBar: Bool { kind == .queued || kind == .attention }
-    init(activity: String, progressing: Bool, queued: Int, submitting: Int,
-         uncertain: Int, accepted: Int = 0, needsVerification: Bool, hasError: Bool, storageIssue: Bool) {
-        let waiting = max(0, queued)
-        if storageIssue {
-            kind = .attention; title = "本地数据需要检查"; detail = "查看恢复与保存状态"
-        } else if uncertain > 0 {
-            kind = .attention; title = "发送结果未确认"
-            detail = "\(uncertain) 条结果未确认 · 不会自动重发"
-        } else if needsVerification {
-            kind = .attention; title = "回复状态未确认"; detail = "查看详情"
-        } else if hasError {
-            kind = .attention; title = "操作未完成"; detail = "查看详情与恢复操作"
-        } else if accepted > 0 {
-            kind = .queued
-            title = waiting > 0 ? "待发送 \(waiting) 条" : "已提交 \(accepted) 条，等待回复"
-            detail = waiting > 0 ? "另有 \(accepted) 条已提交，等待回复" : "查看消息队列"
-        } else if waiting > 0 {
-            kind = .queued
-            title = "待发送 \(waiting) 条"
-            detail = progressing ? "\(activity) · 查看消息队列" : "查看消息队列"
-        } else if progressing || submitting > 0 {
-            kind = .progress; title = activity
-            detail = nil
-        } else {
-            kind = .idle; title = "就绪"; detail = nil
-        }
     }
 }

@@ -111,8 +111,8 @@ struct SessionTaskSummary: Identifiable, Equatable, Sendable {
     var title: String {
         if signals.contains(.waitingForApproval) { return "等待你确认" }
         if signals.contains(.waitingForClarify) { return "等待你补充信息" }
-        if signals.contains(.recoveryIssue) { return "后台恢复需处理" }
-        if signals.contains(.needsVerification) { return "回复状态未确认" }
+        if signals.contains(.recoveryIssue) { return "本地数据需处理" }
+        if signals.contains(.needsVerification) { return "发送记录需检查" }
         if signals.contains(.stopping) { return "正在停止" }
         if signals.contains(.terminalFailed) { return "任务失败" }
         if signals.contains(.terminalInterrupted) { return "任务中断" }
@@ -124,8 +124,8 @@ struct SessionTaskSummary: Identifiable, Equatable, Sendable {
     var detail: String {
         if signals.contains(.waitingForApproval) { return "回复停在审批步骤" }
         if signals.contains(.waitingForClarify) { return "Hermes 正在等待你的回答" }
-        if signals.contains(.recoveryIssue) { return "检查恢复记录后继续" }
-        if signals.contains(.needsVerification) { return "同步回复或发送结果；不会自动重发" }
+        if signals.contains(.recoveryIssue) { return "打开会话检查本地记录" }
+        if signals.contains(.needsVerification) { return "本地记录暂时无法读取；不会自动重发" }
         if signals.contains(.stopping) { return "等待服务端确认" }
         if signals.contains(.terminalFailed) || signals.contains(.terminalInterrupted) || signals.contains(.terminalCancelled) { return "已同步最新历史，打开会话查看" }
         if signals.contains(.synchronizing) { return "自动同步任务结果" }
