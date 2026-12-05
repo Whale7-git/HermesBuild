@@ -631,7 +631,7 @@ enum PendingReconcileResult: Equatable {
     }
     func restoreKeyedQueuedPendingIfNeeded() {
         guard !runtimeRetired, !submitting, !running, !recoveryRecordsUnreadable, pendingSend == nil, activeTurnRecovery == nil, let turn = queuedTurns.first,
-            turn.delivery == .uncertain, turn.steerRunID == nil, let pending = PendingSend(queuedTurn: turn), let key = pending.submissionKey, RunSubmissionIdentity.valid(key)
+            turn.state == .ambiguous, turn.steerRunID == nil, let pending = PendingSend(queuedTurn: turn), let key = pending.submissionKey, RunSubmissionIdentity.valid(key)
         else { return }
         guard preparePendingSubmission(pending).succeeded else { return }
         submissionDisposition = .awaitingDecision
@@ -1030,7 +1030,7 @@ enum PendingReconcileResult: Equatable {
     }
     func exactKeyedReplayTurn(for pending: PendingSend) -> ChatQueuedTurn? {
         guard activeTurnRecovery == nil, streamID == nil, !observedRun.isActive, !running, let id = pending.queuedTurnID, let key = pending.submissionKey,
-            RunSubmissionIdentity.valid(key), let row = queuedTurns.first(where: { $0.id == id }), row.delivery == .uncertain, row.steerRunID == nil, row.acceptedRunID == nil,
+            RunSubmissionIdentity.valid(key), let row = queuedTurns.first(where: { $0.id == id }), row.state == .ambiguous, row.steerRunID == nil, row.acceptedRunID == nil,
             row.stagedAttachments.isEmpty, row.localMessageID == pending.id, row.submittedAt == pending.createdAt, row.submissionKey == key, row.text == pending.text,
             row.attachments == pending.attachments, row.composerText == pending.composerText, row.origin == pending.origin, row.admittedReasoningEffort == pending.reasoningEffort
         else { return nil }
