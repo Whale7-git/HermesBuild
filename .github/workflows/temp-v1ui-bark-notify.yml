@@ -1,0 +1,28 @@
+name: Notify verified Hermes V1 release
+on:
+  workflow_dispatch:
+jobs:
+  bark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Bark notification
+        env:
+          BARK_URL: ${{ secrets.BARK_URL }}
+          RELEASE_URL: https://github.com/Whale7-git/HermesV1UI/releases/tag/v2.67.0-261
+        run: |
+          set -euo pipefail
+          response="$(mktemp)"
+          code="$(curl --silent --show-error --max-time 20 --retry 1 \
+            --request POST \
+            --data-urlencode 'title=Hermes V1 正式发布成功' \
+            --data-urlencode 'body=v2.67.0 build261 IPA 已发布' \
+            --data-urlencode "url=$RELEASE_URL" \
+            --data-urlencode 'group=hermes-ci' \
+            --output "$response" --write-out '%{http_code}' "$BARK_URL")"
+          echo "HTTP=$code"
+          python3 - "$response" <<'PY'
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding='utf-8'))
+          print('BARK_CODE=', data.get('code'))
+          raise SystemExit(0 if data.get('code') == 200 else 1)
+          PY
