@@ -1539,12 +1539,19 @@ final class AppState: ObservableObject {
             guard isCurrent(scope), refreshGeneration == generation,
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
             errorText = HermesErrorPresentation.userMessage(for: error)
-            if case APIError.http(let code, _) = error,
-               code == 401 || code == 403 {
-                needsLogin = true
-            } else if case APIError.serverHTTP(let code, _, _) = error,
-                      code == 401 || code == 403 {
-                needsLogin = true
+            if let apiError = error as? APIError {
+                let status: Int?
+                switch apiError {
+                case .badResponse:
+                    status = nil
+                case .http(let code, _):
+                    status = code
+                case .serverHTTP(let code, _, _):
+                    status = code
+                }
+                if status == 401 || status == 403 {
+                    needsLogin = true
+                }
             }
             RuntimeLogRecorder.shared.recordApp(.error, "sessions", "fail err=\(error.localizedDescription)")
         }
