@@ -413,6 +413,7 @@ struct MessageOutbox: Equatable {
     }
 
     mutating func replaceAccepted(_ receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> LocalStoreWriteResult {
+        let clearsMatchingPending = pendingBelongsTo(receipt)
         var next = entries
         if let index = indexOfRecord(for: receipt) {
             guard next[index].recordAcceptedRun(receipt.runID) else {
@@ -431,11 +432,12 @@ struct MessageOutbox: Equatable {
         let result = commit(next, to: store)
         guard result.succeeded else { return result }
         acceptedReceipt = receipt
-        let pending = store?.savePending(nil) ?? .ok
+        let pending = clearsMatchingPending ? (store?.savePending(nil) ?? .ok) : .ok
         guard pending.succeeded else {
             markStorageFailure(pending, pauseForRecovery: false)
             return pending
         }
+        if clearsMatchingPending { compatibilityPending = nil }
         let active = store?.saveActiveRun(nil) ?? .ok
         if !active.succeeded {
             markStorageFailure(active, pauseForRecovery: false)
@@ -445,6 +447,7 @@ struct MessageOutbox: Equatable {
 
     mutating func clearAccepted(expected receipt: ActiveTurnRecovery, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard acceptedReceipt == receipt else { return .failed(.corruptFile) }
+        let clearsMatchingPending = pendingBelongsTo(receipt)
         var next = entries
         if let index = indexOfRecord(for: receipt) { next.remove(at: index) }
         let result = commit(next, to: store)
@@ -453,6 +456,14 @@ struct MessageOutbox: Equatable {
             return result
         }
         acceptedReceipt = nil
+        if clearsMatchingPending {
+            let pending = store?.savePending(nil) ?? .ok
+            guard pending.succeeded else {
+                markStorageFailure(pending, pauseForRecovery: false)
+                return pending
+            }
+            compatibilityPending = nil
+        }
         let legacy = store?.saveActiveRun(nil) ?? .ok
         if !legacy.succeeded { markStorageFailure(legacy, pauseForRecovery: false) }
         return legacy
@@ -506,6 +517,7 @@ struct MessageOutbox: Equatable {
         guard acceptedReceipt == receipt || acceptedReceipt?.runID == receipt.runID else {
             return (.failed(.corruptFile), .activeRun)
         }
+        let clearsMatchingPending = pendingBelongsTo(receipt)
         var next = entries
         guard let index = indexOfRecord(for: receipt) else {
             return (.ok, nil)
@@ -521,8 +533,17 @@ struct MessageOutbox: Equatable {
         next[index].commandAllowsEmptyReply = receipt.commandAllowsEmptyReply
         let result = commit(next, to: store)
         guard result.succeeded else { return (result, .queuedTurns) }
-        let legacy = store?.savePending(nil) ?? .ok
+        let legacy = clearsMatchingPending ? (store?.savePending(nil) ?? .ok) : .ok
+        if clearsMatchingPending, legacy.succeeded { compatibilityPending = nil }
         return (legacy, legacy.succeeded ? nil : .pendingSend)
+    }
+
+    private func pendingBelongsTo(_ receipt: ActiveTurnRecovery) -> Bool {
+        guard let pending = pendingSend else { return true }
+        if let queuedTurnID = pending.queuedTurnID {
+            return queuedTurnID == receipt.queuedTurnID
+        }
+        return pending.id == receipt.pendingSendID
     }
 
     func markingUncertain(id: String) -> [ChatQueuedTurn]? {

@@ -38,7 +38,10 @@ extension NativeChatModel {
         localAttachments: PersistedAttachmentBatch?,
         dispatch: Bool
     ) -> ChatQueuedTurn? {
-        guard canAcceptMessage else { return nil }
+        guard canAcceptMessage else {
+            error = "消息未保存：本地发送记录暂时不可用，请先修复本地数据。"
+            return nil
+        }
         let original = draft
         let typed = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let localBatch = localAttachments.flatMap { $0.items.isEmpty ? nil : $0 }
@@ -228,6 +231,14 @@ extension NativeChatModel {
             return
         }
         refreshServerFIFOAuthority()
+        if messageOutbox.nextQueuedMessage() != nil {
+            // The transcript is the user's acknowledgement boundary. A queued
+            // row must become a bubble at admission time, before any network,
+            // history or execution-authority work. Keeping the bubble out of
+            // the transcript until a later probe is what made a tapped message
+            // look lost while its durable Outbox row was already safe.
+            flush()
+        }
         if messageOutbox.nextQueuedMessage() == nil,
            !running,
            activeTurnRecovery == nil,
@@ -327,6 +338,10 @@ extension NativeChatModel {
     func sendAcceptedMessageImmediately(turnID: String) async -> Bool {
         guard queuedTurns.contains(where: { $0.id == turnID && $0.state == .queued })
         else { return false }
+        if let turn = queuedTurns.first(where: { $0.id == turnID }) {
+            noteAdmittedMessage(turn)
+            flush()
+        }
         let admitted = await drainOutbox(manual: true)
         let stillQueued = queuedTurns.contains {
             $0.id == turnID && $0.state == .queued
@@ -387,6 +402,8 @@ extension NativeChatModel {
         let slashCommand = submission.turn.attachments.isEmpty
             ? ChatSlashCommand.parse(submission.turn.text)
             : nil
+        noteAdmittedMessage(submission.turn)
+        flush()
         return await performQueuedSubmit(submission.turn, slashCommand: slashCommand)
     }
 
@@ -488,52 +505,59 @@ extension NativeChatModel {
         slashCommand: ChatSlashCommand.Match?
     ) async -> Bool {
         let submissionKey = queued.submissionKey
-        let startedWhileRunning = running
+        let hasOlderRunOwnership = running || streamTask != nil
+            || observedRun.isActive || activeTurnRecovery != nil
         guard !runtimeRetired, !recoveryOnly,
               let pending = PendingSend(queuedTurn: queued)
         else { return false }
 
-        cancelArchiveBackfill()
-        publishTask?.cancel()
-        publishTask = nil
-        revision &+= 1
-        submitting = true
-        if case .settled = observedRun { observedRun = .none }
-        lastFinalizedRecord = nil
-        if let cleared = draftStore?.saveRunOutcome(nil) {
-            if cleared.succeeded {
-                recordSuccessfulLocalWrite(record: .runOutcome)
-            } else {
-                recordLocalWrite(cleared, record: .runOutcome)
-            }
+        if !hasOlderRunOwnership {
+            cancelArchiveBackfill()
+            publishTask?.cancel()
+            publishTask = nil
+            revision &+= 1
         }
-        error = nil
-        notice = slashCommand.flatMap(ChatSlashCommand.submissionNotice(for:))
-        pendingSlashCommand = slashCommand
-        lastEventID = nil
-        pendingAbsent = false
-        settledAttachmentPaths = []
+        submitting = true
+        if !hasOlderRunOwnership {
+            if case .settled = observedRun { observedRun = .none }
+            lastFinalizedRecord = nil
+            if let cleared = draftStore?.saveRunOutcome(nil) {
+                if cleared.succeeded {
+                    recordSuccessfulLocalWrite(record: .runOutcome)
+                } else {
+                    recordLocalWrite(cleared, record: .runOutcome)
+                }
+            }
+            error = nil
+            notice = slashCommand.flatMap(ChatSlashCommand.submissionNotice(for:))
+            pendingSlashCommand = slashCommand
+            lastEventID = nil
+            pendingAbsent = false
+            settledAttachmentPaths = []
+        }
 
-        var turn = ChatTranscript()
-        turn.messages = buffer.messages + [
-            ChatMessage(
-                id: pending.id,
-                role: "user",
-                content: pending.text,
-                timestamp: pending.createdAt,
-                sourceIndex: nil,
-                attachmentPaths: pending.attachments.map(\.path),
-                delivery: .submitting),
-        ]
-        turn.tools = buffer.tools
-        latestSubmissionFocus = ChatTurnFocusProof(
-            localID: pending.id,
-            historyEnd: pending.historyEnd,
-            knownIDs: pending.knownIDs,
-            text: pending.text,
-            attachmentPaths: Set(pending.attachments.map(\.path)))
-        buffer = turn
-        flush()
+        if !hasOlderRunOwnership {
+            var turn = ChatTranscript()
+            turn.messages = buffer.messages + [
+                ChatMessage(
+                    id: pending.id,
+                    role: "user",
+                    content: pending.text,
+                    timestamp: pending.createdAt,
+                    sourceIndex: nil,
+                    attachmentPaths: pending.attachments.map(\.path),
+                    delivery: .submitting),
+            ]
+            turn.tools = buffer.tools
+            latestSubmissionFocus = ChatTurnFocusProof(
+                localID: pending.id,
+                historyEnd: pending.historyEnd,
+                knownIDs: pending.knownIDs,
+                text: pending.text,
+                attachmentPaths: Set(pending.attachments.map(\.path)))
+            buffer = turn
+            flush()
+        }
 
         if pending.origin == .systemPlaceholder {
             ChatAttachmentPlaceholderStore.shared.rememberLocal(
@@ -562,7 +586,7 @@ extension NativeChatModel {
                             && $0.submissionKey == submissionKey
                     }
             }
-            if startedWhileRunning {
+            if hasOlderRunOwnership {
                 guard api.carriesRunSubmissionIdentity,
                       api.separatesRunAndHistory,
                       let key,
@@ -623,6 +647,17 @@ extension NativeChatModel {
                     flush()
                     return true
                 }
+                if hasOlderRunOwnership {
+                    // The older Run keeps the active receipt and SSE cursor.
+                    // This keyed row owns only its own admission until the
+                    // server FIFO promotes it after the current Run settles.
+                    setDelivery(.accepted, for: pending.id)
+                    settleAcceptedAttachments(pending.attachments.map(\.path))
+                    submitting = false
+                    notice = "消息已提交，服务端将按会话顺序处理。"
+                    flush()
+                    return true
+                }
                 if let previous = previousActiveReceipt {
                     let archived = messageOutbox.archiveAcceptedReceiptAsMessage(
                         previous,
@@ -661,15 +696,13 @@ extension NativeChatModel {
             settleAcceptedAttachments(pending.attachments.map(\.path))
             submitting = false
 
-            if startedWhileRunning {
-                flush()
-            } else if activeTurnRecovery == nil {
+            if activeTurnRecovery == nil {
                 // A verified receipt can attach directly, while a
                 // status-only Gateway response needs the durable FIFO head
                 // reconstructed before its Run can be streamed.
                 if received.sessionVerified {
                     resumeAcceptedSubmission(received)
-                } else if !adoptServerFIFOHead() {
+                } else if !adoptServerFIFOHead(preferredTurnID: queued.id) {
                     flush()
                 }
             } else if activeTurnRecovery?.runID == received.runID {
@@ -874,7 +907,7 @@ extension NativeChatModel {
         return false
     }
 
-    private func adoptServerFIFOHead() -> Bool {
+    private func adoptServerFIFOHead(preferredTurnID: String? = nil) -> Bool {
         guard !runtimeRetired,
               !suspended,
               !running,
@@ -882,11 +915,17 @@ extension NativeChatModel {
               !recoveryRecordsUnreadable,
               !reconciling,
               !observedRun.isActive,
-              pendingSend == nil,
               activeTurnRecovery == nil,
               let head = queuedTurns
                   .filter({ $0.state == .sent && $0.acceptedRunID != nil })
-                  .min(by: { $0.createdAt < $1.createdAt }),
+                  .min(by: {
+                      if let preferredTurnID {
+                          let leftPreferred = $0.id == preferredTurnID
+                          let rightPreferred = $1.id == preferredTurnID
+                          if leftPreferred != rightPreferred { return leftPreferred }
+                      }
+                      return $0.createdAt < $1.createdAt
+                  }),
               let run = head.acceptedRunID,
               let key = head.submissionKey,
               RunSubmissionIdentity.valid(key)

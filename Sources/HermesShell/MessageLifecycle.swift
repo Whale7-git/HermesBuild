@@ -241,11 +241,11 @@ enum UserMessageStatus: Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .waiting: "待发送"
-        case .sending: "发送中"
-        case .accepted: "已发送"
-        case .checking: "状态待同步"
-        case .retryable: "未发送"
+        case .waiting: "已保存，等待发送"
+        case .sending: "正在发送"
+        case .accepted: "已提交，等待回复"
+        case .checking: "正在确认送达"
+        case .retryable: "未送达，可重试"
         case .delivered: "已送达"
         }
     }
