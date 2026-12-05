@@ -223,6 +223,7 @@ extension NativeChatModel {
             messageOutbox.dispatchRequestedWhileInFlight = true
             return
         }
+        refreshServerFIFOAuthority()
         if messageOutbox.nextQueuedMessage() == nil,
            !running,
            activeTurnRecovery == nil,
@@ -274,8 +275,9 @@ extension NativeChatModel {
             }
             if running {
                 if freshKeyedCandidate {
-                    // The Gateway accepts a new keyed admission while an older
-                    // Run remains active. Its FIFO owns execution ordering.
+                    guard canDeferOlderRunToServerFIFO else { return submittedAny }
+                    // The verified Gateway FIFO owns execution ordering for
+                    // this independent keyed admission.
                 } else if canSendWhileRunning {
                     // Compatibility path for a backend without keyed FIFO.
                 } else {

@@ -182,6 +182,7 @@ extension NativeChatModel {
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended, run.sessionID == sessionID else { return }
                 conversationStore.executionAuthorityVerified = true
+                readOnly = false
                 independentRunEvidence = run
                 switch run.evidence {
                 case .active(let id):
@@ -254,6 +255,7 @@ extension NativeChatModel {
                 snap = try await readDeliveryEvidenceHead()
             }
             guard generation == revision, !Task.isCancelled, !suspended, snap.sessionID == sessionID else { return }
+            readOnly = snap.readOnly
             if api.separatesRunAndHistory, snap.activeRunEvidence == .unknown || snap.activeRunEvidence == .absent, let receipt = activeTurnRecovery, receipt.terminalStatus == nil,
                 receipt.historyEnd != nil
             {

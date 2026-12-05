@@ -259,7 +259,11 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func verifiesServerFIFOAdmission() async -> Bool {
-        carriesRunSubmissionIdentity && separatesRunAndHistory
+        guard carriesRunSubmissionIdentity, separatesRunAndHistory,
+              let capabilities = try? await runRecoveryCapabilities()
+        else { return false }
+        return capabilities.idempotencySupported
+            && capabilities.durableStatusRetentionSeconds != nil
     }
 
     func history(sessionID: String, before: Int?) async throws -> ChatSnapshot {
