@@ -165,7 +165,8 @@ final class AppState: ObservableObject {
         if !model.pendingClarifies.isEmpty { signals.insert(.waitingForClarify) }
         if model.stopping { signals.insert(.stopping) }
         let presentation = model.presentationState
-        if presentation.needsVerification || model.activeRecoveryUnreadable {
+        if model.activeRecoveryUnreadable || model.pendingRecoveryUnreadable ||
+            model.queueRecoveryUnreadable {
             signals.insert(.needsVerification)
         } else if presentation.showsProgress && !model.running && !model.submitting { signals.insert(.synchronizing) }
         if handoff && (model.activeTurnRecovery != nil || model.hasPendingSend) { signals.insert(.recoveryTracked) }
