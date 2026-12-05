@@ -110,7 +110,18 @@ extension NativeChatModel {
     @discardableResult private func retireRunPresentation(
         runID: String, outcome: RunTerminalStatus?, retireTransportEvidence: Bool = true, detachArchivedProjection: Bool = true, resetReconciliation: Bool = true
     ) -> Bool {
+        let deliveredKey = activeTurnRecovery?.runID == runID ? activeTurnRecovery?.submissionKey : nil
         guard clearAcceptedTurnRecovery() else { return false }
+        let delivered = messageOutbox.markDelivered(
+            runID: runID,
+            submissionKey: deliveredKey,
+            in: draftStore)
+        if !delivered.succeeded {
+            recordLocalWrite(delivered, record: .queuedTurns)
+            outboxStorageHealth = .degraded(reason: "delivered state not saved")
+            pauseQueueForRecovery()
+            return false
+        }
         if retireTransportEvidence { api.retireTerminalOutput(sessionID: sessionID, runID: runID) }
         if detachArchivedProjection { conversationStore.detachArchivedProjection(runID: runID) }
         lastEventID = nil

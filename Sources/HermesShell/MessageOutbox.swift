@@ -491,11 +491,11 @@ struct MessageOutbox: Equatable {
     mutating func acknowledgeDelivered(_ pending: OutboxPendingSend, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard let id = pending.queuedTurnID,
               let index = entries.firstIndex(where: { $0.id == id }),
-              entries[index].state == .unknown,
+              entries[index].state == .unknown || entries[index].state == .sent,
               entries[index].submissionKey == pending.submissionKey
         else { return .ok }
         var next = entries
-        next.remove(at: index)
+        guard next[index].markDelivered() else { return .failed(.corruptFile) }
         return commit(next, to: store)
     }
 
@@ -584,6 +584,19 @@ struct MessageOutbox: Equatable {
             markStorageFailure(active, pauseForRecovery: false)
         }
         return active
+    }
+
+    mutating func markDelivered(
+        runID: String,
+        submissionKey: String?,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        guard let index = entries.firstIndex(where: {
+            $0.acceptedRunID == runID
+                && (submissionKey == nil || $0.submissionKey == submissionKey)
+        }), entries[index].markDelivered()
+        else { return .failed(.corruptFile) }
+        return commit(entries, to: store)
     }
 
     struct Submission {

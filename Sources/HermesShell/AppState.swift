@@ -457,13 +457,6 @@ final class AppState: ObservableObject {
 
     func resumeQueueAfterOpeningSession(_ sessionID: String) {
         guard currentSessionID == sessionID else { return }
-        Task { @MainActor [weak self] in
-            guard let self, self.currentSessionID == sessionID else { return }
-            guard let runtime = self.conversationRuntimes.all.first(where: {
-                $0.0.sessionID == sessionID
-            }) else { return }
-            runtime.1.requestOutboxDispatch()
-        }
     }
 
     func unifiedCachedSessions(for instance: HermesInstance) -> [SessionSummary]? {
@@ -1546,9 +1539,11 @@ final class AppState: ObservableObject {
             guard isCurrent(scope), refreshGeneration == generation,
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
             errorText = HermesErrorPresentation.userMessage(for: error)
-            if let apiError = error as? APIError,
-               let code = apiError.httpStatusHint,
+            if case APIError.http(let code, _) = error,
                code == 401 || code == 403 {
+                needsLogin = true
+            } else if case APIError.serverHTTP(let code, _, _) = error,
+                      code == 401 || code == 403 {
                 needsLogin = true
             }
             RuntimeLogRecorder.shared.recordApp(.error, "sessions", "fail err=\(error.localizedDescription)")

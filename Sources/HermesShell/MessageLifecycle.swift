@@ -19,7 +19,6 @@ enum MessageLifecyclePhase: String, Codable, Equatable, Sendable {
     }
     var canStartNewRequest: Bool { self == .queued || self == .rejected }
 }
-
 enum MessageLifecycleEvent: Equatable, Sendable {
     case begin(submissionKey: String, at: Double)
     case resumeExactRequest(at: Double)
@@ -300,29 +299,3 @@ extension UserMessageStatus {
     }
 }
 
-enum SessionAttention: Equatable, Sendable {
-    case none
-    case login
-    case approval
-    case clarify
-    case storage
-    case cancelled
-    case interrupted
-
-    static func resolve(
-        authenticationRequired: Bool,
-        approvals: Int,
-        clarifies: Int,
-        storageDamaged: Bool,
-        runCancelled: Bool,
-        runInterrupted: Bool
-    ) -> Self {
-        if authenticationRequired { return .login }
-        if approvals > 0 { return .approval }
-        if clarifies > 0 { return .clarify }
-        if storageDamaged { return .storage }
-        if runCancelled { return .cancelled }
-        if runInterrupted { return .interrupted }
-        return .none
-    }
-}

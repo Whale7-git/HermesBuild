@@ -1,5 +1,32 @@
 import Foundation
 
+enum SessionAttention: Equatable, Sendable {
+    case none
+    case login
+    case approval
+    case clarify
+    case storage
+    case cancelled
+    case interrupted
+
+    static func resolve(
+        authenticationRequired: Bool,
+        approvals: Int,
+        clarifies: Int,
+        storageDamaged: Bool,
+        runCancelled: Bool,
+        runInterrupted: Bool
+    ) -> Self {
+        if authenticationRequired { return .login }
+        if approvals > 0 { return .approval }
+        if clarifies > 0 { return .clarify }
+        if storageDamaged { return .storage }
+        if runCancelled { return .cancelled }
+        if runInterrupted { return .interrupted }
+        return .none
+    }
+}
+
 enum ChatActivity: Equatable {
     case ready, loading, syncing, sending, connecting, replying, stopping
     case reconnecting, verifying, suspended, needsVerification, needsLogin, readOnly
