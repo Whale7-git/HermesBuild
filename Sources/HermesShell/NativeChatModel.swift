@@ -997,7 +997,10 @@ enum PendingReconcileResult: Equatable {
             && !sendingWhileRunning
             && dispatchIdle
     }
-    var canAcceptMessage: Bool { !runtimeRetired && !recoveryOnly && !draftRecoveryUnreadable && !queueRecoveryUnreadable }
+    var canAcceptMessage: Bool {
+        !runtimeRetired && !recoveryOnly && !readOnly && !authenticationRequired
+            && !draftRecoveryUnreadable && !queueRecoveryUnreadable
+    }
     var canSendWhileRunning: Bool {
         guard !recoveryOnly, networkMutationSafe, !reconciling, pendingSend == nil, !sendingWhileRunning else { return false }
         if case .streaming = streamActivity { return true }
@@ -1087,8 +1090,7 @@ enum PendingReconcileResult: Equatable {
     init(sessionID: String, api: NativeChatService, draftStore: ChatDraftStore? = nil, historyStore: ChatHistoryStore? = nil, displayScope: String = "") {
         self.sessionID = sessionID
         self.api = api
-        self.serverFIFOAdmissionVerified =
-            api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
+        self.serverFIFOAdmissionVerified = false
         self.draftStore = draftStore
         self.historyStore = historyStore
         self.displayScope = displayScope

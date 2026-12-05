@@ -3,6 +3,8 @@ import UIKit
 
 extension NativeChatView {
     private var composerBlockerMessage: String? {
+        if model.authenticationRequired { return "登录状态已失效，请重新登录后再发送。" }
+        if model.readOnly { return "当前会话为只读，暂时不能发送消息。" }
         if model.draftRecoveryUnreadable { return "草稿暂时无法读取，请在“发送与本地数据”中重试。" }
         if model.queueRecoveryUnreadable { return "本地发送记录暂时无法读取，请在“发送与本地数据”中重试。" }
         return nil
