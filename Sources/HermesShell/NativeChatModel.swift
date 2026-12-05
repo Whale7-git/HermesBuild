@@ -407,6 +407,17 @@ enum PendingReconcileResult: Equatable {
         guard case APIError.http(let status, _) = error else { return false }
         return status == 409
     }
+    static func submissionDisposition(for error: Error) -> SubmissionResponseDisposition {
+        let failure: LocalTransportFailure
+        if isSubmissionConflict(error) {
+            failure = .conflict
+        } else if api.definitivelyRefusedSubmission(after: error) {
+            failure = .refused
+        } else {
+            failure = .ambiguous
+        }
+        return SubmissionResponseDisposition(runID: nil, transportFailure: failure)
+    }
     func recordRuntimeLog(_ level: RuntimeLogRecorder.Level, _ tag: String, _ message: String) {
         guard !runtimeRetired else { return }
         let recorder = RuntimeLogRecorder.shared

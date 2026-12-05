@@ -124,6 +124,33 @@ private enum SubmissionIdentity {
     }
 }
 
+enum LocalTransportFailure: Equatable, Sendable {
+    case refused
+    case ambiguous
+    case conflict
+}
+
+enum SubmissionResponseDisposition: Equatable, Sendable {
+    case accepted(runID: String)
+    case definitivelyRefused
+    case ambiguous
+    case conflict
+
+    init(runID: String?, transportFailure: LocalTransportFailure?) {
+        if let transportFailure {
+            switch transportFailure {
+            case .refused: self = .definitivelyRefused
+            case .ambiguous: self = .ambiguous
+            case .conflict: self = .conflict
+            }
+        } else if let runID, !runID.isEmpty {
+            self = .accepted(runID: runID)
+        } else {
+            self = .ambiguous
+        }
+    }
+}
+
 /// The reasons a user message cannot enter or leave the durable mailbox.
 /// A failure in one fact never masquerades as a different state.
 enum SendBlocker: Equatable, Sendable {

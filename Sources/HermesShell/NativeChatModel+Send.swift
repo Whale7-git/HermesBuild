@@ -606,8 +606,11 @@ extension NativeChatModel {
             }) else {
                 return false
             }
-            if Self.isSubmissionConflict(failure) {
-                markUnknown(id: queued.id)
+            switch Self.submissionDisposition(for: failure) {
+            case .accepted:
+                preconditionFailure("an accepted response cannot enter the failure branch")
+            case .conflict:
+                markRequestConflict(id: queued.id)
                 submissionDisposition = .none
                 pendingAbsent = false
                 setDelivery(.outboxUncertain, for: pending.id)
@@ -617,8 +620,7 @@ extension NativeChatModel {
                 _ = handleAuthenticationFailure(failure)
                 flush()
                 return false
-            }
-            if api.definitivelyRefusedSubmission(after: failure) {
+            case .definitivelyRefused:
                 markFailed(id: queued.id)
                 submissionDisposition = .none
                 pendingAbsent = false
@@ -629,6 +631,8 @@ extension NativeChatModel {
                 _ = handleAuthenticationFailure(failure)
                 flush()
                 return false
+            case .ambiguous:
+                break
             }
 
             markUnknown(id: queued.id)
@@ -654,6 +658,13 @@ extension NativeChatModel {
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
         var next = queuedTurns
         guard next[index].markAmbiguous() else { return }
+        _ = commitQueueMutation(next)
+    }
+
+    private func markRequestConflict(id: String) {
+        guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
+        var next = queuedTurns
+        guard next[index].markRequestConflict() else { return }
         _ = commitQueueMutation(next)
     }
 
@@ -922,6 +933,10 @@ extension NativeChatModel {
         guard original.state == .unknown else { return original.state == .queued }
         guard original.acceptedRunID == nil else {
             error = "这条消息已提交，等待任务状态确认；不会再次发送。"
+            return false
+        }
+        guard !original.requestConflict else {
+            error = "服务端报告提交标识冲突，这条消息不能换键重发；请先核对原任务结果。"
             return false
         }
         guard original.steerRunID == nil else {

@@ -57,6 +57,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var terminalStatus: RunTerminalStatus?
     var terminalAllowsEmptyReply: Bool?
     var commandAllowsEmptyReply: Bool?
+    var requestConflict: Bool
 
     private var storedState: OutboxMessageState
 
@@ -98,6 +99,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.terminalStatus = nil
         self.terminalAllowsEmptyReply = nil
         self.commandAllowsEmptyReply = nil
+        self.requestConflict = false
         self.storedState = Self.state(for: delivery)
     }
 
@@ -184,6 +186,16 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     mutating func markAmbiguous() -> Bool {
         var next = lifecycle
         guard next.apply(.ambiguous) else { return false }
+        requestConflict = false
+        apply(next)
+        return true
+    }
+
+    @discardableResult
+    mutating func markRequestConflict() -> Bool {
+        var next = lifecycle
+        guard next.apply(.ambiguous) else { return false }
+        requestConflict = true
         apply(next)
         return true
     }
@@ -203,6 +215,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     mutating func markRejected() -> Bool {
         var next = lifecycle
         guard next.apply(.rejected) else { return false }
+        requestConflict = false
         apply(next)
         return true
     }
@@ -211,6 +224,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     mutating func retryAfterRejection(submissionKey: String, at time: Double) -> Bool {
         var next = lifecycle
         guard next.apply(.retry(submissionKey: submissionKey, at: time)) else { return false }
+        requestConflict = false
         apply(next)
         return true
     }
@@ -221,6 +235,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         guard next.apply(.retryAfterProvenAbsence(submissionKey: submissionKey, at: time)) else {
             return false
         }
+        requestConflict = false
         apply(next)
         return true
     }
@@ -268,6 +283,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         next.terminalStatus = nil
         next.terminalAllowsEmptyReply = nil
         next.commandAllowsEmptyReply = nil
+        next.requestConflict = false
         return next
     }
 
@@ -385,7 +401,7 @@ struct ChatQueueStatus: Equatable {
 }
 
 enum ChatSendQueueCodec {
-    static let storageVersion = 6
+    static let storageVersion = 7
 
     static func encode(_ turns: [ChatQueuedTurn]) -> Data? {
         guard turns.count <= ChatQueuedTurn.maximumCount,
@@ -476,6 +492,7 @@ enum ChatSendQueueCodec {
         if let status = turn.terminalStatus { value["terminal_status"] = status.rawValue }
         if let allows = turn.terminalAllowsEmptyReply { value["terminal_allows_empty_reply"] = allows }
         if let allows = turn.commandAllowsEmptyReply { value["command_allows_empty_reply"] = allows }
+        if turn.requestConflict { value["request_conflict"] = true }
         return value
     }
 
@@ -649,6 +666,7 @@ enum ChatSendQueueCodec {
         turn.terminalStatus = terminalStatus
         turn.terminalAllowsEmptyReply = terminalAllowsEmptyReply
         turn.commandAllowsEmptyReply = commandAllowsEmptyReply
+        turn.requestConflict = object["request_conflict"] as? Bool == true
         return turn
     }
 }
