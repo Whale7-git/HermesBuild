@@ -193,7 +193,6 @@ extension NativeChatModel {
                 let run = try await recoveryRunEvidence()
                 guard generation == revision, !Task.isCancelled, !suspended, run.sessionID == sessionID else { return }
                 conversationStore.executionAuthorityVerified = true
-                readOnly = false
                 independentRunEvidence = run
                 switch run.evidence {
                 case .active(let id):
@@ -216,7 +215,7 @@ extension NativeChatModel {
                 recordRuntimeLog(.info, "run-status", "observation=\(status)")
                 if run.evidence == .absent { settleObservedAbsentRun() }
                 if let receipt = activeTurnRecovery, run.evidence == .absent, api.wasMissingRunReleased(sessionID: sessionID, runID: receipt.runID),
-                    finalizeArchivedRun(runID: receipt.runID, outcome: receipt.terminalStatus, userConfirmedEnded: true), !readOnly
+                    finalizeArchivedRun(runID: receipt.runID, outcome: receipt.terminalStatus, userConfirmedEnded: true)
                 {
                     return
                 }
@@ -227,10 +226,10 @@ extension NativeChatModel {
                     if case .terminal(let outcome) = proof, rememberTerminalStatus(runID: receipt.runID, outcome: outcome),
                         finalizeArchivedRun(runID: receipt.runID, outcome: outcome)
                     {
-                        if !readOnly { return }
+                        return
                     }
                 }
-                if run.evidence == .absent, !readOnly, !(observedRun.isActive || unresolvedExecutionOrDelivery), !recoveryRecordsUnreadable, activeTurnRecovery == nil,
+                if run.evidence == .absent, !(observedRun.isActive || unresolvedExecutionOrDelivery), !recoveryRecordsUnreadable, activeTurnRecovery == nil,
                     pendingSend == nil, !reconciling, !sendingWhileRunning, streamID == nil
                 {
                     historyContentReadGeneration = generation
