@@ -15,7 +15,18 @@ protocol ObservableObject:AnyObject {}
 }
 extension Array { mutating func remove(atOffsets indexes:IndexSet) { for i in indexes.sorted(by:>) { remove(at:i) } } }
 #endif
-enum APIError:Error { case http(Int,String) }
+enum APIError:Error {
+    case badResponse
+    case http(Int,String)
+    case serverHTTP(status: Int, code: String?, message: String)
+
+    var httpStatusHint: Int? {
+        switch self {
+        case .badResponse: nil
+        case .http(let status, _), .serverHTTP(let status, _, _): status
+        }
+    }
+}
 final class MemoryInstanceCredentials: InstanceCredentialStorage {
     var values: [String: String] = [:]
     var failWrites = false

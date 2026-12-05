@@ -39,12 +39,12 @@ enum ChatComposerFeedbackPolicy {
                                loading: Bool) -> String? {
         if let explicitMessage { return explicitMessage }
         guard readOnly else { return nil }
-        return loading ? "正在读取会话…" : "当前无法保存新消息，请检查本地存储或会话权限"
+        return loading ? "正在读取会话，新消息仍可保存。" : "当前无法保存新消息，请检查本地存储。"
     }
 
     static func sendHint(readOnly: Bool, loading: Bool, stopping: Bool,
                          composing: Bool, canSend: Bool, hasContent: Bool) -> String {
-        if readOnly { return "当前无法保存新消息，请检查本地存储或会话权限" }
+        if readOnly { return "当前无法保存新消息，请检查本地存储" }
         if composing { return "输入法正在组合文字，请先完成输入" }
         if !canSend { return "暂时无法保存消息，请检查草稿或附件" }
         if !hasContent { return "请输入文字或添加附件" }

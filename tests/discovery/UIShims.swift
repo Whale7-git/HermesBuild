@@ -9,7 +9,18 @@ import UIKit
     func performNative(_ request: URLRequest) async throws -> Data { Data() }
     func syncCookiesFromWebKit() async {}
 }
-enum APIError: Error { case http(Int, String) }
+enum APIError: Error {
+    case badResponse
+    case http(Int, String)
+    case serverHTTP(status: Int, code: String?, message: String)
+
+    var httpStatusHint: Int? {
+        switch self {
+        case .badResponse: nil
+        case .http(let status, _), .serverHTTP(let status, _, _): status
+        }
+    }
+}
 enum ChatPresentation { static func shortAge(_ date: Date) -> String { "" } }
 @MainActor final class AppState: ObservableObject {
     @Published var sessions: [SessionSummary] = []

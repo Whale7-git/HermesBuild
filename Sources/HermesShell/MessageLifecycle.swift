@@ -188,12 +188,6 @@ struct SendAuthorization: Equatable, Sendable {
             admissionBlocker = .runtimeRetired
         } else if recoveryOnly {
             admissionBlocker = .recoveryOnly
-        } else if authenticationRequired {
-            admissionBlocker = .authentication
-        } else if readOnly {
-            admissionBlocker = .readOnly
-        } else if suspended {
-            admissionBlocker = .suspended
         } else if draftRecoveryUnreadable {
             admissionBlocker = .draftStorage
         } else if queueRecoveryUnreadable {
@@ -206,6 +200,12 @@ struct SendAuthorization: Equatable, Sendable {
         let dispatchBlocker: DispatchBlocker?
         if let admissionBlocker {
             dispatchBlocker = .sendBlocker(admissionBlocker)
+        } else if authenticationRequired {
+            dispatchBlocker = .sendBlocker(.authentication)
+        } else if readOnly {
+            dispatchBlocker = .sendBlocker(.readOnly)
+        } else if suspended {
+            dispatchBlocker = .sendBlocker(.suspended)
         } else if attachmentPreparation {
             dispatchBlocker = .sendBlocker(.attachmentPreparation)
         } else if userPaused {
@@ -243,9 +243,9 @@ enum UserMessageStatus: Equatable, Sendable {
         switch self {
         case .waiting: "待发送"
         case .sending: "发送中"
-        case .accepted: "已受理"
-        case .checking: "正在确认结果"
-        case .retryable: "未发送，可重试"
+        case .accepted: "已发送"
+        case .checking: "状态待同步"
+        case .retryable: "未发送"
         case .delivered: "已送达"
         }
     }

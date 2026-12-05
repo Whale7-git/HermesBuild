@@ -951,7 +951,8 @@ enum PendingReconcileResult: Equatable {
     private var networkMutationSafe: Bool {
         let mayDeferOlderRun = canDeferOlderRunToServerFIFO
         let keyedGatewayAdmission = api.carriesRunSubmissionIdentity && api.separatesRunAndHistory
-        return !readOnly && !runtimeRetired && !suspended && !authenticationRequired && (conversationStore.executionAuthorityVerified || keyedGatewayAdmission)
+        let sessionMutationAllowed = keyedGatewayAdmission || !readOnly
+        return sessionMutationAllowed && !runtimeRetired && !suspended && !authenticationRequired && (conversationStore.executionAuthorityVerified || keyedGatewayAdmission)
             && !messageOutbox.blocksLocalNetworkMutation && !recoveryRecordsUnreadable
             && (mayDeferOlderRun || keyedGatewayAdmission || !messageOutbox.hasUnresolvedDelivery)
             && (mayDeferOlderRun || keyedGatewayAdmission || !observedRun.isUnknown)
@@ -967,7 +968,7 @@ enum PendingReconcileResult: Equatable {
         guard api.carriesRunSubmissionIdentity, api.separatesRunAndHistory else {
             return false
         }
-        guard !readOnly, !runtimeRetired, !suspended, !authenticationRequired,
+        guard !runtimeRetired, !suspended, !authenticationRequired,
               !recoveryRecordsUnreadable, outboxStorageHealth == .ok else {
             return false
         }

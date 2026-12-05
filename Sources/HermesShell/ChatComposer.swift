@@ -344,6 +344,12 @@ struct ChatComposer: View {
     }
     private func submit() {
         guard sendEnabled else { return }
-        submissionInFlight = true; sendTick += 1; onSend(persistedText)
+        let submitted = persistedText
+        submissionInFlight = true
+        sendTick += 1
+        text = ""
+        quoteReference = nil
+        quoteExpanded = false
+        onSend(submitted)
     }
 }

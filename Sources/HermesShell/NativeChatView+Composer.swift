@@ -2,9 +2,13 @@ import SwiftUI
 import UIKit
 
 extension NativeChatView {
+    private var composerStorageBlocked: Bool {
+        model.draftRecoveryUnreadable || model.queueRecoveryUnreadable
+    }
+
     private var composerBlockerMessage: String? {
-        if model.authenticationRequired { return "登录状态已失效，请重新登录后再发送。" }
-        if model.readOnly { return "当前会话为只读，暂时不能发送消息。" }
+        if model.authenticationRequired { return "登录状态已失效。消息会先保存在本机，重新登录后继续发送。" }
+        if model.readOnly { return "当前会话来自其他端。消息会先保存在本机，随后自动迁移到可写会话发送。" }
         if model.draftRecoveryUnreadable { return "草稿暂时无法读取，请在“发送与本地数据”中重试。" }
         if model.queueRecoveryUnreadable { return "本地发送记录暂时无法读取，请在“发送与本地数据”中重试。" }
         return nil
@@ -18,11 +22,12 @@ extension NativeChatView {
                 guard !preparingAttachmentSend else { return }
                 composerFocused = false
                 showPanel(.models)
-            }, readOnly: !model.canAcceptMessage, loading: model.loading, running: model.running, stopping: model.stopping, canStop: model.streamID != nil && !model.submitting, canSend: model.canAcceptMessage && attachments.canSend && !preparingAttachmentSend,
+            }, readOnly: composerStorageBlocked, loading: model.loading, running: model.running, stopping: model.stopping, canStop: model.streamID != nil && !model.submitting, canSend: model.canAcceptMessage && attachments.canSend && !preparingAttachmentSend,
             preparingSubmission: preparingAttachmentSend && !attachments.batch.items.isEmpty, hasReadyAttachments: attachments.canSend && !attachments.batch.items.isEmpty,
             hasAttachmentItems: !attachments.batch.items.isEmpty || attachments.isImporting || attachments.errorMessage != nil || attachments.lastPersistenceResult?.failure != nil,
             onSend: { text in
                 guard !preparingAttachmentSend, model.canAcceptMessage, visible, attachments.canSend else {
+                    syncedDraft = text
                     draftSync = ChatComposerDraftSync(token: draftSync.token &+ 1, text: text, onlyIfCurrent: text)
                     showToast(model.error ?? "当前消息还不能保存，请重新打开会话后重试。")
                     return
@@ -44,6 +49,7 @@ extension NativeChatView {
                     draftSync = ChatComposerDraftSync(token: draftSync.token &+ 1, text: text, onlyIfCurrent: text)
                 } else {
                     pendingUserTurnFocus = false
+                    syncedDraft = text
                     draftSync = ChatComposerDraftSync(token: draftSync.token &+ 1, text: text, onlyIfCurrent: text)
                     showToast(model.error ?? "消息未保存，请检查本地存储。")
                 }
