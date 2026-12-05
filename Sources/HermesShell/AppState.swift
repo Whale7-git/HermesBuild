@@ -161,28 +161,27 @@ final class AppState: ObservableObject {
               }) else { return }
         var signals: Set<SessionTaskSignal> = []
         if model.running { signals.insert(.running) }
-        if !model.pendingApprovals.isEmpty { signals.insert(.waitingForApproval) }
-        if !model.pendingClarifies.isEmpty { signals.insert(.waitingForClarify) }
         if model.stopping { signals.insert(.stopping) }
+        switch model.sessionAttention {
+        case .approval:
+            signals.insert(.waitingForApproval)
+        case .clarify:
+            signals.insert(.waitingForClarify)
+        case .storage:
+            signals.insert(.recoveryIssue)
+        case .cancelled:
+            signals.insert(.terminalCancelled)
+        case .interrupted:
+            signals.insert(.terminalInterrupted)
+        case .none, .login:
+            break
+        }
         let presentation = model.presentationState
         if model.activeRecoveryUnreadable || model.pendingRecoveryUnreadable ||
             model.queueRecoveryUnreadable {
             signals.insert(.needsVerification)
         } else if presentation.showsProgress && !model.running && !model.submitting { signals.insert(.synchronizing) }
         if handoff && (model.activeTurnRecovery != nil || model.hasPendingSend) { signals.insert(.recoveryTracked) }
-        if !model.running && !model.submitting && !model.hasPendingSend &&
-            model.activeTurnRecovery == nil {
-            switch model.lastFinalizedOutcome {
-            case .failed?: signals.insert(.terminalFailed)
-            case .cancelled?: signals.insert(.terminalCancelled)
-            case .interrupted?: signals.insert(.terminalInterrupted)
-            default: break
-            }
-        }
-        if model.runRecoveryNoticeShown || model.localPersistenceIssue != nil ||
-            model.queuePersistenceFailed || model.outboxStorageNeedsAttention {
-            signals.insert(.recoveryIssue)
-        }
         if model.activeTurnRecovery != nil || model.hasPendingSend { signals.insert(.recoveryTracked) }
         if historyInstanceID == key.instanceID && historyAccountScope == key.accountScope {
             setSessionTaskSignals(signals, for: key.sessionID)

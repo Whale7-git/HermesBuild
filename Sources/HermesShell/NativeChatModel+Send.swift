@@ -161,9 +161,12 @@ extension NativeChatModel {
               let index = messageOutbox.indexOfSteerableTurn(id)
         else { return false }
         var next = queuedTurns
-        next[index].state = .sending
+        let key = next[index].submissionKey ?? RunSubmissionIdentity.make()
+        guard next[index].beginSubmission(
+            submissionKey: key,
+            at: Date().timeIntervalSince1970)
+        else { return false }
         next[index].steerRunID = runID
-        next[index].submittedAt = Date().timeIntervalSince1970
         guard commitQueueMutation(next) else { return false }
         sendingWhileRunning = true
         await dispatchAdmittedSteer(id: id, runID: runID)
@@ -195,12 +198,13 @@ extension NativeChatModel {
                     notice = "补充指令已加入当前回复。"
                 }
             } else {
-                next[index].state = .queued
+                guard next[index].markRejected(),
+                      next[index].retryAfterRejection(
+                        submissionKey: RunSubmissionIdentity.make(),
+                        at: Date().timeIntervalSince1970)
+                else { return }
                 next[index].steerRunID = nil
-                next[index].submittedAt = nil
                 next[index].historyEnd = nil
-                next[index].keyedReplayAttempts = nil
-                next[index].submissionKey = RunSubmissionIdentity.make()
                 if commitQueueMutation(next) {
                     notice = "本轮未接收补充指令，消息已保存待发送。"
                 }
@@ -210,7 +214,7 @@ extension NativeChatModel {
                 $0.id == id && $0.steerRunID == runID
             }) {
                 var next = queuedTurns
-                next[index].state = .unknown
+                _ = next[index].markAmbiguous()
                 _ = commitQueueMutation(next)
             }
             notice = "补充指令是否送达尚未确认，已保留原记录，不会重发。"
@@ -602,13 +606,25 @@ extension NativeChatModel {
             }) else {
                 return false
             }
+            if Self.isSubmissionConflict(failure) {
+                markUnknown(id: queued.id)
+                submissionDisposition = .none
+                pendingAbsent = false
+                setDelivery(.outboxUncertain, for: pending.id)
+                self.error = nil
+                notice = "服务端发现同提交标识的状态冲突，未自动换键重发；请检查原消息结果。"
+                recordRuntimeLog(.error, "send", "post conflict category=\(Self.runtimeErrorCategory(failure))")
+                _ = handleAuthenticationFailure(failure)
+                flush()
+                return false
+            }
             if api.definitivelyRefusedSubmission(after: failure) {
                 markFailed(id: queued.id)
                 submissionDisposition = .none
                 pendingAbsent = false
                 setDelivery(.unconfirmed, for: pending.id)
-                self.error = HermesErrorPresentation.userMessage(for: failure)
-                notice = "服务端未接收这条消息，原文已保留在发送队列。"
+                self.error = nil
+                notice = "服务端未接收这条消息，原文已保留在发送队列，可安全重试。"
                 recordRuntimeLog(.error, "send", "post refused category=\(Self.runtimeErrorCategory(failure))")
                 _ = handleAuthenticationFailure(failure)
                 flush()
@@ -617,9 +633,9 @@ extension NativeChatModel {
 
             markUnknown(id: queued.id)
             submissionDisposition = .none
-            self.error = HermesErrorPresentation.userMessage(for: failure)
             setDelivery(.unconfirmed, for: pending.id)
-            notice = "暂时无法确认消息是否送达，原文已保留；后续消息会继续使用自己的提交标识。"
+            self.error = nil
+            notice = "正在确认这条消息的结果，原文已保留；新消息继续使用自己的提交标识。"
             recordRuntimeLog(.error, "send", "post unknown category=\(Self.runtimeErrorCategory(failure))")
             _ = handleAuthenticationFailure(failure)
             flush()
@@ -630,14 +646,14 @@ extension NativeChatModel {
     private func markFailed(id: String) {
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
         var next = queuedTurns
-        next[index].state = .failed
+        guard next[index].markRejected() else { return }
         _ = commitQueueMutation(next)
     }
 
     private func markUnknown(id: String) {
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return }
         var next = queuedTurns
-        next[index].state = .unknown
+        guard next[index].markAmbiguous() else { return }
         _ = commitQueueMutation(next)
     }
 
@@ -648,7 +664,7 @@ extension NativeChatModel {
                 && $0.submissionKey == submissionKey
         }) else { return }
         var next = queuedTurns
-        next[index].state = .unknown
+        guard next[index].markAmbiguous() else { return }
         _ = commitQueueMutation(next)
     }
 
@@ -656,8 +672,7 @@ extension NativeChatModel {
     private func markSentWithoutReceipt(id: String, runID: String) -> Bool {
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else { return false }
         var next = queuedTurns
-        next[index].state = .sent
-        next[index].acceptedRunID = runID
+        guard next[index].accept(runID: runID) else { return false }
         return commitQueueMutation(next)
     }
 
@@ -816,15 +831,39 @@ extension NativeChatModel {
         }
     }
 
-    private func retryQueuedTurn(id: String, allowSubmitting: Bool = false) -> Bool {
+    private func retryQueuedTurn(
+        id: String,
+        allowSubmitting: Bool = false,
+        allowProvenAmbiguous: Bool = false
+    ) -> Bool {
         guard let index = queuedTurns.firstIndex(where: { $0.id == id }) else {
             return false
         }
-        guard allowSubmitting || queuedTurns[index].state == .queued || queuedTurns[index].state == .failed else {
+        let originalState = queuedTurns[index].state
+        guard allowSubmitting || originalState == .queued || originalState == .failed
+                || (allowProvenAmbiguous && originalState == .unknown) else {
             return false
         }
         var next = queuedTurns
-        next[index].state = .queued
+        let retryKey = RunSubmissionIdentity.make()
+        let retryTime = Date().timeIntervalSince1970
+        if originalState == .unknown {
+            guard allowProvenAmbiguous,
+                  next[index].retryAfterProvenAbsence(
+                    submissionKey: retryKey,
+                    at: retryTime)
+            else { return false }
+        } else if originalState == .failed {
+            guard next[index].retryAfterRejection(
+                submissionKey: retryKey,
+                at: retryTime)
+            else { return false }
+        } else {
+            guard next[index].retryAfterRejection(
+                submissionKey: retryKey,
+                at: retryTime)
+            else { return false }
+        }
         next[index].submittedAt = nil
         next[index].historyEnd = nil
         next[index].knownIDs = []
@@ -836,7 +875,7 @@ extension NativeChatModel {
         next[index].commandAllowsEmptyReply = nil
         next[index].admittedAt = Date().timeIntervalSince1970
         next[index].admittedReasoningEffort = api.supportsReasoningEffort ? requestedReasoningEffort : nil
-        next[index].submissionKey = RunSubmissionIdentity.make()
+        next[index].submissionKey = next[index].submissionKey ?? retryKey
         guard commitQueueMutation(next) else { return false }
         clearRecoveryPauseAfterQueueProof()
         return true
@@ -952,7 +991,7 @@ extension NativeChatModel {
                 notice = "已确认这条消息此前送达；队列记录已清除，不会重复发送。"
                 return false
             case .absent:
-                guard retryQueuedTurn(id: id) else { return false }
+                guard retryQueuedTurn(id: id, allowProvenAmbiguous: true) else { return false }
                 error = nil
                 notice = "已确认后台没有这条消息，现在可以重试发送。"
                 return true

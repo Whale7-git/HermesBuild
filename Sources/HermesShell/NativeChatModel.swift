@@ -403,6 +403,10 @@ enum PendingReconcileResult: Equatable {
         if let presented = error as? HermesErrorPresentationProviding { return presented.diagnosticCategory }
         return String(describing: type(of: error))
     }
+    static func isSubmissionConflict(_ error: Error) -> Bool {
+        guard case APIError.http(let status, _) = error else { return false }
+        return status == 409
+    }
     func recordRuntimeLog(_ level: RuntimeLogRecorder.Level, _ tag: String, _ message: String) {
         guard !runtimeRetired else { return }
         let recorder = RuntimeLogRecorder.shared
@@ -997,10 +1001,21 @@ enum PendingReconcileResult: Equatable {
             && !sendingWhileRunning
             && dispatchIdle
     }
-    var canAcceptMessage: Bool {
-        !runtimeRetired && !recoveryOnly && !readOnly && !authenticationRequired
-            && !draftRecoveryUnreadable && !queueRecoveryUnreadable
+    var sendAuthorization: SendAuthorization {
+        SendAuthorization.evaluate(
+            runtimeRetired: runtimeRetired,
+            recoveryOnly: recoveryOnly,
+            authenticationRequired: authenticationRequired,
+            readOnly: readOnly,
+            suspended: suspended,
+            draftRecoveryUnreadable: draftRecoveryUnreadable,
+            queueRecoveryUnreadable: queueRecoveryUnreadable,
+            attachmentPreparation: attachmentPreparationID != nil,
+            userPaused: queueUserPaused,
+            recoveryPaused: queueRecoveryPaused,
+            hasExactRecoveryProof: api.carriesRunSubmissionIdentity && api.separatesRunAndHistory)
     }
+    var canAcceptMessage: Bool { sendAuthorization.canAdmit }
     var canSendWhileRunning: Bool {
         guard !recoveryOnly, networkMutationSafe, !reconciling, pendingSend == nil, !sendingWhileRunning else { return false }
         if case .streaming = streamActivity { return true }
@@ -1030,16 +1045,33 @@ enum PendingReconcileResult: Equatable {
     }
     var presentationState: SessionPresentationState {
         let persistence = localPersistenceIssue != nil || queuePersistenceFailed || outboxStorageNeedsAttention
-        let requiresAction =
-            authenticationRequired || pendingAbsent || unavailableRunStatusID != nil || !pendingApprovals.isEmpty || !pendingClarifies.isEmpty || recoveryRecordsUnreadable
-            || persistence || runRecoveryNoticeShown || (hasPendingSend && !submitting && activeTurnRecovery == nil)
+        let interrupted = !running && !submitting && !hasPendingSend
+            && activeTurnRecovery == nil
+            && (lastFinalizedOutcome == .interrupted || lastFinalizedOutcome == .failed)
+        let attention = sessionAttention
+        let requiresAction = attention != .none || persistence || runRecoveryNoticeShown
         let currentActivity = activity
-        let verification = uncertain || (hasPendingSend && !submitting) || currentActivity == .needsVerification || recoveryRecordsUnreadable || runRecoveryNoticeShown
+        let verification = recoveryRecordsUnreadable || runRecoveryNoticeShown
         let recovery = hidesRoutineRecoveryNotice
         return SessionPresentationState(
             activity: currentActivity, transcriptAvailable: !transcript.messages.isEmpty, routineRecovery: recovery, requiresAction: requiresAction,
             verificationPending: verification, errorPresent: error != nil, warningPresent: error != nil || verification || persistence, notice: notice,
-            noticeText: presentationNoticeText, reasoning: reasoning)
+            noticeText: presentationNoticeText, reasoning: reasoning, attention: attention)
+    }
+    var sessionAttention: SessionAttention {
+        let interrupted = !running && !submitting && !hasPendingSend
+            && activeTurnRecovery == nil
+            && (lastFinalizedOutcome == .interrupted || lastFinalizedOutcome == .failed)
+        let cancelled = !running && !submitting && !hasPendingSend
+            && activeTurnRecovery == nil && lastFinalizedOutcome == .cancelled
+        return SessionAttention.resolve(
+            authenticationRequired: authenticationRequired,
+            approvals: pendingApprovals.count,
+            clarifies: pendingClarifies.count,
+            storageDamaged: recoveryRecordsUnreadable || localPersistenceIssue != nil
+                || queuePersistenceFailed || outboxStorageNeedsAttention,
+            runCancelled: cancelled,
+            runInterrupted: interrupted)
     }
     private var presentationNoticeText: String {
         if queuePersistenceFailed, localPersistenceIssue == nil { return "消息队列未能可靠保存；当前内容仍在内存中。点详情查看处理方式。" }
@@ -1071,7 +1103,6 @@ enum PendingReconcileResult: Equatable {
         if reconnecting { return .reconnecting }
         if reconciling { return .verifying }
         if syncing { return .syncing }
-        if uncertain || recoveryRecordsUnreadable || pendingSend != nil || (activeTurnRecovery != nil && !running) { return .needsVerification }
         if readOnly { return .readOnly }
         if case .streaming(let connected) = streamActivity {
             if !connected { return .connecting }

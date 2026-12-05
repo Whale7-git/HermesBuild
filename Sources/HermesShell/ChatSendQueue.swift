@@ -101,7 +101,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.storedState = Self.state(for: delivery)
     }
 
-    var state: OutboxMessageState {
+    fileprivate(set) var state: OutboxMessageState {
         get { storedState }
         set { storedState = newValue }
     }
@@ -118,6 +118,25 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         set { storedState = Self.state(for: newValue) }
     }
 
+    var lifecycle: MessageLifecycleRecord {
+        let phase: MessageLifecyclePhase
+        switch storedState {
+        case .queued: phase = .queued
+        case .sending: phase = .submitting
+        case .sent: phase = .accepted
+        case .failed: phase = .rejected
+        case .unknown: phase = .ambiguous
+        }
+        return MessageLifecycleRecord(
+            phase: phase,
+            submissionKey: submissionKey,
+            runID: acceptedRunID,
+            submittedAt: submittedAt,
+            attemptCount: keyedReplayAttempts ?? 0)
+    }
+
+    var userStatus: UserMessageStatus { UserMessageStatus(phase: lifecycle.phase) }
+
     var createdAt: Double { admittedAt ?? submittedAt ?? 0 }
     var idempotencyKey: String? { submissionKey }
     var runID: String? { acceptedRunID }
@@ -133,6 +152,95 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var summary: String {
         let names = attachmentNames.joined(separator: "、")
         return names.isEmpty ? text : "\(text)\n附件：\(names)"
+    }
+
+    @discardableResult
+    mutating func beginSubmission(submissionKey: String, at time: Double) -> Bool {
+        var next = lifecycle
+        guard next.apply(.begin(submissionKey: submissionKey, at: time)) else { return false }
+        apply(next)
+        return true
+    }
+
+    @discardableResult
+    mutating func accept(runID: String) -> Bool {
+        var next = lifecycle
+        guard next.apply(.accepted(runID: runID)) else { return false }
+        apply(next)
+        return true
+    }
+
+    @discardableResult
+    mutating func recordAcceptedRun(_ runID: String) -> Bool {
+        if state == .sent {
+            guard !runID.isEmpty else { return false }
+            acceptedRunID = runID
+            return true
+        }
+        return accept(runID: runID)
+    }
+
+    @discardableResult
+    mutating func markAmbiguous() -> Bool {
+        var next = lifecycle
+        guard next.apply(.ambiguous) else { return false }
+        apply(next)
+        return true
+    }
+
+    @discardableResult
+    mutating func recordAmbiguousRun(_ runID: String?) -> Bool {
+        guard nextRunID(runID) else { return false }
+        if state == .sent {
+            storedState = .unknown
+            acceptedRunID = runID
+            return true
+        }
+        return markAmbiguous()
+    }
+
+    @discardableResult
+    mutating func markRejected() -> Bool {
+        var next = lifecycle
+        guard next.apply(.rejected) else { return false }
+        apply(next)
+        return true
+    }
+
+    @discardableResult
+    mutating func retryAfterRejection(submissionKey: String, at time: Double) -> Bool {
+        var next = lifecycle
+        guard next.apply(.retry(submissionKey: submissionKey, at: time)) else { return false }
+        apply(next)
+        return true
+    }
+
+    @discardableResult
+    mutating func retryAfterProvenAbsence(submissionKey: String, at time: Double) -> Bool {
+        var next = lifecycle
+        guard next.apply(.retryAfterProvenAbsence(submissionKey: submissionKey, at: time)) else {
+            return false
+        }
+        apply(next)
+        return true
+    }
+
+    private mutating func apply(_ next: MessageLifecycleRecord) {
+        switch next.phase {
+        case .queued: storedState = .queued
+        case .submitting: storedState = .sending
+        case .accepted: storedState = .sent
+        case .ambiguous: storedState = .unknown
+        case .rejected: storedState = .failed
+        }
+        submissionKey = next.submissionKey
+        submittedAt = next.submittedAt
+        acceptedRunID = next.runID
+        keyedReplayAttempts = next.attemptCount
+    }
+
+    private func nextRunID(_ runID: String?) -> Bool {
+        runID?.isEmpty != true
     }
 
     var hasRecoveryEvidence: Bool {
@@ -231,9 +339,9 @@ enum ChatQueuedDelivery: String, Equatable {
     var statusLabel: String? {
         switch self {
         case .waiting: nil
-        case .submitting: "正在提交"
-        case .uncertain: "发送结果未确认"
-        case .accepted: "已提交，等待回复"
+        case .submitting: "发送中"
+        case .uncertain: "正在确认结果"
+        case .accepted: "已受理"
         }
     }
 }
@@ -241,22 +349,26 @@ enum ChatQueuedDelivery: String, Equatable {
 struct ChatQueueStatus: Equatable {
     let waiting: Int
     let submitting: Int
-    let uncertain: Int
+    let checking: Int
+    let retryable: Int
     let accepted: Int
 
-    var total: Int { waiting + submitting + uncertain + accepted }
-    var needsAttention: Bool { uncertain > 0 }
+    var uncertain: Int { checking + retryable }
+    var total: Int { waiting + submitting + checking + retryable + accepted }
+    var needsAttention: Bool { checking > 0 || retryable > 0 }
     var isEmpty: Bool { total == 0 }
 
     init(turns: [ChatQueuedTurn]) {
         waiting = turns.filter { $0.state == .queued }.count
         submitting = turns.filter { $0.state == .sending }.count
-        uncertain = turns.filter { $0.state == .failed || $0.state == .unknown }.count
+        checking = turns.filter { $0.userStatus == .checking }.count
+        retryable = turns.filter { $0.userStatus == .retryable }.count
         accepted = turns.filter { $0.state == .sent }.count
     }
 
     private var parts: [String] {
-        [(waiting, "条待发送"), (submitting, "条正在提交"), (uncertain, "条发送结果未确认"), (accepted, "条已提交，等待回复")]
+        [(waiting, "条待发送"), (submitting, "条发送中"), (checking, "条正在确认结果"),
+         (retryable, "条未发送"), (accepted, "条已受理")]
             .filter { $0.0 > 0 }
             .map { "\($0.0) \($0.1)" }
     }
@@ -264,9 +376,10 @@ struct ChatQueueStatus: Equatable {
     var summary: String { parts.isEmpty ? "队列为空" : parts.joined(separator: " · ") }
 
     var compactSummary: String {
-        if uncertain > 0 { return "\(total) 条 · \(uncertain) 条发送结果未确认" }
-        if submitting > 0 { return "\(total) 条 · \(submitting) 条正在提交" }
-        if accepted > 0 { return "\(total) 条 · \(accepted) 条已提交，等待回复" }
+        if checking > 0 { return "\(total) 条 · \(checking) 条正在确认结果" }
+        if retryable > 0 { return "\(total) 条 · \(retryable) 条未发送" }
+        if submitting > 0 { return "\(total) 条 · \(submitting) 条发送中" }
+        if accepted > 0 { return "\(total) 条 · \(accepted) 条已受理" }
         return isEmpty ? "队列为空" : "\(total) 条待发送"
     }
 }
@@ -321,7 +434,7 @@ enum ChatSendQueueCodec {
         guard !turn.text.isEmpty,
               !turn.id.isEmpty,
               turn.knownIDs.count <= ChatQueuedTurn.maximumKnownIDs,
-              turn.submissionKey.map({ !$0.isEmpty && $0.utf8.count <= 255 }) ?? true
+              turn.lifecycle.isValid
         else { return false }
         if !turn.stagedAttachments.isEmpty {
             guard turn.state == .queued, turn.submittedAt == nil, turn.attachments.isEmpty,
@@ -330,16 +443,8 @@ enum ChatSendQueueCodec {
             else { return false }
         }
         switch turn.state {
-        case .queued:
-            return turn.submittedAt == nil && turn.acceptedRunID == nil
-        case .sending:
-            return turn.submittedAt != nil && turn.submissionKey != nil && turn.acceptedRunID == nil
-        case .sent:
-            return turn.submittedAt != nil && turn.submissionKey != nil && turn.acceptedRunID != nil
-        case .failed:
-            return turn.submittedAt != nil && turn.submissionKey != nil && turn.acceptedRunID == nil
-        case .unknown:
-            return turn.submittedAt != nil && turn.submissionKey != nil
+        case .queued, .sending, .sent, .failed, .unknown:
+            return true
         }
     }
 
