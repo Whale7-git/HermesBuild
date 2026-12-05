@@ -1540,16 +1540,7 @@ final class AppState: ObservableObject {
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
             errorText = HermesErrorPresentation.userMessage(for: error)
             if let apiError = error as? APIError {
-                let status: Int?
-                switch apiError {
-                case .badResponse:
-                    status = nil
-                case .http(let code, _):
-                    status = code
-                case .serverHTTP(let code, _, _):
-                    status = code
-                }
-                if status == 401 || status == 403 {
+                if apiError.httpStatusHint == 401 || apiError.httpStatusHint == 403 {
                     needsLogin = true
                 }
             }
