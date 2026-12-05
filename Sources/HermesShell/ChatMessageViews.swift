@@ -48,9 +48,7 @@ struct ChatRowCell: View {
                     )
                     if message.role == "user", ChatBackgroundEnvelope.userBody(message) == nil {
                         ChatDeliveryStatusLine(
-                            status: ChatMessageDeliveryStatus(
-                                delivery: item.row.delivery,
-                                failed: failedPendingID == message.id),
+                            status: item.row.delivery.userMessageStatus,
                             onDetails: { onShowDeliveryDetails(message) })
                     }
                 }

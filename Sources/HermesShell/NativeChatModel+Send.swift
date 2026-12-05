@@ -279,9 +279,8 @@ extension NativeChatModel {
             }
             if running {
                 if freshKeyedCandidate {
-                    guard canDeferOlderRunToServerFIFO else { return submittedAny }
-                    // The verified Gateway FIFO owns execution ordering for
-                    // this independent keyed admission.
+                    // Each keyed admission owns its own request and Run. The
+                    // server decides whether it runs now or enters its queue.
                 } else if canSendWhileRunning {
                     // Compatibility path for a backend without keyed FIFO.
                 } else {
@@ -391,6 +390,99 @@ extension NativeChatModel {
         return await performQueuedSubmit(submission.turn, slashCommand: slashCommand)
     }
 
+    @discardableResult
+    private func migrateQueuedMessages(to targetSessionID: String) async -> Bool {
+        guard !targetSessionID.isEmpty,
+              targetSessionID != sessionID,
+              let sourceStore = draftStore,
+              let targetStore = makeDraftStoreForSession?(targetSessionID),
+              targetStore.supportsProtectedOutboxAttachments
+        else { return false }
+
+        let moving = queuedTurns.filter { $0.state == .queued }
+        guard !moving.isEmpty else { return false }
+        let targetLoaded = targetStore.loadQueuedResult()
+        guard targetLoaded.result.succeeded else { return false }
+        let targetExisting: [ChatQueuedTurn]
+        if let bytes = targetLoaded.value {
+            guard let decoded = ChatSendQueueCodec.decode(bytes) else { return false }
+            targetExisting = decoded
+        } else {
+            targetExisting = []
+        }
+        let movingIDs = Set(moving.map(\.id))
+        let movingKeys = Set(moving.compactMap(\.submissionKey))
+        guard targetExisting.allSatisfy({
+            !movingIDs.contains($0.id)
+                && ($0.submissionKey.map { !movingKeys.contains($0) } ?? true)
+        }), targetExisting.count + moving.count <= ChatQueuedTurn.maximumCount else {
+            return false
+        }
+
+        var writtenStageIDs: [String] = []
+        for turn in moving where !turn.stagedAttachments.isEmpty {
+            let loaded = sourceStore.loadOutboxAttachment(turnID: turn.id)
+            guard loaded.result.succeeded,
+                  let bytes = loaded.value,
+                  let stage = try? JSONDecoder().decode(OutboxAttachmentStage.self, from: bytes),
+                  stage.turnID == turn.id,
+                  (try? stage.validated(sessionID: sessionID)) != nil else {
+                rollbackMovedAttachments(writtenStageIDs, from: targetStore)
+                return false
+            }
+            var migrated = stage
+            migrated.batch = PersistedAttachmentBatch(
+                version: stage.batch.version,
+                sessionID: targetSessionID,
+                items: stage.batch.items.map { item in
+                    let data: Data
+                    if case .pending = item.state {
+                        data = item.data
+                    } else {
+                        data = Data()
+                    }
+                    return PersistedAttachmentDraft(
+                        id: item.id,
+                        name: item.name,
+                        mime: item.mime,
+                        byteCount: item.byteCount,
+                        data: data,
+                        state: item.state,
+                        reuploading: item.reuploading)
+                })
+            guard (try? migrated.validated(sessionID: targetSessionID)) != nil,
+                  let encoded = try? JSONEncoder().encode(migrated),
+                  targetStore.saveOutboxAttachment(turnID: turn.id, value: encoded).succeeded else {
+                rollbackMovedAttachments(writtenStageIDs, from: targetStore)
+                return false
+            }
+            writtenStageIDs.append(turn.id)
+        }
+
+        guard let mergedBytes = ChatSendQueueCodec.encode(targetExisting + moving),
+              targetStore.saveQueued(mergedBytes).succeeded else {
+            rollbackMovedAttachments(writtenStageIDs, from: targetStore)
+            return false
+        }
+        let remaining = queuedTurns.filter { $0.state != .queued }
+        guard commitQueueMutation(remaining) else {
+            _ = targetStore.saveQueued(targetLoaded.value)
+            rollbackMovedAttachments(writtenStageIDs, from: targetStore)
+            return false
+        }
+        recordRuntimeLog(
+            .info,
+            "send",
+            "writable-fork moved=\(moving.count) target=\(targetSessionID)")
+        return true
+    }
+
+    private func rollbackMovedAttachments(_ turnIDs: [String], from store: ChatDraftStore) {
+        for turnID in turnIDs {
+            _ = store.saveOutboxAttachment(turnID: turnID, value: nil)
+        }
+    }
+
     private func performQueuedSubmit(
         _ queued: ChatQueuedTurn,
         slashCommand: ChatSlashCommand.Match?
@@ -478,17 +570,14 @@ extension NativeChatModel {
                 else {
                     throw NativeChatServiceError.submissionIdentityUnsupported
                 }
-                let runID = try await api.enqueueAdmittedNativeTurn(
+                received = try await api.startAdmittedNativeTurn(
                     sessionID: sessionID,
                     text: pending.text,
                     attachments: pending.attachments,
                     reasoningEffort: pending.reasoningEffort,
                     submissionKey: key,
+                    replayingSince: nil,
                     isCurrent: isCurrent)
-                guard let runID, !runID.isEmpty else {
-                    throw ChatCoreError.malformed("queued Run identity missing")
-                }
-                received = AdmittedRunReceipt(runID: runID)
             } else if key == nil {
                 let runID = try await api.startNativeTurn(
                     sessionID: sessionID,
@@ -606,7 +695,14 @@ extension NativeChatModel {
             }) else {
                 return false
             }
-            if Self.isSubmissionConflict(failure) {
+            if api.requiresWritableSessionFork(after: failure) {
+                await recoverReadOnlySessionAfterRefusal(
+                    queued: queued,
+                    submissionKey: submissionKey,
+                    failure: failure)
+                return false
+            }
+            if api.isSubmissionConflict(failure) {
                 markUnknown(id: queued.id)
                 submissionDisposition = .none
                 pendingAbsent = false
@@ -640,6 +736,53 @@ extension NativeChatModel {
             _ = handleAuthenticationFailure(failure)
             flush()
             return false
+        }
+    }
+
+    private func recoverReadOnlySessionAfterRefusal(
+        queued: ChatQueuedTurn,
+        submissionKey: String?,
+        failure: Error
+    ) async {
+        guard let index = queuedTurns.firstIndex(where: {
+            $0.id == queued.id
+                && $0.state == .sending
+                && $0.submissionKey == submissionKey
+        }) else { return }
+        var prepared = queuedTurns
+        let migrationKey = RunSubmissionIdentity.make()
+        guard prepared[index].markRejected(),
+              prepared[index].retryAfterRejection(
+                submissionKey: migrationKey,
+                at: Date().timeIntervalSince1970),
+              commitQueueMutation(prepared)
+        else {
+            error = "服务端拒绝直接写入，且本地迁移状态未能保存；原消息不会重发。"
+            pauseQueueForRecovery()
+            return
+        }
+        do {
+            guard let forkID = try await api.writableSessionFork(for: sessionID),
+                  await migrateQueuedMessages(to: forkID)
+            else {
+                throw NativeChatServiceError.submissionIdentityUnsupported
+            }
+            notice = "当前会话已创建可写分支，待发送消息已迁移。"
+            onWritableSessionFork?(forkID)
+        } catch let recoveryFailure {
+            if handleAuthenticationFailure(recoveryFailure) { return }
+            guard queuedTurns.contains(where: {
+                $0.id == queued.id
+                    && $0.state == .failed
+                    && $0.submissionKey == migrationKey
+            }) else { return }
+            setDelivery(.unconfirmed, for: "local-outbox-\(queued.id)")
+            error = nil
+            notice = "服务端拒绝直接写入，原消息和附件仍保留在本机；可安全重试。"
+            recordRuntimeLog(
+                .error,
+                "send",
+                "writable-fork failed category=\(Self.runtimeErrorCategory(failure))/\(Self.runtimeErrorCategory(recoveryFailure))")
         }
     }
 
@@ -1347,7 +1490,111 @@ extension NativeChatModel {
     }
 
     func attemptAutomaticKeyedPendingReplay() async -> Bool {
-        false
+        guard !runtimeRetired,
+              !recoveryOnly,
+              !suspended,
+              !authenticationRequired,
+              !loading,
+              !syncing,
+              !reconciling,
+              !submitting,
+              !stopping,
+              !sendingWhileRunning,
+              !readOnly,
+              !recoveryRecordsUnreadable,
+              outboxStorageHealth == .ok,
+              !messageOutbox.attachmentOwnershipUnverified,
+              !messageOutbox.stageCleanupBlocksNetworkMutation,
+              api.carriesRunSubmissionIdentity,
+              api.separatesRunAndHistory,
+              let pending = pendingSend,
+              let exact = exactKeyedReplayTurn(for: pending)
+        else { return false }
+        let key = pending.submissionKey
+        let generation = revision
+        let isCurrent: @MainActor () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.revision == generation
+                && !self.runtimeRetired
+                && !self.suspended
+                && self.pendingSend == pending
+                && self.queuedTurns.contains {
+                    $0.id == exact.id
+                        && $0.state == .sending
+                        && $0.submissionKey == key
+                }
+        }
+        let submission: MessageOutbox.Submission
+        do {
+            let capabilities = try await api.runRecoveryCapabilities()
+            let age = Date().timeIntervalSince1970 - pending.createdAt
+            guard isCurrent(),
+                  capabilities?.idempotencySupported == true,
+                  let retention = capabilities?.durableStatusRetentionSeconds,
+                  age >= 0,
+                  age + 300 < Double(retention),
+                  let prepared = messageOutbox.preparingExactReplay(
+                    id: exact.id,
+                    historyEnd: pending.historyEnd,
+                    knownIDs: pending.knownIDs),
+                  commitQueueMutation(prepared.entries)
+            else { return false }
+            submission = prepared
+        } catch {
+            return false
+        }
+
+        submitting = true
+        defer { submitting = false }
+        error = nil
+        notice = "正在按原提交标识确认上一条消息，不会生成重复消息。"
+        let command = submission.turn.attachments.isEmpty
+            ? ChatSlashCommand.parse(submission.turn.text)
+            : nil
+        do {
+            let received = try await api.startAdmittedNativeTurn(
+                sessionID: sessionID,
+                text: submission.turn.text,
+                attachments: submission.turn.attachments,
+                reasoningEffort: submission.turn.admittedReasoningEffort,
+                submissionKey: key,
+                replayingSince: pending.createdAt,
+                isCurrent: isCurrent)
+            guard isCurrent() else {
+                markUnknownIfSending(id: exact.id, submissionKey: key)
+                return false
+            }
+            guard markSentWithoutReceipt(id: exact.id, runID: received.runID) else {
+                messageOutbox.failClosedAfterPersistenceFailure(id: exact.id)
+                pauseQueueForRecovery()
+                notice = "服务端已确认原消息，但本地发送状态未能保存；不会换键重发。"
+                return true
+            }
+            let recoverySaved = rememberAcceptedTurn(
+                runID: received.runID,
+                text: submission.turn.text,
+                attachments: submission.turn.attachments,
+                knownIDs: submission.turn.knownIDs,
+                pendingSend: pending,
+                command: command)
+            if recoverySaved, let receipt = activeTurnRecovery {
+                _ = settleAcceptedReceipt(receipt)
+            } else {
+                submissionDisposition = .acceptedUnretired
+                pauseQueueForRecovery()
+            }
+            setDelivery(.accepted, for: pending.id)
+            settleAcceptedAttachments(submission.turn.attachments.map(\.path))
+            notice = "已按原提交标识确认上一条消息，没有重复发送。"
+            resumeAcceptedSubmission(received)
+            return true
+        } catch {
+            if isCurrent() {
+                markUnknownIfSending(id: exact.id, submissionKey: key)
+            }
+            notice = "暂时无法确认上一条消息，已保留原提交标识，稍后继续确认。"
+            return false
+        }
     }
 
     func discardPending(restoreDraft: Bool = true) {

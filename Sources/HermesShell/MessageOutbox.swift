@@ -234,7 +234,7 @@ struct MessageOutbox: Equatable {
               !entries.contains(where: { $0.id == id })
         else { return nil }
         let now = Date().timeIntervalSince1970
-        var turn = ChatQueuedTurn(
+        let turn = ChatQueuedTurn(
             id: id,
             text: text,
             attachments: attachments,
@@ -491,11 +491,11 @@ struct MessageOutbox: Equatable {
     mutating func acknowledgeDelivered(_ pending: OutboxPendingSend, in store: ChatDraftStore?) -> LocalStoreWriteResult {
         guard let id = pending.queuedTurnID,
               let index = entries.firstIndex(where: { $0.id == id }),
-              entries[index].state == .unknown,
+              entries[index].state == .unknown || entries[index].state == .sent,
               entries[index].submissionKey == pending.submissionKey
         else { return .ok }
         var next = entries
-        next.remove(at: index)
+        guard next[index].markDelivered() else { return .failed(.corruptFile) }
         return commit(next, to: store)
     }
 
@@ -586,9 +586,42 @@ struct MessageOutbox: Equatable {
         return active
     }
 
+    mutating func markDelivered(
+        runID: String,
+        submissionKey: String?,
+        in store: ChatDraftStore?
+    ) -> LocalStoreWriteResult {
+        guard let index = entries.firstIndex(where: {
+            $0.acceptedRunID == runID
+                && (submissionKey == nil || $0.submissionKey == submissionKey)
+        }), entries[index].markDelivered()
+        else { return .failed(.corruptFile) }
+        return commit(entries, to: store)
+    }
+
     struct Submission {
         let entries: [ChatQueuedTurn]
         let turn: ChatQueuedTurn
+    }
+
+    func preparingExactReplay(
+        id: String,
+        historyEnd: Int?,
+        knownIDs: Set<String>,
+        at date: Date = Date()
+    ) -> Submission? {
+        guard let index = entries.firstIndex(where: { $0.id == id && $0.state == .unknown }),
+              entries[index].stagedAttachments.isEmpty,
+              entries[index].steerRunID == nil,
+              entries[index].acceptedRunID == nil
+        else { return nil }
+        var next = entries
+        next[index].historyEnd = historyEnd
+        next[index].knownIDs = knownIDs
+        guard next[index].resumeExactRequest(at: date.timeIntervalSince1970) else {
+            return nil
+        }
+        return Submission(entries: next, turn: next[index])
     }
 
     func preparingSubmission(
@@ -628,14 +661,6 @@ struct MessageOutbox: Equatable {
             : Set(canonical.lazy.map(\.id).filter { inFlight.contains($0) })
         var result = admitted.compactMap { entry -> ChatMessage? in
             guard !existing.contains(entry.localMessageID) else { return nil }
-            let delivery: ChatDeliveryState
-            switch entry.state {
-            case .queued: delivery = .queued
-            case .sending: delivery = .submitting
-            case .sent: delivery = .accepted
-            case .failed: delivery = .unconfirmed
-            case .unknown: delivery = .outboxUncertain
-            }
             return ChatMessage(
                 id: entry.localMessageID,
                 role: "user",
@@ -643,7 +668,7 @@ struct MessageOutbox: Equatable {
                 timestamp: entry.admittedAt,
                 attachmentPaths: entry.attachments.map(\.path),
                 displayKind: entry.origin == .systemPlaceholder ? "outbox_placeholder" : "outbox_message",
-                delivery: delivery)
+                delivery: entry.deliveryState)
         }
         if let receipt = acceptedReceipt,
            let row = acceptedDisplayMessage(receipt, excluding: canonical),

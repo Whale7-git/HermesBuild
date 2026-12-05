@@ -33,6 +33,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private var notFoundProbes: [String: Int] = [:]
     private var nextRunProbeAt: [String: TimeInterval] = [:]
     private var runProbeTask: Task<Void, Never>?
+    private var writableSessionIDs: Set<String> = []
     private static let maxFailedRunProbes = 5
     private static let liveRunStatuses: Set<String> = [
         "queued", "started", "running", "waiting_for_approval",
@@ -93,20 +94,33 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     private func successfulResponse(_ request: URLRequest) async throws -> (data: Data, statusCode: Int) {
         let (data, http) = try await transport.data(for: request)
         guard (200...299).contains(http.statusCode) else {
-            throw APIError.http(http.statusCode, Self.errorMessage(from: data)
-                ?? String(data: data, encoding: .utf8) ?? "")
+            let structured = Self.errorDetails(from: data)
+            throw APIError.serverHTTP(
+                status: http.statusCode,
+                code: structured?.code,
+                message: structured?.message
+                    ?? String(data: data, encoding: .utf8)
+                    ?? "")
         }
         return (data, http.statusCode)
     }
 
-    private static func errorMessage(from data: Data) -> String? {
+    private static func errorDetails(from data: Data) -> (code: String?, message: String)? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
         if let error = root["error"] as? [String: Any] {
-            return (error["message"] as? String) ?? (error["code"] as? String)
+            let code = (error["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = (error["message"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if code?.isEmpty != false, message?.isEmpty != false { return nil }
+            return (code?.isEmpty == true ? nil : code,
+                    message?.isEmpty == true ? (code ?? "") : (message ?? code ?? ""))
         }
-        return root["error"] as? String
+        if let message = root["error"] as? String,
+           !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return (nil, message)
+        }
+        return nil
     }
 
     func authStatus() async throws -> AuthStatus {
@@ -128,7 +142,9 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func requiresAuthentication(after error: Error) -> Bool {
-        if case APIError.http(let code, _) = error { return code == 401 || code == 403 }
+        if let error = error as? APIError, let status = error.httpStatusHint {
+            return status == 401 || status == 403
+        }
         return false
     }
 
@@ -152,7 +168,10 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         let (data, http) = try await transport.uploadData(for: authorized, onProgress: onProgress)
         guard (200..<300).contains(http.statusCode) else {
             if http.statusCode == 404 { throw APIError.http(501, "当前网关不支持上传附件。") }
-            throw APIError.http(http.statusCode, Self.errorMessage(from: data) ?? "附件上传失败")
+            let structured = Self.errorDetails(from: data)
+            throw APIError.serverHTTP(status: http.statusCode,
+                code: structured?.code,
+                message: structured?.message ?? "附件上传失败")
         }
         return data
     }
@@ -239,6 +258,44 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         return try decodeSessionID(await perform(requests.fork(sessionID: sessionID, keepCount: nil)))
     }
 
+    func writableSessionFork(for sessionID: String) async throws -> String? {
+        if writableSessionIDs.contains(sessionID) { return nil }
+        let session: [String: Any]
+        do {
+            session = try await sessionDocument(sessionID: sessionID)
+        } catch let error as APIError {
+            if error.httpStatusHint == 404 || error.httpStatusHint == 501 {
+                return nil
+            }
+            throw error
+        }
+        guard let source = session["source"] as? String else { return nil }
+        if ["api_server", "bot_room"].contains(source) {
+            writableSessionIDs.insert(sessionID)
+            return nil
+        }
+        let forkID = try await forkSession(sessionID: sessionID, keepCount: nil)
+        let fork = try await sessionDocument(sessionID: forkID)
+        guard fork["source"] as? String == "api_server" else {
+            throw APIError.serverHTTP(
+                status: 502,
+                code: "fork_authority_missing",
+                message: "分支已创建，但网关没有把它标记为可写的 API 会话。")
+        }
+        writableSessionIDs.insert(forkID)
+        return forkID
+    }
+
+    private func sessionDocument(sessionID: String) async throws -> [String: Any] {
+        let data = try await perform(requests.session(sessionID: sessionID))
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let session = root["session"] as? [String: Any],
+              session["id"] as? String == sessionID else {
+            throw APIError.badResponse
+        }
+        return session
+    }
+
     private func decodeSessionID(_ data: Data) throws -> String {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let session = root["session"] as? [String: Any],
@@ -277,7 +334,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         do {
             data = try await perform(requests.runStatus(runID: runID))
         } catch let error as APIError {
-            if case .http(let code, _) = error {
+            if let code = error.httpStatusHint {
                 if code == 401 || code == 403 { throw error }
                 if code == 404 { return .notFound }
             }
@@ -368,7 +425,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         do {
             _ = try await perform(requests.runStatus(runID: runID))
             return false
-        } catch APIError.http(404, _) {
+        } catch let error as APIError where error.httpStatusHint == 404 {
             try Task.checkCancellation()
             return runStore.canSettleHistoryContent(sessionID: sessionID, runID: runID)
         }
@@ -400,7 +457,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
                   document.terminalOutcome != nil,
                   runStore.releaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
         } catch let error as APIError {
-            guard case .http(404, _) = error else { throw error }
+            guard error.httpStatusHint == 404 else { throw error }
             try Task.checkCancellation()
             guard runStore.releaseMissingRun(sessionID: sessionID, runID: runID) else { return false }
         }
@@ -513,7 +570,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             return capabilities
         } catch let error as APIError {
             let unsupported: Bool
-            if case .http(let code, _) = error {
+            if let code = error.httpStatusHint {
                 unsupported = code == 404 || code == 501
             } else {
                 unsupported = false
@@ -545,7 +602,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             return UnknownRunResolutionOffer(sessionID: sessionID, runID: runID,
                 admissionID: admission, executionGeneration: generation)
         } catch let error as APIError {
-            if case .http(404, _) = error { return nil }
+            if error.httpStatusHint == 404 { return nil }
             throw error
         }
     }
@@ -770,8 +827,28 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
     }
 
     func definitivelyRefusedSubmission(after error: Error) -> Bool {
-        guard case APIError.http(let status, _) = error else { return false }
-        return [400, 401, 403, 404, 413, 422, 429].contains(status)
+        guard let error = error as? APIError, let status = error.httpStatusHint else { return false }
+        if let code = error.serverCode {
+            return [
+                "permission_denied", "idempotency_key_conflict",
+                "admission_conflict", "stale_generation", "invalid_params",
+                "not_found",
+            ].contains(code)
+        }
+        return [400, 401, 403, 404, 413, 422].contains(status)
+    }
+
+    func isSubmissionConflict(_ error: Error) -> Bool {
+        guard let error = error as? APIError else { return false }
+        return error.httpStatusHint == 409
+            || error.serverCode == "idempotency_key_conflict"
+            || error.serverCode == "admission_conflict"
+    }
+
+    func requiresWritableSessionFork(after error: Error) -> Bool {
+        guard let error = error as? APIError else { return false }
+        return error.httpStatusHint == 403
+            && error.serverCode == "permission_denied"
     }
 
     private func decodeAcceptedRun(_ response: (data: Data, statusCode: Int),
@@ -809,7 +886,8 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         guard let apiError = error as? APIError else { return false }
         switch apiError {
         case .badResponse: return true
-        case .http(let status, _): return status == 408 || status == 425 || status == 429 ||
+        case .http(let status, _), .serverHTTP(let status, _, _):
+            return status == 408 || status == 425 || status == 429 ||
             (500...599).contains(status)
         }
     }
@@ -847,7 +925,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
         do {
             _ = try await perform(requests.stopRun(runID: streamID))
         } catch let error as APIError {
-            if case .http(let code, _) = error, code == 404 || code == 409 {
+            if let code = error.httpStatusHint, code == 404 || code == 409 {
                 throw ChatStopHTTPError.rejected(code)
             }
             throw error
@@ -860,7 +938,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             _ = try await perform(requests.steerRun(runID: runID, text: text))
             return nil
         } catch let error as APIError {
-            if case .http(409, _) = error { return "not_running" }
+            if error.httpStatusHint == 409 { return "not_running" }
             throw error
         }
     }
@@ -900,7 +978,7 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             _ = try await perform(request)
             return nil
         } catch let error as APIError {
-            if case .http(let code, _) = error {
+            if let code = error.httpStatusHint {
                 if code == 409 { return "not_pending" }
                 if code == 400 { return "rejected" }
             }

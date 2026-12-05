@@ -181,8 +181,6 @@ final class AppState: ObservableObject {
             model.queueRecoveryUnreadable {
             signals.insert(.needsVerification)
         } else if presentation.showsProgress && !model.running && !model.submitting { signals.insert(.synchronizing) }
-        if handoff && (model.activeTurnRecovery != nil || model.hasPendingSend) { signals.insert(.recoveryTracked) }
-        if model.activeTurnRecovery != nil || model.hasPendingSend { signals.insert(.recoveryTracked) }
         if historyInstanceID == key.instanceID && historyAccountScope == key.accountScope {
             setSessionTaskSignals(signals, for: key.sessionID)
         } else {
@@ -442,6 +440,23 @@ final class AppState: ObservableObject {
         openedSession = session
         currentSessionID = session.sessionId
         clearCompletion(sessionID: session.sessionId)
+    }
+
+    @discardableResult
+    func openWritableFork(from sourceSessionID: String, id: String) -> Bool {
+        guard currentSessionID == sourceSessionID,
+              !id.isEmpty,
+              !clearingHistory,
+              !needsLogin else { return false }
+        if !sessions.contains(where: { $0.sessionId == id }) {
+            sessions.insert(.placeholder(id: id), at: 0)
+        }
+        openSession(.placeholder(id: id))
+        return currentSessionID == id
+    }
+
+    func resumeQueueAfterOpeningSession(_ sessionID: String) {
+        guard currentSessionID == sessionID else { return }
     }
 
     func unifiedCachedSessions(for instance: HermesInstance) -> [SessionSummary]? {
@@ -1524,7 +1539,20 @@ final class AppState: ObservableObject {
             guard isCurrent(scope), refreshGeneration == generation,
                   !Task.isCancelled, !Self.isCancellation(error) else { return }
             errorText = HermesErrorPresentation.userMessage(for: error)
-            if case APIError.http(let code, _) = error, code == 401 || code == 403 { needsLogin = true }
+            if let apiError = error as? APIError {
+                let status: Int?
+                switch apiError {
+                case .badResponse:
+                    status = nil
+                case .http(let code, _):
+                    status = code
+                case .serverHTTP(let code, _, _):
+                    status = code
+                }
+                if status == 401 || status == 403 {
+                    needsLogin = true
+                }
+            }
             RuntimeLogRecorder.shared.recordApp(.error, "sessions", "fail err=\(error.localizedDescription)")
         }
     }

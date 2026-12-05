@@ -21,19 +21,10 @@ enum ChatQueuedAdmission: Equatable {
     }
 }
 
-/// The single durable state of a user message.
-enum OutboxMessageState: String, Equatable, Sendable {
-    case queued
-    case sending
-    case sent
-    case failed
-    case unknown
-}
-
 /// A durable Outbox message and its presentation compatibility fields.
 ///
-/// `state` is authoritative. `delivery` is the existing UI adapter and maps
-/// the five delivery states onto the four labels used by the current queue UI.
+/// `lifecycle` is the single durable source of truth. The queue and message
+/// presentation enums are one-way adapters over it.
 struct ChatQueuedTurn: Identifiable, Equatable {
     static let maximumCount = 20
     static let maximumKnownIDs = 256
@@ -58,7 +49,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     var terminalAllowsEmptyReply: Bool?
     var commandAllowsEmptyReply: Bool?
 
-    private var storedState: OutboxMessageState
+    private(set) var lifecycle: MessageLifecycleRecord
 
     init(
         id: String = UUID().uuidString,
@@ -98,52 +89,34 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         self.terminalStatus = nil
         self.terminalAllowsEmptyReply = nil
         self.commandAllowsEmptyReply = nil
-        self.storedState = Self.state(for: delivery)
-    }
-
-    fileprivate(set) var state: OutboxMessageState {
-        get { storedState }
-        set { storedState = newValue }
-    }
-
-    var delivery: ChatQueuedDelivery {
-        get {
-            switch storedState {
-            case .queued: .waiting
-            case .sending: .submitting
-            case .sent: .accepted
-            case .failed, .unknown: .uncertain
-            }
-        }
-        set { storedState = Self.state(for: newValue) }
-    }
-
-    var lifecycle: MessageLifecycleRecord {
-        let phase: MessageLifecyclePhase
-        switch storedState {
-        case .queued: phase = .queued
-        case .sending: phase = .submitting
-        case .sent: phase = .accepted
-        case .failed: phase = .rejected
-        case .unknown: phase = .ambiguous
-        }
-        return MessageLifecycleRecord(
-            phase: phase,
+        self.lifecycle = MessageLifecycleRecord(
+            phase: Self.phase(for: delivery),
             submissionKey: submissionKey,
             runID: acceptedRunID,
             submittedAt: submittedAt,
             attemptCount: keyedReplayAttempts ?? 0)
     }
 
+    var state: OutboxMessageState {
+        get { OutboxMessageState(phase: lifecycle.phase) }
+        set { lifecycle = Self.lifecycle(phase: newValue.phase, from: lifecycle) }
+    }
+
+    var delivery: ChatQueuedDelivery {
+        get { userStatus.queuedDelivery }
+        set { lifecycle = Self.lifecycle(phase: Self.phase(for: newValue), from: lifecycle) }
+    }
+
     var userStatus: UserMessageStatus { UserMessageStatus(phase: lifecycle.phase) }
+    var deliveryState: ChatDeliveryState { userStatus.deliveryState }
 
     var createdAt: Double { admittedAt ?? submittedAt ?? 0 }
     var idempotencyKey: String? { submissionKey }
     var runID: String? { acceptedRunID }
     var attempts: Int { keyedReplayAttempts ?? 0 }
     var attachmentNames: [String] { attachments.map(\.name) + stagedAttachments.map(\.name) }
-    var isWaiting: Bool { storedState == .queued }
-    var needsReconcile: Bool { storedState == .sending }
+    var isWaiting: Bool { lifecycle.phase == .queued }
+    var needsReconcile: Bool { lifecycle.phase == .submitting }
     var admission: ChatQueuedAdmission {
         admittedAt.map { .admitted(at: $0, reasoningEffort: admittedReasoningEffort) } ?? .legacyRestored
     }
@@ -156,23 +129,28 @@ struct ChatQueuedTurn: Identifiable, Equatable {
 
     @discardableResult
     mutating func beginSubmission(submissionKey: String, at time: Double) -> Bool {
-        var next = lifecycle
-        guard next.apply(.begin(submissionKey: submissionKey, at: time)) else { return false }
-        apply(next)
+        guard lifecycle.apply(.begin(submissionKey: submissionKey, at: time)) else { return false }
+        syncCompatibilityFields()
+        return true
+    }
+
+    @discardableResult
+    mutating func resumeExactRequest(at time: Double) -> Bool {
+        guard lifecycle.apply(.resumeExactRequest(at: time)) else { return false }
+        syncCompatibilityFields()
         return true
     }
 
     @discardableResult
     mutating func accept(runID: String) -> Bool {
-        var next = lifecycle
-        guard next.apply(.accepted(runID: runID)) else { return false }
-        apply(next)
+        guard lifecycle.apply(.accepted(runID: runID)) else { return false }
+        syncCompatibilityFields()
         return true
     }
 
     @discardableResult
     mutating func recordAcceptedRun(_ runID: String) -> Bool {
-        if state == .sent {
+        if lifecycle.phase == .accepted || lifecycle.phase == .delivered {
             guard !runID.isEmpty else { return false }
             acceptedRunID = runID
             return true
@@ -182,18 +160,22 @@ struct ChatQueuedTurn: Identifiable, Equatable {
 
     @discardableResult
     mutating func markAmbiguous() -> Bool {
-        var next = lifecycle
-        guard next.apply(.ambiguous) else { return false }
-        apply(next)
+        guard lifecycle.apply(.ambiguous) else { return false }
+        syncCompatibilityFields()
         return true
     }
 
     @discardableResult
     mutating func recordAmbiguousRun(_ runID: String?) -> Bool {
         guard nextRunID(runID) else { return false }
-        if state == .sent {
-            storedState = .unknown
-            acceptedRunID = runID
+        if lifecycle.phase == .accepted || lifecycle.phase == .delivered {
+            lifecycle = MessageLifecycleRecord(
+                phase: .ambiguous,
+                submissionKey: lifecycle.submissionKey,
+                runID: runID,
+                submittedAt: lifecycle.submittedAt,
+                attemptCount: lifecycle.attemptCount)
+            syncCompatibilityFields()
             return true
         }
         return markAmbiguous()
@@ -201,42 +183,39 @@ struct ChatQueuedTurn: Identifiable, Equatable {
 
     @discardableResult
     mutating func markRejected() -> Bool {
-        var next = lifecycle
-        guard next.apply(.rejected) else { return false }
-        apply(next)
+        guard lifecycle.apply(.rejected) else { return false }
+        syncCompatibilityFields()
         return true
     }
 
     @discardableResult
     mutating func retryAfterRejection(submissionKey: String, at time: Double) -> Bool {
-        var next = lifecycle
-        guard next.apply(.retry(submissionKey: submissionKey, at: time)) else { return false }
-        apply(next)
+        guard lifecycle.apply(.retry(submissionKey: submissionKey, at: time)) else { return false }
+        syncCompatibilityFields()
         return true
     }
 
     @discardableResult
     mutating func retryAfterProvenAbsence(submissionKey: String, at time: Double) -> Bool {
-        var next = lifecycle
-        guard next.apply(.retryAfterProvenAbsence(submissionKey: submissionKey, at: time)) else {
+        guard lifecycle.apply(.retryAfterProvenAbsence(submissionKey: submissionKey, at: time)) else {
             return false
         }
-        apply(next)
+        syncCompatibilityFields()
         return true
     }
 
-    private mutating func apply(_ next: MessageLifecycleRecord) {
-        switch next.phase {
-        case .queued: storedState = .queued
-        case .submitting: storedState = .sending
-        case .accepted: storedState = .sent
-        case .ambiguous: storedState = .unknown
-        case .rejected: storedState = .failed
-        }
-        submissionKey = next.submissionKey
-        submittedAt = next.submittedAt
-        acceptedRunID = next.runID
-        keyedReplayAttempts = next.attemptCount
+    @discardableResult
+    mutating func markDelivered() -> Bool {
+        guard lifecycle.apply(.delivered) else { return false }
+        syncCompatibilityFields()
+        return true
+    }
+
+    private mutating func syncCompatibilityFields() {
+        submissionKey = lifecycle.submissionKey
+        submittedAt = lifecycle.submittedAt
+        acceptedRunID = lifecycle.runID
+        keyedReplayAttempts = lifecycle.attemptCount
     }
 
     private func nextRunID(_ runID: String?) -> Bool {
@@ -251,7 +230,7 @@ struct ChatQueuedTurn: Identifiable, Equatable {
     }
 
     func edited(composerText: String, attachmentOnlyText: String) -> ChatQueuedTurn? {
-        guard storedState == .queued else { return nil }
+        guard lifecycle.phase == .queued else { return nil }
         let typed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty || !attachmentNames.isEmpty else { return nil }
         var next = self
@@ -281,12 +260,54 @@ struct ChatQueuedTurn: Identifiable, Equatable {
         return result
     }
 
-    private static func state(for delivery: ChatQueuedDelivery) -> OutboxMessageState {
+    private static func phase(for delivery: ChatQueuedDelivery) -> MessageLifecyclePhase {
         switch delivery {
         case .waiting: .queued
-        case .submitting: .sending
-        case .uncertain: .unknown
-        case .accepted: .sent
+        case .submitting: .submitting
+        case .uncertain: .ambiguous
+        case .accepted: .accepted
+        }
+    }
+
+    private static func lifecycle(
+        phase: MessageLifecyclePhase,
+        from previous: MessageLifecycleRecord
+    ) -> MessageLifecycleRecord {
+        MessageLifecycleRecord(
+            phase: phase,
+            submissionKey: previous.submissionKey,
+            runID: previous.runID,
+            submittedAt: previous.submittedAt,
+            attemptCount: previous.attemptCount)
+    }
+}
+
+/// Compatibility adapter for the existing queue editor and persistence
+/// decoder. New state transitions write `MessageLifecycleRecord` directly.
+enum OutboxMessageState: String, Equatable, Sendable {
+    case queued
+    case sending
+    case sent
+    case failed
+    case unknown
+
+    init(phase: MessageLifecyclePhase) {
+        switch phase {
+        case .queued: self = .queued
+        case .submitting: self = .sending
+        case .accepted, .delivered: self = .sent
+        case .ambiguous: self = .unknown
+        case .rejected: self = .failed
+        }
+    }
+
+    var phase: MessageLifecyclePhase {
+        switch self {
+        case .queued: .queued
+        case .sending: .submitting
+        case .sent: .accepted
+        case .failed: .rejected
+        case .unknown: .ambiguous
         }
     }
 }

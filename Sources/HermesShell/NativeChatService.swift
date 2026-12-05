@@ -78,6 +78,9 @@ protocol NativeChatService:AnyObject {
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
         submissionKey: String?, replayingSince: Double?,
         isCurrent: @MainActor () -> Bool) async throws -> AdmittedRunReceipt
+    func writableSessionFork(for sessionID: String) async throws -> String?
+    func isSubmissionConflict(_ error: Error) -> Bool
+    func requiresWritableSessionFork(after error: Error) -> Bool
     func definitivelyRefusedSubmission(after error: Error) -> Bool
     func enqueueAdmittedNativeTurn(sessionID: String, text: String,
         attachments: [ChatAttachmentPayload], reasoningEffort: String?,
@@ -113,6 +116,9 @@ extension NativeChatService {
             attachments: attachments, reasoningEffort: reasoningEffort, submissionKey: submissionKey)
         return AdmittedRunReceipt(runID: runID)
     }
+    func writableSessionFork(for sessionID: String) async throws -> String? { nil }
+    func isSubmissionConflict(_ error: Error) -> Bool { false }
+    func requiresWritableSessionFork(after error: Error) -> Bool { false }
     func definitivelyRefusedSubmission(after error: Error) -> Bool { false }
     func requiresAuthentication(after error: Error) -> Bool { false }
     var runRecoveryUnavailable: Bool { false }
