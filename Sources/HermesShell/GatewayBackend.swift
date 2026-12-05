@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(CoreFoundation)
-import CoreFoundation
-#endif
 #if canImport(Combine)
 import Combine
 #endif
@@ -820,9 +817,15 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
               runStore.sessionID(owning: runID).map({ $0 == sessionID }) ?? true else {
             return false
         }
-        if runStore.runID(for: sessionID) == runID ||
-            runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil { return true }
-        runStore.rememberQueued(runID: runID, sessionID: sessionID)
+        if runStore.terminalOutcome(sessionID: sessionID, runID: runID) != nil {
+            return true
+        }
+        if runStore.runID(for: sessionID) != runID {
+            if runStore.sessionID(owning: runID) == nil {
+                runStore.rememberQueued(runID: runID, sessionID: sessionID)
+            }
+            _ = runStore.promoteAdmittedRun(sessionID: sessionID, runID: runID)
+        }
         return !runRecoveryUnavailable && runStore.runID(for: sessionID) == runID
     }
 
@@ -862,15 +865,13 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             guard returnedSession as? String == sessionID else { throw APIError.badResponse }
             return AdmittedRunReceipt(runID: runID)
         }
-        guard let status = root["status"] as? String else { throw APIError.badResponse }
-        switch response.statusCode {
-        case 202 where Self.liveRunStatuses.contains(status) || status == "unknown" ||
-                       RunTerminalStatus(rawValue: status) != nil:
-            break
-        case 200 where status == "started":
-            guard let replayed = root["replayed"] as? NSNumber,
-                  Self.isBoolean(replayed) else { throw APIError.badResponse }
-        default:
+
+        // POST /v1/runs admits a run independently of message history. The
+        // official API returns 202 with {run_id, status, replayed}; status may
+        // be queued, started, running or already terminal on an idempotent
+        // replay. The run id is the admission receipt. Older compatible
+        // gateways returned 200/started and did not always include replayed.
+        guard response.statusCode == 200 || response.statusCode == 202 else {
             throw APIError.badResponse
         }
         return AdmittedRunReceipt(runID: runID, sessionVerified: false)
@@ -890,14 +891,6 @@ final class GatewayBackend: ObservableObject, NativeChatService, SessionDiscover
             return status == 408 || status == 425 || status == 429 ||
             (500...599).contains(status)
         }
-    }
-
-    private static func isBoolean(_ number: NSNumber) -> Bool {
-#if canImport(CoreFoundation)
-        CFGetTypeID(number) == CFBooleanGetTypeID()
-#else
-        number === NSNumber(value: true) || number === NSNumber(value: false)
-#endif
     }
 
     private func indexAcceptedRun(_ runID: String, sessionID: String,

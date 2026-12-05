@@ -21,9 +21,19 @@ final class GatewayRunStore {
         var output: String?
         var settlement: HistoryContentSettlement?
         var order: UInt64
+        /// New keyed admissions are durable evidence, but they are not the
+        /// stream owner until the current foreground Run finishes. Optional
+        /// keeps records written by build270 readable.
+        var foreground: Bool?
 
         var isLive: Bool {
             !queued && !unresolved && !released && !historySettled && terminal == nil
+        }
+
+        var isForegroundLive: Bool {
+            guard isLive else { return false }
+            // Older records had one active Run and no role field.
+            return foreground ?? !queued
         }
 
         var isOpen: Bool {
@@ -242,7 +252,9 @@ final class GatewayRunStore {
                 var record = RunRecord(
                     runID: runID,
                     sessionID: sessionID,
-                    order: order
+                    order: order,
+                    foreground: current[sessionID] == runID
+                        && unresolved[sessionID] != runID
                 )
                 record.unresolved = unresolved[sessionID] == runID
                 record.released = released[sessionID]?.contains(runID) == true
@@ -262,6 +274,10 @@ final class GatewayRunStore {
     }
 
     private func currentRecord(in rows: [RunRecord]) -> RunRecord? {
+        if let live = rows.last(where: { $0.isForegroundLive }) { return live }
+        // A keyed Run admitted behind a previously live Run has no foreground
+        // role until that predecessor ends. Once it does, this record is the
+        // next current Run even though it was never marked `queued`.
         if let live = rows.last(where: { $0.isLive }) { return live }
         return rows.last { record in
             record.queued && !record.released && !record.historySettled
@@ -358,8 +374,12 @@ final class GatewayRunStore {
                 runID: runID,
                 in: rows
             ) else { return false }
-            if let live = rows.last(where: { $0.isLive }),
-               live.runID != runID {
+            let otherForeground = rows.contains {
+                $0.runID != runID && $0.isForegroundLive
+            }
+            // A keyed POST may be admitted while an older Run still owns the
+            // stream. Retain both records, but keep one foreground owner.
+            if mode == .foreground && otherForeground {
                 return false
             }
             if let index = rows.firstIndex(where: { $0.runID == runID }) {
@@ -373,14 +393,19 @@ final class GatewayRunStore {
                 }
                 rows[index].queued = mode == .queued && !record.isLive
                 if mode == .foreground {
+                    rows[index].queued = false
                     rows[index].unresolved = false
                     rows[index].superseded = false
                     supersedeOlderUnresolved(rows: &rows, keeping: runID)
                 }
+                rows[index].foreground = mode == .foreground
+                    || (mode == .receipt && !otherForeground)
                 if let submissionKey {
                     rows[index].submissionKey = submissionKey
                 }
-                if mode != .queued { rows[index].order = order }
+                if mode != .queued || rows[index].foreground == true {
+                    rows[index].order = order
+                }
                 return true
             }
             rows.append(RunRecord(
@@ -388,11 +413,34 @@ final class GatewayRunStore {
                 sessionID: sessionID,
                 submissionKey: submissionKey,
                 queued: mode == .queued,
-                order: order
+                order: order,
+                foreground: mode == .foreground
+                    || (mode == .receipt && !otherForeground)
             ))
             if mode == .foreground {
                 supersedeOlderUnresolved(rows: &rows, keeping: runID)
             }
+            return true
+        }
+    }
+
+    /// Promotes a durably admitted Run only after the prior foreground owner
+    /// has ended. This prevents a queued receipt from displacing a live SSE
+    /// subscription while still allowing the server FIFO to run it next.
+    @discardableResult
+    func promoteAdmittedRun(sessionID: String, runID: String) -> Bool {
+        guard isValid, !persistenceFailed else { return false }
+        return mutate(sessionID: sessionID) { rows, order in
+            guard let index = rows.firstIndex(where: {
+                $0.runID == runID && !$0.released && !$0.historySettled
+                    && $0.terminal == nil && !$0.unresolved
+            }) else { return false }
+            guard !rows.contains(where: {
+                $0.runID != runID && $0.isForegroundLive
+            }) else { return false }
+            rows[index].queued = false
+            rows[index].foreground = true
+            rows[index].order = order
             return true
         }
     }
@@ -456,11 +504,6 @@ final class GatewayRunStore {
             guard !rows[index].released else { return false }
             if let existing = rows[index].terminal {
                 guard existing == outcome else { return false }
-                if rows.contains(where: {
-                    $0.order > rows[index].order && $0.isOpen
-                }) {
-                    return false
-                }
                 if let output, !output.isEmpty {
                     rows[index].output = terminalOutput(
                         sessionID: sessionID,
@@ -473,6 +516,7 @@ final class GatewayRunStore {
             rows[index].terminal = outcome
             rows[index].unresolved = false
             rows[index].queued = false
+            rows[index].foreground = false
             rows[index].output = terminalOutput(
                 sessionID: sessionID,
                 runID: runID,
