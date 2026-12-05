@@ -54,10 +54,10 @@ import UIKit
                 historyStore: historyStore, displayScope: scope,
                 makeDraftStoreForSession: { targetSessionID in
                     SessionStorageBundle(
-                        instanceID: instanceID,
-                        accountScope: accountScope,
+                        instanceID: self.instanceID,
+                        accountScope: self.accountScope,
                         sessionID: targetSessionID,
-                        legacyBaseURL: api.gatewayBaseURL.absoluteString
+                        legacyBaseURL: self.api.gatewayBaseURL.absoluteString
                     ).draftStore
                 })
         }
